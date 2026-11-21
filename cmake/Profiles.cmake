@@ -73,6 +73,21 @@ install(FILES "${profile_source}/karyo-profile-host-runtime.conf"
 install(FILES "${profile_source}/../LICENSE" "${profile_source}/README.md"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/karyo-profile-runtime COMPONENT profile-runtime)
 
+# Optional ordinary-user provider clients; installation starts no daemon.
+foreach(KARYO_external_provider_CLIENT IN ITEMS cli gui)
+    configure_file("${profile_source}/external_provider-client.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/karyo-external_provider-${KARYO_external_provider_CLIENT}" @ONLY)
+    install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-external_provider-${KARYO_external_provider_CLIENT}"
+        DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT profile-external_provider-client)
+endforeach()
+configure_file("${profile_source}/external_provider-opener.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/karyo-external_provider-xdg-open" @ONLY)
+install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-external_provider-xdg-open"
+    DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/karyo/external_provider-opener
+    RENAME xdg-open COMPONENT profile-external_provider-client)
+install(FILES "${profile_source}/../LICENSE" "${profile_source}/README.md"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/karyo-profile-external_provider-client COMPONENT profile-external_provider-client)
+
 if(BUILD_TESTING)
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
     add_test(NAME profile-account-policy COMMAND ${Python3_EXECUTABLE} -m unittest discover
