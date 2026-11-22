@@ -80,6 +80,11 @@ foreach(KARYO_external_provider_CLIENT IN ITEMS cli gui)
     install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-external_provider-${KARYO_external_provider_CLIENT}"
         DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT profile-external_provider-client)
 endforeach()
+configure_file("${profile_source}/external_provider.desktop.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/org.wails.external_provider.desktop" @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/org.wails.external_provider.desktop"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/karyo/profile-catalog/external_provider/applications
+    COMPONENT profile-external_provider-client)
 configure_file("${profile_source}/external_provider-opener.in"
     "${CMAKE_CURRENT_BINARY_DIR}/karyo-external_provider-xdg-open" @ONLY)
 install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-external_provider-xdg-open"
