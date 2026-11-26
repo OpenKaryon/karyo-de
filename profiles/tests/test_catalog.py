@@ -63,7 +63,7 @@ class CatalogPolicyTest(unittest.TestCase):
         with patch('karyo_profiles.journal_session.UserManagerScope', return_value=scope) as factory, \
                 patch('karyo_profiles.journal_session.restore_optional'):
             with self.assertRaisesRegex(RuntimeError, 'Stop after captured intent'): JournalSession.start(journal, dns)
-        factory.assert_called_once_with(dns.files, external_provider=True, catalog=True)
+        factory.assert_called_once_with(dns.files, external_provider=True, catalog=True, host_bus=False, network_client=False)
 
 
 @unittest.skipUnless(os.geteuid() == 0, 'root-owned catalog and policy compatibility')

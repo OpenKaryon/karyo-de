@@ -177,7 +177,7 @@ class JournalSession:
         if type(host_bus) is not bool:raise ValueError('The child host-bus view must be explicit')
         if host_bus:program_identity('/usr/bin/xdg-dbus-proxy')
         from .journal_forwarding import JournalForwarding
-        forwarding=JournalForwarding.restore(journal,dns.network) if "forwarding" in record else None
+        forwarding=JournalForwarding.restore(journal,dns.network) if "forwarding" in record and 'cold_network' not in record else None
         network_client=record.get('network_service',{}).get('clients',False)
         manager=UserManagerScope(dns.files,external_provider="provider" in record,catalog="provider" in record,host_bus=host_bus,network_client=network_client)
         scope=cls(journal,dns,manager,forwarding=forwarding)
@@ -223,7 +223,7 @@ class JournalSession:
                                     host_bus='bus_view' in value,network_client=value.get('network_client',False))
             graph=restore_graph(manager,value["graphical"],host_bus=host_bus)
             from .journal_forwarding import JournalForwarding
-            forwarding=JournalForwarding.restore(journal,wrapped) if "forwarding" in record else None
+            forwarding=JournalForwarding.restore(journal,wrapped) if "forwarding" in record and 'cold_network' not in record else None
             scope=cls(journal,dns,manager,graph,forwarding=forwarding,provider=provider,network_service=network_service,host_bus=host_bus)
             if "refresh" in record["dns"]:
                 from .dns_refresh import refresh_dns
@@ -254,6 +254,8 @@ class JournalSession:
             try:policy.verify()
             finally:policy.release_handles()
         if self.forwarding is not None:self.forwarding.verify()
+        from .cold_network import verify_cold
+        verify_cold(self.journal, self.network)
         if self.host_bus is not None:self.host_bus.verify()
         self.network_service = refresh_network_service(self.journal, self.dns, self.network_service)
         if self.network_service is not None and not self.network_service.scope.unit.closed:self.network_service.verify()
@@ -421,7 +423,13 @@ class SessionRegistry:
                     retire_network_service(self.journal, scope.dns, observer)
                 except (GraphicalPending,ManagerPending,NetworkServicePending,HostBusPending,WorkerPending):continue
                 scope.dns.close()
+                if scope.forwarding is None and "forwarding" in self.journal.record(scope.token):
+                    from .journal_forwarding import JournalForwarding
+                    scope.forwarding = JournalForwarding.restore(self.journal, scope.network)
                 if scope.forwarding is not None:scope.forwarding.close()
+                from .cold_network import ColdNetwork
+                if 'cold_network' in self.journal.record(scope.token):
+                    ColdNetwork.restore(self.journal, scope.network).close()
                 scope.network.close()
                 scope.release_handles()
                 del self.profiles[token];self.returned.discard(token)

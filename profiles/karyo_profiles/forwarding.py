@@ -219,11 +219,16 @@ class ProfileForwarding:
                 {"dst":"default","gateway":self.physical.gateway,"dev":self.physical.interface,"prefsrc":self.physical.address,"metric":100}),
         )
 
-    def create(self):
+    def create(self, *, barrier=None):
         self._guard()
         if self.attempted:
             raise NetworkError("The forwarding lease was already used")
-        self.network._empty()
+        if barrier is None:
+            self.network._empty()
+        else:
+            if barrier.network is not self.network:
+                raise NetworkError("The cold barrier belongs to another network")
+            barrier.verify()
         if Path("/proc/sys/net/ipv4/ip_forward").read_text().strip() != "1":
             raise NetworkError("The optional profile runtime must explicitly enable host IPv4 forwarding")
         discovered = discover_underlay(self.command)
@@ -260,6 +265,7 @@ class ProfileForwarding:
             self.uncertain = False
             # Publish source/destination rules last. Until all prior owned
             # resources are ready, the supervisor must not launch consumers.
+            if barrier is not None:barrier.verify()
             for priority, direction in ((outgoing, "from"), (returning, "to")):
                 self.uncertain = True
                 self._ip("rule", "add", "priority", str(priority), direction,
@@ -285,14 +291,17 @@ class ProfileForwarding:
             return self
         except BaseException as error:
             try:
-                self.close()
+                self.close(barrier=barrier)
             except BaseException:
                 raise ForwardingRetained(self) from error
             raise
 
-    def close(self,*,after=None):
+    def close(self,*,after=None,barrier=None):
         self._guard()
-        self.network._empty()
+        if barrier is None:self.network._empty()
+        else:
+            if barrier.network is not self.network:raise NetworkError("Another cold barrier cannot cover rollback")
+            barrier.verify()
         try:
             self._verify_owned()
             while self.rule_snapshots:

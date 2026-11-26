@@ -15,6 +15,10 @@ def identity(value):
 def seed(value):
     if not isinstance(value,dict) or set(value)!={"physical","servers","search"}:
         raise ValueError("Invalid DNS journal physical seed")
+    if value["physical"] is None:
+        if not isinstance(value["servers"],list) or not isinstance(value["search"],list):
+            raise ValueError("Invalid offline DNS seed lists")
+        return DNSSeed(None,tuple(value["servers"]),tuple(value["search"]))
     if not isinstance(value["physical"],dict) or set(value["physical"])!={"interface","index","address","prefix","gateway","metric"}:
         raise ValueError("Invalid DNS journal physical interface")
     if not isinstance(value["servers"],list) or not isinstance(value["search"],list):

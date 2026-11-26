@@ -55,7 +55,7 @@ class MainEntry:
         record = journal.record(self.token)
         from .journal_forwarding import JournalForwarding
         from .journal_external_provider import restore_optional
-        self.forwarding = JournalForwarding.restore(journal, self.network) if "forwarding" in record else None
+        self.forwarding = JournalForwarding.restore(journal, self.network) if "forwarding" in record and 'cold_network' not in record else None
         self.provider = restore_optional(journal, dns)
         self.network_service = self.host_bus = self.workers = None
         try:
@@ -180,6 +180,8 @@ class MainEntry:
     def verify(self):
         self.verify_context()
         if self.forwarding is not None:self.forwarding.verify()
+        from .cold_network import verify_cold
+        verify_cold(self.journal, self.network)
         self.network_service = refresh_network_service(self.journal, self.dns, self.network_service)
         if self.network_service is not None and not self.network_service.scope.unit.closed:
             self.network_service.verify()

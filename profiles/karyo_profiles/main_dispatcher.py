@@ -2,6 +2,7 @@
 """Internal PAM handoff on the root host socket; not a VPN provider API."""
 import array
 import json
+import logging
 import os
 from pathlib import Path
 import socket
@@ -9,6 +10,7 @@ import stat
 import struct
 
 from .dns import discover_dns, supported_resolver_layout
+from .cold_network import ColdNetwork, initial_seed
 from .journal import JournalRetained
 from .journal_dns import JournalDNS
 from .journal_forwarding import JournalForwarding
@@ -63,14 +65,15 @@ def prepare_entry(registry, account, peer, accounts, sessions):
     provider_requested = registry.store.settings(account.name).vpn == 'external_provider'
     if provider_requested:external_provider_ready()
     command = NetworkCommand()
-    with command.bounded(8):
-        physical = discover_underlay(command)
-        seed = discover_dns(physical, command)
+    seed = initial_seed(command, physical=discover_underlay, dns=discover_dns)
     network = dns = service = policy = provider = None
     try:
         network = JournalNetwork.prepare_main(registry.journal, registry.store, account,
                                              accounts=accounts, sessions=sessions, command=command)
-        JournalForwarding.start(registry.journal, network, physical)
+        if seed.physical is None:
+            ColdNetwork.start(registry.journal, network)
+        else:
+            JournalForwarding.start(registry.journal, network, seed.physical)
         dns = JournalDNS.start(registry.journal, network, seed, accounts=accounts,service_view='network-manager')
         service=JournalNetworkService.start(registry.journal,dns)
         policy=HostNetworkPolicy.start(registry.journal,dns)
@@ -146,6 +149,10 @@ class MainDispatcher:
                     else:raise ValueError("Unsupported main PAM transition")
                     status = 0
         except (OSError, RuntimeError, ValueError, TypeError):
+            # Keep the PAM reply generic, but retain the original failure in
+            # the controller journal rather than losing its preparation stage.
+            # Logging a traceback does not include request packets or locals.
+            logging.getLogger(__name__).exception("Main PAM handoff failed")
             status = 1
         finally:
             try:

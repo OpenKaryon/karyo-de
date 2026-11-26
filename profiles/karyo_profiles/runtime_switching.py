@@ -3,6 +3,7 @@
 import os
 
 from .dns import discover_dns, supported_resolver_layout
+from .cold_network import ColdNetwork, initial_seed
 from .journal import JournalRetained
 from .journal_dns import JournalDNS
 from .journal_forwarding import JournalForwarding
@@ -68,16 +69,17 @@ class RuntimeSwitcher(ExistingSwitcher):
             command = NetworkCommand()
             # DNS discovery performs several native calls. A single budget
             # bounds the whole inventory before any profile is allocated.
-            with command.bounded(8):
-                physical = discover_underlay(command)
-                seed = discover_dns(physical, command)
+            seed = initial_seed(command, physical=discover_underlay, dns=discover_dns)
             if reauthorize is not None and reauthorize() != caller:
                 raise PermissionError("The desktop caller changed before allocation")
             network = dns = scope = service = policy = provider = None
             try:
                 network = JournalNetwork.start(self.registry.journal, self.store, selected, source,
                                                accounts=self.accounts, sessions=self.sessions, command=command)
-                JournalForwarding.start(self.registry.journal, network, physical)
+                if seed.physical is None:
+                    ColdNetwork.start(self.registry.journal, network)
+                else:
+                    JournalForwarding.start(self.registry.journal, network, seed.physical)
                 dns = JournalDNS.start(self.registry.journal, network, seed, accounts=self.accounts,service_view='network-manager')
                 service=JournalNetworkService.start(self.registry.journal,dns)
                 policy=HostNetworkPolicy.start(self.registry.journal,dns)

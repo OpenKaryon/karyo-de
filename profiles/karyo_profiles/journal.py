@@ -71,7 +71,7 @@ def validate_network(value):
 
 def validate_record(value):
     base={"token","account","source","pending","network"}
-    if (not isinstance(value,dict) or not base<=set(value) or set(value)-base-{"dns","session","forwarding","provider","entry","main_login","network_service","host_bus","host_network_policy","workers"}
+    if (not isinstance(value,dict) or not base<=set(value) or set(value)-base-{"dns","session","forwarding","provider","entry","main_login","network_service","host_bus","host_network_policy","workers","cold_network"}
             or "session" in value and "dns" not in value):
         raise ValueError("Invalid host journal profile record")
     account = validate_account(value["account"])
@@ -96,21 +96,34 @@ def validate_record(value):
         if value["pending"] == "create":
             raise ValueError("Ambiguous host journal creation receipt")
         validate_network(value["network"])
+    cold = value.get('cold_network')
+    if 'cold_network' in value:
+        if value['pending'] is not None or value['network'] is None:
+            raise ValueError('Cold networking requires its acknowledged namespace')
+        from .cold_network import validate_cold
+        validate_cold(cold, NetworkSpec(account.uid,value['token']))
+        if cold['pending']=='create' and {'dns','session','main_login'} & value.keys():
+            raise ValueError('Cold barrier creation precedes its consumers')
     if "forwarding" in value:
         if value["pending"] is not None or value["network"] is None:
             raise ValueError("Forwarding requires its acknowledged network")
         from .journal_forwarding_record import validate_forwarding
         validate_forwarding(value["forwarding"],NetworkSpec(account.uid,value["token"]))
         if "dns" in value and value["forwarding"]["pending"] is not None:
-            raise ValueError("DNS cannot coexist with a forwarding mutation")
+            if not (cold is not None and cold['pending'] is None and cold['target'] is not None
+                    and value['forwarding']['pending']=='create'):
+                raise ValueError("DNS cannot coexist with an unguarded forwarding mutation")
     if "dns" in value:
         if value["pending"] is not None or value["network"] is None:
             raise ValueError("DNS requires an acknowledged live network receipt")
         from .journal_dns_record import validate_dns
+        if value["dns"]["seed"]["physical"] is None and cold is None:
+            raise ValueError("An upstream-free resolver requires its captured cold barrier")
         carrier=value.get('forwarding',{}).get('refresh')
         validate_dns(value["dns"], NetworkSpec(account.uid,value["token"]),account.gid,routing=carrier is not None)
         if "forwarding" in value and value["dns"]["seed"]["physical"]!=value["forwarding"]["physical"]:
-            if carrier is None or value['dns']['seed'] not in (carrier['source_dns'],carrier['target']):
+            guarded = cold is not None and cold['pending'] is None and cold['target'] is not None
+            if not guarded and (carrier is None or value['dns']['seed'] not in (carrier['source_dns'],carrier['target'])):
                 raise ValueError("Forwarding and DNS require the same physical seed or captured transition")
         if carrier is not None and carrier['step']==7:
             raise ValueError('Carrier cleanup requires closed DNS consumers')

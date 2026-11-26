@@ -54,7 +54,13 @@ class MainRegistry:
                     retire_network_service(self.journal, scope.dns, observer)
                 except (ManagerPending, NetworkServicePending, HostBusPending, WorkerPending):continue
                 scope.dns.close()
+                if scope.forwarding is None and "forwarding" in self.journal.record(scope.token):
+                    from .journal_forwarding import JournalForwarding
+                    scope.forwarding = JournalForwarding.restore(self.journal, scope.network)
                 if scope.forwarding is not None:scope.forwarding.close()
+                from .cold_network import ColdNetwork
+                if 'cold_network' in self.journal.record(scope.token):
+                    ColdNetwork.restore(self.journal, scope.network).close()
                 scope.network.close()
                 scope.release_handles()
                 del self.entries[token]

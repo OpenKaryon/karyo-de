@@ -46,6 +46,10 @@ class DNSSeed:
     search: tuple = ()
 
     def __post_init__(self):
+        if self.physical is None:
+            if self.servers != () or self.search != ():
+                raise NetworkError("An offline DNS seed has no upstream or search domains")
+            return
         if not isinstance(self.physical, PhysicalUnderlay) or type(self.servers) is not tuple or not 1 <= len(self.servers) <= 16:
             raise NetworkError("Physical DNS needs a bounded immutable IPv4 server list")
         for value in self.servers:

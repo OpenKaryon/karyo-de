@@ -25,7 +25,8 @@ def validate_refresh(value, original, *, routing=False):
             or type(value["step"]) is not int or not 0 <= value["step"] <= 2):
         raise ValueError("Invalid private DNS refresh intent")
     target = seed(value["target"])
-    if not routing and target.physical.routing_identity != original.physical.routing_identity:
+    if not routing and (target.physical != original.physical if target.physical is None or original.physical is None
+                        else target.physical.routing_identity != original.physical.routing_identity):
         raise ValueError("DNS refresh cannot change physical routing")
     return target
 

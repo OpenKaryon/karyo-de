@@ -38,6 +38,8 @@ def ready(scope):
     if getattr(scope, 'is_main', False) is not True and (scope.graph is None or scope.graph.closed):
         raise NetworkError('The captured desktop is not running')
     record = scope.journal.record(scope.token)
+    if 'cold_network' in record:
+        raise NetworkError('The private desktop is waiting for a physical uplink')
     for role in ('dns', 'forwarding', 'session', 'main_login', 'provider'):
         value = record.get(role, {})
         if value.get('pending') is not None or 'refresh' in value:

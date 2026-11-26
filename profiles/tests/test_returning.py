@@ -142,6 +142,9 @@ class PollTest(unittest.TestCase):
         store=Mock();store.locked.side_effect=lambda:nullcontext(store)
         registry=SessionRegistry(Mock(),store);scope=Mock();scope.graph.closed=False
         scope.forwarding=scope.provider=None
+        registry.journal.record.return_value={}
+        scope.token="token"
+        scope.network_service=None
         registry.profiles={"token":scope}
         return registry,scope
 

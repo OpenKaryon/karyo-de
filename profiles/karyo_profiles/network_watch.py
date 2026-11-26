@@ -65,6 +65,16 @@ class DNSRefreshMonitor:
         scope = live.get(token)
         if scope is None:
             return
+        if 'cold_network' in scope.journal.record(token):
+            try:
+                with store.locked():
+                    from .cold_network import attach_cold
+                    attach_cold(scope, self.target)
+                self.state(token, 'cold uplink attached')
+            except (OSError, RuntimeError, ValueError) as error:
+                reason = str(error).replace('\r',' ').replace('\n',' ')[:180]
+                self.state(token, 'cold attachment retained; retry deferred (' + reason + ')')
+            return
         routing = self.target.physical.routing_identity != scope.dns.files.plan.seed.physical.routing_identity
         if routing and scope.forwarding is None:
             self.state(token, "routing changed; route reconciliation required")

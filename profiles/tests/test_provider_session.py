@@ -19,16 +19,20 @@ class ProviderConsumersTest(unittest.TestCase):
     def scope(self):
         scope = session_fixture.ConsumersTest().scope(group="/foreign/session.scope")
         scope.provider = Mock()
-        scope.provider.scope.unit.identity.pid = os.getpid()
+        unit=scope.provider.scope.unit
+        unit.identity.pid=os.getpid()
+        unit.identity.cgroup=Path('/proc/self/cgroup').read_text().strip()[3:]
+        unit.closed=False;unit.pidfd=7;unit.process.exited.return_value=False
+        scope.journal.record.return_value={'provider':{'pending':None}}
         return scope
 
     def test_exact_verified_provider_is_accepted_outside_graphical_cgroups(self):
         scope = self.scope(); scope.verify_consumers()
-        self.assertEqual(scope.provider.verify.call_count, 2)
+        self.assertEqual(scope.provider.verify.call_count, 4)
         scope.provider.close.assert_not_called()
 
-    def test_other_pid_is_not_accepted_by_same_provider_or_uid(self):
-        scope = self.scope(); scope.provider.scope.unit.identity.pid = 2147483646
+    def test_process_outside_captured_provider_cgroup_is_not_accepted(self):
+        scope = self.scope(); scope.provider.scope.unit.identity.cgroup = "/foreign/provider.scope"
         with self.assertRaises(JournalRetained): scope.verify_consumers()
         scope.provider.close.assert_not_called()
 
@@ -71,6 +75,8 @@ class ProviderRecoveryTest(unittest.TestCase):
         journal.record.return_value = {"provider": {"kind": "external_provider"}}
         dns.services.resolver.identity.pid = 100
         provider.scope.unit.identity.pid = 101
+        provider.scope.unit.closed=False
+        provider.scope.unit.consumer_pids.return_value={101}
         network.network._ip.return_value = "100\n101\n"
         return journal, network, dns, provider
 
@@ -84,7 +90,7 @@ class ProviderRecoveryTest(unittest.TestCase):
         journal, network, dns, provider = self.fixture()
         with patch("karyo_profiles.journal_external_provider.JournalDNS.restore_observers", return_value=dns), \
                 patch("karyo_profiles.journal_external_provider.Journalexternal_provider.restore", return_value=provider):
-            self.assertEqual(restore_offline_services(journal, network), (dns, provider))
+            self.assertEqual(restore_offline_services(journal, network), (dns, provider, None))
         self.assertEqual(provider.verify.call_count, 2)
         dns.close.assert_not_called(); provider.close.assert_not_called()
 

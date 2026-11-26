@@ -61,7 +61,7 @@ class ConsumersTest(unittest.TestCase):
         info=os.stat("/proc/self/ns/net")
         network=SimpleNamespace(identity=(info.st_dev,info.st_ino) if namespace is None else namespace,
             name="known-namespace",_ip=Mock(return_value=str(os.getpid())+"\n" if pids is None else pids))
-        dns=SimpleNamespace(network=SimpleNamespace(network=network),token="ab"*16,
+        dns=SimpleNamespace(network=SimpleNamespace(network=network,token="ab"*16),token="ab"*16,
             services=SimpleNamespace(verify=Mock(),resolver=SimpleNamespace(identity=SimpleNamespace(pid=2147483647))))
         manager=SimpleNamespace(verify=Mock(),identity=SimpleNamespace(cgroup="/unrelated/user@1002.service/init.scope"))
         graph=SimpleNamespace(name="karyo-session-fixture.service",verify=Mock(),identity=SimpleNamespace(cgroup=own if group is None else group))
@@ -189,7 +189,8 @@ class RegistryTest(unittest.TestCase):
         self.assertTrue(scope.closed)
 
     @patch('karyo_profiles.journal_session.recover_prepared_session',return_value=False)
-    def test_same_retiring_worker_defers_child_reconstruction_until_next_poll(self,prepared_recovery):
+    @patch("karyo_profiles.journal_session_cleanup.recover_closed_session",return_value=False)
+    def test_same_retiring_worker_defers_child_reconstruction_until_next_poll(self,closed_recovery,prepared_recovery):
         from contextlib import nullcontext
         from karyo_profiles.journal_network_service import NetworkServicePending
         journal=Mock();store=Mock();store.locked.side_effect=lambda:nullcontext(store)
@@ -208,7 +209,8 @@ class RegistryTest(unittest.TestCase):
             registry.release_handles()
 
     @patch("karyo_profiles.journal_session.recover_prepared_session",return_value=False)
-    def test_only_restored_session_tokens_are_excluded_from_legacy_cleanup(self,prepared_recovery):
+    @patch("karyo_profiles.journal_session_cleanup.recover_closed_session",return_value=False)
+    def test_only_restored_session_tokens_are_excluded_from_legacy_cleanup(self,closed_recovery,prepared_recovery):
         journal=Mock();store=Mock()
         from contextlib import nullcontext
         store.locked.side_effect=lambda:nullcontext(store)
@@ -224,7 +226,8 @@ class RegistryTest(unittest.TestCase):
             registry.release_handles();owned.release_handles.assert_called_once()
 
     @patch("karyo_profiles.journal_session.recover_prepared_session",return_value=False)
-    def test_failed_later_restore_releases_only_observers_of_already_captured_sessions(self,prepared_recovery):
+    @patch("karyo_profiles.journal_session_cleanup.recover_closed_session",return_value=False)
+    def test_failed_later_restore_releases_only_observers_of_already_captured_sessions(self,closed_recovery,prepared_recovery):
         from contextlib import nullcontext
         journal=Mock();store=Mock();store.locked.side_effect=lambda:nullcontext(store)
         journal.snapshot.return_value={"profiles":[{"token":"ab"*16,"session":active()},{"token":"cd"*16,"session":active()}]}

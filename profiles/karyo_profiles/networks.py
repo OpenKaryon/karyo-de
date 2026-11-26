@@ -33,6 +33,8 @@ class NetworkRetained(NetworkError):
 
 
 class NetworkCommand:
+    COMMAND_TIMEOUT = 10
+
     @contextmanager
     def bounded(self, seconds):
         """Share one deadline across a native inventory or reconciliation batch."""
@@ -50,7 +52,7 @@ class NetworkCommand:
     def run(self, *arguments, input_data=None):
         if input_data is not None and (not isinstance(input_data, bytes) or len(input_data) > 4096):
             raise ValueError("Native network input must be at most one bounded pipe buffer")
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + self.COMMAND_TIMEOUT
         shared = getattr(self, "_deadline", None)
         if shared is not None:
             deadline = min(deadline, shared)

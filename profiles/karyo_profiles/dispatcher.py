@@ -179,7 +179,11 @@ def request(packet):
         if pid < 1 or uid != 0 or gid != 0 or socket_node() != before:
             raise PermissionError("The desktop host socket identity changed")
         send(connection, packet, REQUEST_LIMIT, 2)
-        result = receive(connection, RESPONSE_LIMIT, 40)
+        # Cold switches prepare DNS, service views and a new PAM login before
+        # replying. Keep the authenticated helper alive for that bounded work;
+        # the shell still owns its independent 180-second process deadline.
+        seconds = 150 if packet["operation"] == "switch" else 40
+        result = receive(connection, RESPONSE_LIMIT, seconds)
     if (not isinstance(result, dict) or type(result.get("version")) is not int or result["version"] != 1
             or set(result) not in ({"version", "result"}, {"version", "error"})):
         raise ValueError("Invalid desktop controller response")

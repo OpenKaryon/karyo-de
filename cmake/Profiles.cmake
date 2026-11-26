@@ -194,6 +194,12 @@ if(BUILD_TESTING)
         -s ${profile_source}/tests -p test_dns_refresh.py -v)
     add_test(NAME profile-network-budget COMMAND ${Python3_EXECUTABLE} -B -m unittest discover
         -s ${profile_source}/tests -p test_network_budget.py -v)
+    add_test(NAME profile-runtime-activation COMMAND ${Python3_EXECUTABLE} -B -m unittest discover
+        -s ${profile_source}/tests/runtime -p test_runtime_activation.py -v)
+    set_tests_properties(profile-runtime-activation PROPERTIES TIMEOUT 45)
+    add_test(NAME profile-cold-network COMMAND ${Python3_EXECUTABLE} -B -m unittest discover
+        -s ${profile_source}/tests -p test_cold_network.py -v)
+    set_tests_properties(profile-cold-network PROPERTIES TIMEOUT 20)
     add_test(NAME profile-carrier-refresh COMMAND ${Python3_EXECUTABLE} -B -m unittest discover
         -s ${profile_source}/tests -p test_route_refresh.py -v)
     add_test(NAME profile-provider-recovery COMMAND ${Python3_EXECUTABLE} -B -m unittest discover

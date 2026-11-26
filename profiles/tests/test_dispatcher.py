@@ -243,6 +243,21 @@ class SocketActivationTest(unittest.TestCase):
                     with self.assertRaises(PermissionError):request({"version":1,"operation":"list"})
                     send.assert_not_called()
 
+    def test_cold_switch_keeps_its_authenticated_client_longer_than_queries(self):
+        from karyo_profiles.dispatcher import RESPONSE_LIMIT, request
+        for packet, seconds in (({"version":1,"operation":"list"},40),
+                ({"version":1,"operation":"network-info"},40),
+                ({"version":1,"operation":"switch","name":"work"},150)):
+            native=MagicMock(); connection=native.__enter__.return_value
+            connection.getsockopt.return_value=struct.pack("3i",1,0,0)
+            with patch("os.getuid",return_value=0),patch("os.geteuid",return_value=0), \
+                 patch("karyo_profiles.dispatcher.socket_node",return_value=(1,2)), \
+                 patch("karyo_profiles.dispatcher.socket.socket",return_value=native), \
+                 patch("karyo_profiles.dispatcher.send"), \
+                 patch("karyo_profiles.dispatcher.receive",return_value={"version":1,"result":[]}) as reply:
+                self.assertEqual(request(packet),[])
+                reply.assert_called_once_with(connection,RESPONSE_LIMIT,seconds)
+
     def test_missing_provider_response_recovers_only_the_fixed_public_message(self):
         from karyo_profiles.dispatcher import request
         native=MagicMock();connection=native.__enter__.return_value

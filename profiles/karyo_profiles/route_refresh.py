@@ -18,6 +18,7 @@ def validate_refresh(value):
         raise ValueError('Invalid carrier refresh intent')
     seed(value['source_dns'])
     target = seed(value['target'])
+    if target.physical is None:raise ValueError("Carrier refresh requires a discovered physical route")
     if ipaddress.IPv4Network(target.physical.subnet).overlaps(PRIVATE_POOL):
         raise ValueError('The replacement carrier overlaps the private desktop pool')
     return target

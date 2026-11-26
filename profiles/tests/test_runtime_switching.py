@@ -36,9 +36,9 @@ class RuntimeSwitchTest(unittest.TestCase):
         for name, result in (("enabled", True), ("forwarding_ready", None),
                              ("supported_resolver_layout", "stub-resolv.conf"), ("external_provider_ready", None),
                              ("program_identity",None),("policy_loader_ready",None),
-                             ("discover_underlay", "physical"), ("discover_dns", "dns-seed")):
+                             ("discover_underlay", "physical"), ("discover_dns", __import__("types").SimpleNamespace(physical="physical"))):
             self.patches.enter_context(patch.object(runtime, name, return_value=result))
-        for name, result in (("JournalNetwork", self.network), ("JournalForwarding", Mock()),
+        for name, result in (("JournalNetwork", self.network), ("ColdNetwork", Mock()), ("JournalForwarding", Mock()),
                              ("JournalDNS", self.dns),("JournalNetworkService",self.network_service),
                              ("HostNetworkPolicy",self.policy),("Journalexternal_provider", self.provider), ("JournalSession", self.scope)):
             def start(*args, _name=name, _result=result, **kwargs):
@@ -75,8 +75,8 @@ class RuntimeSwitchTest(unittest.TestCase):
         runtime.external_provider_ready.assert_not_called()
         runtime.Journalexternal_provider.start.assert_not_called()
 
-    def test_disabled_or_unready_network_never_allocates(self):
-        for phase in ("enabled", "forwarding_ready", "discover_dns"):
+    def test_disabled_or_unready_runtime_never_allocates(self):
+        for phase in ("enabled", "forwarding_ready"):
             with self.subTest(phase=phase):
                 self.setup()
                 if phase == "enabled":
@@ -89,6 +89,15 @@ class RuntimeSwitchTest(unittest.TestCase):
                     self.switcher.start(HOME, "work")
                 self.assertEqual(self.events, [])
                 self.patches.close()
+
+    def test_unavailable_dns_starts_the_private_graph_under_a_cold_barrier(self):
+        self.setup()
+        runtime.discover_dns.side_effect = RuntimeError("No upstream")
+        self.assertTrue(self.switcher.start(HOME, "work")["starting"])
+        self.assertEqual(self.events, ["JournalNetwork", "ColdNetwork", "JournalDNS",
+                                      "JournalNetworkService", "HostNetworkPolicy", "JournalSession"])
+        runtime.JournalForwarding.start.assert_not_called()
+        self.assertIsNone(runtime.JournalDNS.start.call_args.args[2].physical)
 
     def test_foreign_main_locked_expired_or_missing_source_never_starts(self):
         for case in ("foreign", "main", "locked", "expired", "source"):

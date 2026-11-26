@@ -165,6 +165,12 @@ class DesktopControlEntrypointTest(unittest.TestCase):
     def test_policy_binds_only_fixed_helpers_to_active_local_callers(self):
         source = Path(__file__).resolve().parents[1]
         actions = ET.parse(source / "org.karyo.desktops.policy.in").getroot().findall("action")
+        workers=[action for action in actions if action.attrib['id']=='org.karyo.desktops.worker']
+        self.assertEqual(len(workers),1)
+        self.assertEqual(workers[0].findall('annotate'),[])
+        self.assertEqual({item.tag:item.text for item in workers[0].find('defaults')},
+                         {'allow_any':'no','allow_inactive':'no','allow_active':'auth_self_keep'})
+        actions=[action for action in actions if action not in workers]
         self.assertEqual({value.attrib["id"] for value in actions},
                          {"org.karyo.desktops." + role for role in ("add", "list", "switch", "network-info")})
         for action in actions:

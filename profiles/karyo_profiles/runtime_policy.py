@@ -32,6 +32,12 @@ EXECUTABLES = (
 )
 
 
+class _ActivationCommand(NetworkCommand):
+    # A cold systemd job includes dependency and process startup. Keep its
+    # bounded wait separate from short kernel/network command deadlines.
+    COMMAND_TIMEOUT = 90
+
+
 def enabled(path=POLICY):
     directory = None
     try:
@@ -75,8 +81,8 @@ def dependencies(command):
         state = command.run("/usr/bin/systemctl", "show", "--property=LoadState", "--value", unit).strip()
         if state != "loaded":
             raise RuntimeError("The optional desktop runtime units are not installed")
-    # Fail before publishing policy if the physical DNS backend is unavailable.
-    discover_dns(discover_underlay(command), command)
+    # Installed resolver/service ownership is required; a physical carrier is
+    # not. Cold entry creates its own guarded namespace and empty resolver.
 
 
 def apply(command=None):
@@ -92,7 +98,7 @@ def apply(command=None):
 
 
 def enable(command=None, store=None):
-    command = NetworkCommand() if command is None else command
+    command = _ActivationCommand() if command is None else command
     store = ConfigStore() if store is None else store
     host_controller()
     with store.locked():

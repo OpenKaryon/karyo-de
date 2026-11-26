@@ -70,17 +70,25 @@ class JournalForwarding:
         self.journal.change(before,dict(before,forwarding=dict(before["forwarding"],proof=receipt(self.gateway))))
 
     @classmethod
-    def start(cls,journal,network,selected=None):
+    def start(cls,journal,network,selected=None,*,barrier=None):
         before=journal.record(network.token)
-        if "forwarding" in before or "dns" in before or "session" in before or before["pending"] is not None:
-            raise JournalRetained("Forwarding startup requires its acknowledged empty network")
+        if "forwarding" in before or before["pending"] is not None:
+            raise JournalRetained("Forwarding startup requires its acknowledged network")
+        if barrier is None:
+            if {"dns", "session", "main_login"} & before.keys():
+                raise JournalRetained("Forwarding startup requires its acknowledged empty network")
+        else:
+            barrier.verify()
+            if (selected is None or barrier.network is not network.network
+                    or (before.get('cold_network',{}).get('target') or {}).get('physical') != asdict(selected)):
+                raise JournalRetained("Forwarding attachment requires its captured cold target")
         selected=discover_underlay(network.network.command) if selected is None else selected
         value={"physical":asdict(selected),"pending":"create","proof":None}
         journal.change(before,dict(before,forwarding=value))
         gateway=ProfileForwarding(network.network,selected)
         scope=cls(journal,network,gateway)
         try:
-            gateway.create()
+            gateway.create() if barrier is None else gateway.create(barrier=barrier)
             before=journal.record(network.token)
             journal.change(before,dict(before,forwarding=dict(value,pending=None,proof=receipt(gateway))))
             return scope
