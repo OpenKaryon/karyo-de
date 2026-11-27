@@ -14,6 +14,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QLocale>
+#include <QLoggingCategory>
 #include <QMimeDatabase>
 #include <QMouseEvent>
 #include <QPainter>
@@ -25,6 +26,8 @@
 namespace Ui = Karyo::Ui;
 
 namespace {
+
+Q_LOGGING_CATEGORY(startInteraction, "karyo.shell.start", QtWarningMsg)
 
 constexpr int GridColumns = 6;
 constexpr int GridRowHeight = 84;
@@ -467,6 +470,7 @@ void PinnedGrid::mousePressEvent(QMouseEvent *event)
     if (event->button() == Qt::LeftButton) {
         m_pressed = cellAt(event->position().toPoint());
         m_pressPos = event->position().toPoint();
+        qCDebug(startInteraction) << "pinned-press" << m_pressed;
     }
 }
 
@@ -477,6 +481,7 @@ void PinnedGrid::mouseMoveEvent(QMouseEvent *event)
         && (pos - m_pressPos).manhattanLength() >= QGuiApplication::styleHints()->startDragDistance()) {
         m_dragged = m_pressed;
         m_hover = -1;
+        qCDebug(startInteraction) << "pinned-drag" << m_dragged;
     }
     if (m_dragged >= 0) {
         // The other tiles make room as the tile moves over them.
@@ -502,6 +507,8 @@ void PinnedGrid::mouseReleaseEvent(QMouseEvent *event)
         return;
     const int pressed = m_pressed;
     m_pressed = -1;
+    qCDebug(startInteraction) << "pinned-release" << pressed
+                             << cellAt(event->position().toPoint()) << (m_dragged >= 0);
     if (m_dragged >= 0) {
         m_dragged = -1;
         m_hover = cellAt(event->position().toPoint());
@@ -1157,7 +1164,8 @@ void showInAppCenter(const QString &toolId)
 void launch(const AppInfo &app)
 {
     if (!app.isTool()) {
-        app.entry.launch();
+        const bool launched = app.entry.launch();
+        qCDebug(startInteraction) << "application-dispatch" << launched;
     } else if (app.installed) {
         // Without arguments the tools print their usage; the shell stays.
         runInTerminal(toolCommandLine(app));

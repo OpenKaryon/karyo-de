@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QLocale>
+#include <QLoggingCategory>
 #include <QProcess>
 #include <QSet>
 #include <QStandardPaths>
@@ -18,6 +19,8 @@
 #endif
 
 namespace {
+
+Q_LOGGING_CATEGORY(applicationLaunch, "karyo.desktop.launch", QtWarningMsg)
 
 // Keep a live parent: authorization brokers validate native login ancestry.
 // The observer owns itself until process exit. It is deliberately not parented
@@ -33,8 +36,14 @@ bool startApplication(const QString &program, const QStringList &args, qint64 *p
     // authority. The native worker producer still validates the actual GUI.
     if (!qEnvironmentVariableIsEmpty("KARYO_NETWORK_ENDPOINT")) {
         const QString launcher = QStandardPaths::findExecutable(QStringLiteral("karyo-launch"));
-        if (launcher.isEmpty() || QStandardPaths::findExecutable(program).isEmpty())
+        if (launcher.isEmpty()) {
+            qCDebug(applicationLaunch) << "route-launcher-unavailable";
             return false;
+        }
+        if (QStandardPaths::findExecutable(program).isEmpty()) {
+            qCDebug(applicationLaunch) << "application-executable-unavailable";
+            return false;
+        }
         executable = launcher;
         parameters = QStringList{QStringLiteral("--"), program} + args;
     }
@@ -47,6 +56,9 @@ bool startApplication(const QString &program, const QStringList &args, qint64 *p
     process->setWorkingDirectory(QDir::homePath());
     process->setProcessChannelMode(QProcess::ForwardedChannels);
     QObject::connect(process, &QProcess::finished, process, &QObject::deleteLater);
+    QObject::connect(process, &QProcess::finished, process, [](int code, QProcess::ExitStatus status) {
+        qCDebug(applicationLaunch) << "dispatch-process-finished" << code << status;
+    });
     QObject::connect(process, &QProcess::errorOccurred, process, [process](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart)
             process->deleteLater();
@@ -58,9 +70,11 @@ bool startApplication(const QString &program, const QStringList &args, qint64 *p
     const bool running = process->waitForStarted();
     QObject::disconnect(started);
     if (!running) {
+        qCDebug(applicationLaunch) << "dispatch-process-start-failed" << process->error();
         process->deleteLater();
         return false;
     }
+    qCDebug(applicationLaunch) << "dispatch-process-started";
     if (pid)
         *pid = launchedPid;
     return true;

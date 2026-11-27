@@ -21,6 +21,7 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLoggingCategory>
 #include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
@@ -40,6 +41,8 @@
 namespace Ui = Karyo::Ui;
 
 namespace {
+
+Q_LOGGING_CATEGORY(startInteraction, "karyo.shell.start", QtWarningMsg)
 
 constexpr int CardWidth = 640;
 constexpr int CardHeight = 680;
@@ -274,6 +277,7 @@ QWidget *StartMenu::buildHome()
 
     m_pinned = new PinnedGrid(page);
     connect(m_pinned, &PinnedGrid::activated, this, [this](const AppInfo &app) {
+        qCDebug(startInteraction) << "pinned-activated";
         StartActions::launch(app);
         close();
     });

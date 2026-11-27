@@ -6,10 +6,15 @@
 
 #include <QApplication>
 #include <QKeyEvent>
+#include <QLoggingCategory>
 #include <QMenu>
 #include <QPainter>
 
 namespace Ui = Karyo::Ui;
+
+namespace {
+Q_LOGGING_CATEGORY(flyoutInteraction, "karyo.shell.flyout", QtWarningMsg)
+}
 
 Flyout::Flyout(QScreen *screen)
     : QWidget(nullptr, Qt::FramelessWindowHint)
@@ -64,9 +69,11 @@ bool Flyout::event(QEvent *event)
 {
     if (event->type() == QEvent::WindowActivate) {
         m_wasActive = true;
+        qCDebug(flyoutInteraction) << "window-activate";
     } else if (event->type() == QEvent::WindowDeactivate && m_wasActive
                && !QApplication::activePopupWidget()) {
         // Focus went to a window.
+        qCDebug(flyoutInteraction) << "close-window-deactivate";
         close();
     }
     return QWidget::event(event);
@@ -83,6 +90,7 @@ bool Flyout::eventFilter(QObject *watched, QEvent *event)
                 if (toggle && (toggle == widget || toggle->isAncestorOf(widget)))
                     return false;
             }
+            qCDebug(flyoutInteraction) << "close-external-surface-press";
             close();
         }
     }
