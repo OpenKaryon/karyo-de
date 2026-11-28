@@ -8,6 +8,15 @@ if ! karyo-lock --on-start; then
     labwc --exit
     exit 1
 fi
+# Standard directories belong to this authenticated user and their locale.
+# The native updater preserves configured/custom or disabled paths. Run it
+# before Files and ordinary clients inspect their initial directory locations.
+# An unwritable home must not turn a usable desktop into a login failure.
+if command -v xdg-user-dirs-update >/dev/null 2>&1; then
+    if ! xdg-user-dirs-update; then
+        echo "karyo-session: could not update standard user directories" >&2
+    fi
+fi
 # Optional application visibility is ordinary user state, prepared after PAM.
 # The helper reads administrator metadata and emits one private runtime path.
 catalog_environment='XDG_DATA_DIRS XDG_CONFIG_DIRS'

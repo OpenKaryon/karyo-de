@@ -137,6 +137,44 @@ exit 7
         self.assertEqual((self.root / "autostart-runs").read_text().splitlines(),
                          ["--autostart --environment Karyo"])
 
+    def test_standard_directories_are_ready_before_session_clients(self):
+        self.env['DIRECTORY_PROBE'] = str(self.root / 'directory-order')
+        self.program('xdg-user-dirs-update', '#!/bin/sh\n'
+                     'test "$#" = 0 || exit 10\n'
+                     'mkdir -p "$HOME/Documents"\n'
+                     'echo updated >> "$DIRECTORY_PROBE"\n')
+        self.program('karyo-files', '#!/bin/sh\n'
+                     'test -d "$HOME/Documents" || exit 11\n'
+                     'echo files >> "$DIRECTORY_PROBE"\n')
+        self.program('karyo-shell', '#!/bin/sh\nexit 1\n')
+        self.program('sleep', '#!/bin/sh\nexit 0\n')
+        self.program('date', '#!/bin/sh\necho 100\n')
+        autostart = self.root / 'share/karyo/session/labwc/autostart'
+        result = subprocess.run([str(autostart)], env=self.env,
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'directory-order').read_text().splitlines(),
+                         ['updated', 'files'])
+
+    def test_user_directory_update_failure_keeps_the_session_usable(self):
+        config = self.root / '.config/user-dirs.dirs'
+        config.parent.mkdir()
+        original = b'XDG_DOCUMENTS_DIR="$HOME/My papers"\n'
+        config.write_bytes(original)
+        self.env['DIRECTORY_PROBE'] = str(self.root / 'directory-failure')
+        self.program('xdg-user-dirs-update', '#!/bin/sh\nexit 1\n')
+        self.program('karyo-files', '#!/bin/sh\necho files >> "$DIRECTORY_PROBE"\n')
+        self.program('karyo-shell', '#!/bin/sh\nexit 1\n')
+        self.program('sleep', '#!/bin/sh\nexit 0\n')
+        self.program('date', '#!/bin/sh\necho 100\n')
+        autostart = self.root / 'share/karyo/session/labwc/autostart'
+        result = subprocess.run([str(autostart)], env=self.env,
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn('could not update standard user directories', result.stderr)
+        self.assertEqual(config.read_bytes(), original)
+        self.assertEqual((self.root / 'directory-failure').read_text().splitlines(), ['files'])
+
     def test_protected_start_requires_backend_capability(self):
         self.program("karyo-lock", "#!/bin/sh\nexit 3\n")
         self.program("labwc", "#!/bin/sh\necho 'Usage: stock backend'\n")
@@ -161,7 +199,7 @@ printf '%s\\n' "$@" > "$PROBE"
     def test_startup_auth_failure_never_launches_session_clients(self):
         self.program("karyo-lock", '#!/bin/sh\nprintf "%s\\n" "$*" > "$PROBE"\nexit 1\n')
         self.program("labwc", '#!/bin/sh\nprintf "%s\\n" "$*" >> "$PROBE"\n')
-        for program in ("karyo-shell", "karyo-files", "dex", "dbus-update-activation-environment", "karyo-application-catalog", "karyo-profile-clipboard", "karyo-vmware-agent"):
+        for program in ("xdg-user-dirs-update", "karyo-shell", "karyo-files", "dex", "dbus-update-activation-environment", "karyo-application-catalog", "karyo-profile-clipboard", "karyo-vmware-agent"):
             self.program(program, '#!/bin/sh\necho forbidden >> "$FORBIDDEN_PROBE"\n')
         self.env["FORBIDDEN_PROBE"] = str(self.root / "forbidden")
         autostart = self.root / "share/karyo/session/labwc/autostart"

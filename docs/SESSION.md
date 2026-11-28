@@ -392,3 +392,18 @@ Application visibility catalogs can prepend their own data directories after
 the startup lock; their filtered entries keep priority over these recommendations.
 The activation environment receives the same data-directory view as the session.
 This does not edit the user's mimeapps.list or system-wide Xfce preferences.
+
+
+## Standard user directories
+
+After initial authentication, the session invokes the stock xdg-user-dirs-update
+before Files and ordinary autostart clients. The session-entry package requires
+xdg-user-dirs. Directory names follow the selected user locale and its installed
+distribution translations; the session does not hardcode English paths or run
+the updater with force/reset options.
+
+Existing custom or disabled directories remain native updater policy. An update
+failure is reported without replacing user configuration or refusing the whole
+graphical session, including when the home directory is not writable. This step
+runs as the authenticated desktop user and never creates another user's folders
+through a privileged profile controller.
