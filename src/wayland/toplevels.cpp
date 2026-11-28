@@ -2,8 +2,11 @@
 #include "toplevels.h"
 
 #include <QGuiApplication>
+#include <QLoggingCategory>
 
 namespace {
+
+Q_LOGGING_CATEGORY(windowActivation, "karyo.window.activation", QtWarningMsg)
 
 quint64 nextActivationSerial()
 {
@@ -33,7 +36,10 @@ Toplevel::~Toplevel()
 
 void Toplevel::activateWindow()
 {
-    if (wl_seat *seat = waylandSeat())
+    wl_seat *seat = waylandSeat();
+    qCDebug(windowActivation) << "activate-request" << bool(seat)
+                             << m_active << m_minimized;
+    if (seat)
         activate(seat);
 }
 

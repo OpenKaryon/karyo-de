@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QObject>
 #include <QPointer>
@@ -55,6 +56,7 @@ private:
     QJsonDocument m_response;
     QProcess m_process;
     QTimer m_timer;
+    QElapsedTimer m_elapsed;
     Result m_result = Failed;
     bool m_done = false;
     bool m_interrupted = false;

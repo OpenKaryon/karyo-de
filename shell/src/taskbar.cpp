@@ -37,6 +37,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLocale>
+#include <QLoggingCategory>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QMessageBox>
@@ -50,6 +51,8 @@
 namespace Ui = Karyo::Ui;
 
 namespace {
+
+Q_LOGGING_CATEGORY(taskbarInteraction, "karyo.shell.taskbar", QtWarningMsg)
 
 constexpr int BarHeight = 48;
 constexpr int Gap = 4;
@@ -142,7 +145,11 @@ Taskbar::Taskbar(QScreen *screen, ToplevelManager *toplevels, TrayHost *tray,
     showLayout(keyboardLayout->group());
     m_quick->setHint(tr("Quick settings"));
 
-    connect(m_start, &QAbstractButton::clicked, this, &Taskbar::toggleStart);
+    m_start->installEventFilter(this);
+    connect(m_start, &QAbstractButton::clicked, this, [this] {
+        qCDebug(taskbarInteraction) << "start-clicked";
+        toggleStart();
+    });
     connect(m_desktops, &QAbstractButton::clicked, this, &Taskbar::showDesktopsMenu);
     connect(m_quick, &QAbstractButton::clicked, this, [this] { toggleQuickSettings(); });
     connect(m_quick, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
@@ -308,8 +315,10 @@ DockButton *Taskbar::createButton(Slot &slot)
     button->setContextMenuPolicy(Qt::CustomContextMenu);
     button->installEventFilter(this);
     connect(button, &QAbstractButton::clicked, this, [this, button] {
-        if (Slot *s = slotForButton(button))
-            activateSlot(*s);
+        Slot *slot = slotForButton(button);
+        qCDebug(taskbarInteraction) << "dock-clicked" << bool(slot);
+        if (slot)
+            activateSlot(*slot);
     });
     connect(button, &QWidget::customContextMenuRequested, this, [this, button](const QPoint &pos) {
         if (Slot *s = slotForButton(button))
@@ -400,9 +409,13 @@ void Taskbar::activateSlot(Slot &slot)
         if (window)
             windows.append(window);
     }
+    qCDebug(taskbarInteraction) << "slot-selected" << slot.pinned
+                              << bool(slot.entry) << windows.size();
     if (windows.isEmpty()) {
-        if (slot.entry)
-            slot.entry->launch();
+        if (slot.entry) {
+            const bool launched = slot.entry->launch();
+            qCDebug(taskbarInteraction) << "dock-dispatch" << launched;
+        }
         return;
     }
     std::sort(windows.begin(), windows.end(), [](Toplevel *a, Toplevel *b) {
@@ -413,13 +426,18 @@ void Taskbar::activateSlot(Slot &slot)
         if (window->isActive() && !window->isMinimized())
             active = window;
     }
+    qCDebug(taskbarInteraction) << "slot-window-state" << bool(active)
+                              << windows.first()->isMinimized();
     if (active && windows.size() == 1) {
+        qCDebug(taskbarInteraction) << "dock-minimize";
         // A second click on the focused app minimizes it.
         active->minimizeWindow();
     } else if (active) {
         // Several windows: cycle to the least recently used one.
+        qCDebug(taskbarInteraction) << "dock-cycle";
         windows.last()->activateWindow();
     } else {
+        qCDebug(taskbarInteraction) << "dock-activate";
         windows.first()->activateWindow();
     }
 }
@@ -710,14 +728,28 @@ void Taskbar::resizeEvent(QResizeEvent *event)
 
 bool Taskbar::eventFilter(QObject *watched, QEvent *event)
 {
+    if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease) {
+        const bool start = watched == m_start;
+        Slot *slot = slotForButton(watched);
+        if (start || slot) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            auto *button = static_cast<QAbstractButton *>(watched);
+            qCDebug(taskbarInteraction) << (start ? "start-pointer" : "dock-pointer")
+                                      << event->type() << mouse->button()
+                                      << button->isDown() << m_dragging;
+        }
+    }
     if (watched == m_clock && event->type() == QEvent::Resize)
         layoutButtons();
     if (watched == m_trayFlyout && (event->type() == QEvent::Show || event->type() == QEvent::Hide))
         m_chevron->setHighlighted(event->type() == QEvent::Show);
     if ((event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseMove
          || event->type() == QEvent::MouseButtonRelease)
-        && dragApp(watched, static_cast<QMouseEvent *>(event)))
+        && dragApp(watched, static_cast<QMouseEvent *>(event))) {
+        if (event->type() == QEvent::MouseButtonRelease)
+            qCDebug(taskbarInteraction) << "dock-drag-release-consumed";
         return true;
+    }
     if (event->type() == QEvent::MouseButtonRelease) {
         // Middle click on an app starts another instance.
         auto *mouse = static_cast<QMouseEvent *>(event);
@@ -754,6 +786,7 @@ bool Taskbar::dragApp(QObject *watched, QMouseEvent *event)
             if (qAbs(pos.x() - m_pressPos.x()) < QApplication::startDragDistance())
                 return false;
             m_dragging = true;
+            qCDebug(taskbarInteraction) << "dock-drag-start";
             button->setDown(false);
             button->raise();
         }

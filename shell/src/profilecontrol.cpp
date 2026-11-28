@@ -3,6 +3,7 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QLoggingCategory>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
@@ -11,6 +12,8 @@
 
 namespace
 {
+Q_LOGGING_CATEGORY(profileInteraction, "karyo.shell.profiles", QtWarningMsg)
+
 constexpr qsizetype ResponseLimit = 256 * 1024;
 
 bool accountName(const QString &name)
@@ -33,10 +36,12 @@ ProfileCommand::ProfileCommand(Operation operation, const QString &program, cons
     , m_arguments(arguments)
     , m_input(std::move(input))
 {
+    m_elapsed.start();
     m_timer.setSingleShot(true);
     connect(&m_timer, &QTimer::timeout, this,
         [this]
         {
+            qCDebug(profileInteraction) << "deadline" << int(m_operation) << m_elapsed.elapsed();
             m_interrupted = true;
             clearInput();
             m_process.kill();
@@ -54,6 +59,8 @@ ProfileCommand::ProfileCommand(Operation operation, const QString &program, cons
     connect(&m_process, &QProcess::errorOccurred, this,
         [this](QProcess::ProcessError error)
         {
+            qCDebug(profileInteraction) << "process-error" << int(m_operation) << int(error)
+                                        << m_elapsed.elapsed();
             if (error == QProcess::FailedToStart)
                 finish(Failed);
         });
@@ -61,12 +68,16 @@ ProfileCommand::ProfileCommand(Operation operation, const QString &program, cons
         [this](int code, QProcess::ExitStatus status)
         {
             consume();
+            qCDebug(profileInteraction) << "process-finished" << int(m_operation) << code
+                                        << int(status) << m_interrupted << m_elapsed.elapsed();
             if (m_interrupted || status != QProcess::NormalExit)
                 finish(m_operation == List ? Failed : Uncertain);
             else if (code == 0)
             {
                 m_response = QJsonDocument::fromJson(m_output);
-                finish(validResponse() ? Success : (m_operation == List ? Failed : Uncertain));
+                const bool valid = validResponse();
+                qCDebug(profileInteraction) << "response-valid" << int(m_operation) << valid;
+                finish(valid ? Success : (m_operation == List ? Failed : Uncertain));
             }
             else if (code == 3 && m_operation == Switch)
                 finish(Stopped);
@@ -84,6 +95,7 @@ ProfileCommand::ProfileCommand(Operation operation, const QString &program, cons
                 finish(Busy);
                 return;
             }
+            qCDebug(profileInteraction) << "process-start" << int(m_operation) << timeout;
             m_timer.start(timeout);
             m_process.start(m_program, m_arguments);
         });
@@ -102,6 +114,7 @@ void ProfileCommand::consume()
     m_received += output.size() + error.size();
     if (m_received > ResponseLimit)
     {
+        qCDebug(profileInteraction) << "response-limit" << int(m_operation) << m_elapsed.elapsed();
         m_interrupted = true;
         m_output.clear();
         m_process.kill();
@@ -158,6 +171,8 @@ void ProfileCommand::finish(Result result)
     m_timer.stop();
     clearInput();
     m_result = result;
+    qCDebug(profileInteraction) << "command-finished" << int(m_operation) << int(result)
+                                << m_elapsed.elapsed();
     Q_EMIT finished(result);
     deleteLater();
 }
