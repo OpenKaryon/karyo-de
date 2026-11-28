@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "scope": "Native source regression on two fresh own disposable ordinary-kernel VMs; not a rebuilt ISO or GUI/physical carrier claim",
+  "source_file_sha256": {
+    "profiles/karyo_profiles/cold_network.py": "53e863001ec8f3eb3042fe38ae43622945722eb2d8f4c1327f2283c5b41e8785",
+    "profiles/karyo_profiles/network_watch.py": "0af1209e07cf2821b018e743b07ede04034e2a83f314145932ff15b92820dd0c",
+    "profiles/karyo_profiles/network_uplink.py": "7c4a45897bea3aa1a251679e3e94d8cefa155e921a6eeac61b9617fe0b54e190"
+  },
+  "fix": "Synchronize only the captured temporary NM base profile and applied DNS/search list before cold publication and after physical seed refresh; reapply without connection down",
+  "cases": [
+    {
+      "base": "Debian 13",
+      "kernel": "6.12.117+deb13-amd64",
+      "stock_package_versions": {
+        "network-manager": "1.52.1-1",
+        "systemd": "257.13-1~deb13u1",
+        "systemd-resolved": "257.13-1~deb13u1",
+        "wireguard-tools": "1.0.20210914-3"
+      },
+      "native_exit_code": 0,
+      "actual_executed_source_matches": true,
+      "cold_private_NM_with_empty_uplink_DNS_then_late_physical_attach": true,
+      "real_kernel_WireGuard_handshake_encrypted_DNS_TCP_UDP_and_private_default": true,
+      "ordinary_VPN_disconnect_restores_physical_DNS_TCP_UDP": true,
+      "warm_physical_DNS_and_search_change_then_second_VPN_disconnect": true,
+      "fresh_queries_reached_the_selected_physical_DNS_endpoint": true,
+      "neighbor_Work_DNS_TCP_UDP_preserved_during_VPN_and_after_Home_retirement": true,
+      "original_network_and_resolver_objects_retained": true,
+      "bounded_partial_refresh_resumed_without_service_restart": true,
+      "owned_cleanup_and_original_host_routes_resolver_firewall_baseline": true,
+      "private_result_sha256": "f1a0c2de2513fd59e346a96914b29430de7d367a2140f18b27f9f3ecc38f3edb"
+    },
+    {
+      "base": "Ubuntu 26.04.1",
+      "kernel": "7.0.0-43-generic",
+      "stock_package_versions": {
+        "network-manager": "1.54.3-2ubuntu3.2",
+        "systemd": "259.9-0ubuntu0.1",
+        "systemd-resolved": "259.9-0ubuntu0.1",
+        "wireguard-tools": "1.0.20250521-1ubuntu1"
+      },
+      "native_exit_code": 0,
+      "actual_executed_source_matches": true,
+      "cold_private_NM_with_empty_uplink_DNS_then_late_physical_attach": true,
+      "real_kernel_WireGuard_handshake_encrypted_DNS_TCP_UDP_and_private_default": true,
+      "ordinary_VPN_disconnect_restores_physical_DNS_TCP_UDP": true,
+      "warm_physical_DNS_and_search_change_then_second_VPN_disconnect": true,
+      "fresh_queries_reached_the_selected_physical_DNS_endpoint": true,
+      "neighbor_Work_DNS_TCP_UDP_preserved_during_VPN_and_after_Home_retirement": true,
+      "original_network_and_resolver_objects_retained": true,
+      "bounded_partial_refresh_resumed_without_service_restart": true,
+      "owned_cleanup_and_original_host_routes_resolver_firewall_baseline": true,
+      "private_result_sha256": "8cf957b1542af20154721d2725480c67b7e3867849bd7c7a66106e7ad029578d"
+    }
+  ],
+  "model_checks": {
+    "initial_related_models": 153,
+    "final_focused_uplink_DNS_and_monitor_cases": 21
+  },
+  "limits": [
+    "The unchanged image10 teardown failure remains historical and is not relabeled as repaired",
+    "New package/image acceptance is required before advertising the fix in a delivered ISO",
+    "No physical unplug, graphical acceptance, external-client enrollment or compatibility-engine expansion is claimed"
+  ]
+}

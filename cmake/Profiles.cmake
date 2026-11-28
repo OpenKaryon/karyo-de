@@ -192,6 +192,9 @@ if(BUILD_TESTING)
     set_tests_properties(profile-account-policy PROPERTIES TIMEOUT 45)
     add_test(NAME profile-live-dns COMMAND ${Python3_EXECUTABLE} -B -m unittest discover
         -s ${profile_source}/tests -p test_dns_refresh.py -v)
+    add_test(NAME profile-uplink-dns COMMAND ${Python3_EXECUTABLE} -B -m unittest discover
+        -s ${profile_source}/tests -p test_network_uplink_dns.py -v)
+    set_tests_properties(profile-uplink-dns PROPERTIES TIMEOUT 20)
     add_test(NAME profile-network-budget COMMAND ${Python3_EXECUTABLE} -B -m unittest discover
         -s ${profile_source}/tests -p test_network_budget.py -v)
     add_test(NAME profile-runtime-activation COMMAND ${Python3_EXECUTABLE} -B -m unittest discover

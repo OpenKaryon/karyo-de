@@ -94,6 +94,8 @@ class DNSRefreshMonitor:
                         if "refresh" in record["dns"]:
                             self.apply(scope.dns, forwarding=scope.forwarding)
                         changed = self.apply(scope.dns, self.target, forwarding=scope.forwarding)
+                from .network_uplink import refresh_desktop_uplink
+                changed = refresh_desktop_uplink(scope) or changed
                 if main:scope.verify()
             self.state(token, "updated" if changed else "current")
         except (OSError, RuntimeError, ValueError) as error:

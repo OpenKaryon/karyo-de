@@ -1654,3 +1654,32 @@ application's real worker and packet engine also activate from the menu with
 native authorization, carry digest-checked TCP/UDP from a separate Home scope,
 and retire without changing Work's private DNS, payloads or captured context.
 These observations do not claim application enrollment or host UI integration.
+
+
+### Keeping physical DNS after a cold desktop and VPN disconnect
+
+A desktop can start without a physical uplink. When one becomes available, its
+private resolver and the generated temporary NetworkManager base connection must
+receive the same captured physical DNS seed. Updating resolved alone loses that
+seed when stock NM next republishes its applied configuration after VPN removal.
+The owner synchronizes only its generated active base connection, including DNS
+searches, and uses native device reapply without taking the base or VPN down.
+It checks applied values too, so an interruption after the temporary settings
+update can resume. Existing resolver-only service views remain supported.
+
+Cold publication waits for this synchronization; ordinary physical refresh also
+reconciles NM when the resolver seed is already current. Failures retain their
+bounded cause and retry on the next normal inventory, rather than restarting
+services or replacing namespaces. NM's applied `IP4.SEARCHES` is distinct from
+domain membership; see the [upstream IP4Config API](https://www.networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.IP4Config.html).
+
+The native Debian 13 and Ubuntu 26.04.1 regression uses the unchanged stock NM
+and real kernel WireGuard. Late physical attachment, encrypted DNS/TCP/UDP,
+ordinary disconnect, a warm DNS/search change and a second VPN cycle pass while
+Work retains its own DNS/payload and original context. Fresh DNS requests reach
+the selected physical endpoint, so cached names do not substitute for recovery.
+Both runs preserve namespace/resolver identities and restore the original host
+routes, resolver and firewall after owned cleanup. Source hashes and exact stock
+versions are in `docs/VALIDATION_COLD_NM_DNS.json`. This is source acceptance;
+the earlier unchanged image10 failure remains separate until a new package and
+image cohort actually includes and exercises the fix.

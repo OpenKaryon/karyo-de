@@ -15,6 +15,7 @@ import secrets
 import socket
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -25,12 +26,15 @@ from karyo_profiles.dns_refresh import PrivateLink
 from karyo_profiles.journal import RuntimeJournal
 from karyo_profiles.journal_dns import JournalDNS
 from karyo_profiles.journal_network import JournalNetwork, offline
+from karyo_profiles.journal_network_service import JournalNetworkService
 from karyo_profiles.logind import Sessions
 from karyo_profiles.networks import NetworkCommand
 from karyo_profiles.storage import ConfigStore
 from karyo_profiles.underlay import discover_underlay
 from native_main_network import Endpoints, client, host_snapshot, require, run
 from native_underlay_fixture import UnderlayAddress
+from native_network_manager import ordinary_cli
+from native_wireguard import WireGuardPeer
 
 
 def main():
@@ -45,7 +49,7 @@ def main():
     print('Fixture state: '+str(root),flush=True)
     accounts,sessions=LocalAccounts(),Sessions()
     store=ConfigStore(root/'config',root/'no-legacy',root/'runtime')
-    created=[];contexts=[];addresses=[];endpoints=[]
+    created=[];contexts=[];addresses=[];endpoints=[];tunnel=None;tunnel_active=False
     result={'kind':'native-cold-network','graphical_or_physical_unplug':False}
     with RuntimeJournal(root/'journal') as journal:
         try:
@@ -62,10 +66,13 @@ def main():
                     scope=SimpleNamespace(journal=journal,network=network,token=network.token,forwarding=None,dns=None)
                     contexts.append(scope)
                     ColdNetwork.start(journal,network)
-                    scope.dns=JournalDNS.start(journal,network,DNSSeed(None,()),accounts=accounts)
+                    scope.dns=JournalDNS.start(journal,network,DNSSeed(None,()),accounts=accounts,service_view='network-manager')
+                    scope.network_service=JournalNetworkService.start(journal,scope.dns,state_root=root/'state')
                     def verify(scope=scope):
                         scope.network.network.verify();scope.dns.services.verify()
-                        ColdNetwork.restore(journal,scope.network).verify()
+                        scope.network_service.verify()
+                        if 'cold_network' in journal.record(scope.token):
+                            ColdNetwork.restore(journal,scope.network).verify()
                     scope.verify_consumers=verify
                     require(PrivateLink(scope.dns).read('DNS')==[],'Cold resolver acquired an upstream')
                     ColdNetwork.restore(journal,network).verify()
@@ -101,13 +108,62 @@ def main():
             require(identities==[(s.network.network.identity,s.dns.services.resolver.identity) for s in contexts],
                     'Late attachment replaced a namespace or resolver')
             result['identities_preserved']=True
+            home=contexts[0]
+            nm=home.network_service.scope
+            with store.locked():
+                require(nm.nmcli('--get-values','IP4.DNS','device','show','eth0').strip()==addresses[0].address,
+                        'Late attachment did not populate the applied NM base DNS')
+            tunnel=WireGuardPeer(nm,'home')
+            tunnel.start(ordinary_cli);tunnel_active=True
+            result['stock_nm_wireguard']=tunnel.probe()
+            result['work_during_home_vpn']=client(work.dns,endpoints[1])
+            ordinary_cli(nm,'connection','down',tunnel.connection);tunnel_active=False
+            requests=endpoints[0].requests
+            result['stock_nm_vpn_disconnect_DNS']=client(home.dns,endpoints[0])
+            require(endpoints[0].requests>requests,'Post-VPN DNS did not reach the physical seed endpoint')
+            # A warm physical DNS change must update NM too, otherwise a later
+            # VPN disconnect republishes the previous applied connection data.
+            address=UnderlayAddress('198.19.0.203',home.token);address.create();addresses.append(address)
+            endpoint=Endpoints(address.address,'home','198.18.0.1');endpoints.append(endpoint)
+            from karyo_profiles.network_watch import DNSRefreshMonitor
+            messages=[]
+            home.graph=SimpleNamespace(closed=False)
+            desired=DNSSeed(physical,(address.address,),('qa.test',))
+            monitor=DNSRefreshMonitor(read=lambda command:desired,report=messages.append)
+            deadline=time.monotonic()+45
+            def ready():
+                return home.dns.files.plan.seed==desired and monitor.messages.get(home.token) in ('updated','current')
+            while not ready() and time.monotonic()<deadline:
+                monitor.poll({home.token:home},store)
+                if not ready():time.sleep(.5)
+            result['warm_refresh_observations']=messages
+            require(ready(),'Warm resolver update did not finish: '+str(messages))
+            with store.locked():
+                require(nm.nmcli('--get-values','IP4.DNS','device','show','eth0').strip()==address.address,
+                        'Warm update did not populate applied NM DNS: '+str(messages))
+                require(nm.nmcli('--get-values','IP4.SEARCHES','device','show','eth0').strip()=='qa.test',
+                        'Warm search-domain update did not reach the applied connection')
+            ordinary_cli(nm,'connection','up',tunnel.connection);tunnel_active=True
+            tunnel.probe()
+            ordinary_cli(nm,'connection','down',tunnel.connection);tunnel_active=False
+            requests=endpoint.requests
+            result['warm_seed_after_second_vpn_disconnect']=client(home.dns,endpoint)
+            require(endpoint.requests>requests,'Warm DNS did not reach the new seed endpoint')
+            result['work_after_home_vpn_disconnect']=client(work.dns,endpoints[1])
+            tunnel.close();tunnel=None
             home=contexts.pop(0)
             with store.locked():
+                home.network_service.close()
                 home.dns.close();home.forwarding.close();home.network.close();home.dns.release_handles()
             result['work_after_home_retired']=client(work.dns,endpoints[1])
         finally:
+            if tunnel is not None:
+                try:
+                    if tunnel_active:ordinary_cli(tunnel.scope,'connection','down',tunnel.connection)
+                finally:tunnel.close()
             with store.locked():
                 for scope in reversed(contexts):
+                    if getattr(scope,'network_service',None) is not None:scope.network_service.close()
                     if scope.dns is not None:scope.dns.close()
                     if 'forwarding' in journal.record(scope.token):
                         from karyo_profiles.journal_forwarding import JournalForwarding

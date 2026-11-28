@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from karyo_profiles.dns import DNSSeed, ResolverPlan
@@ -177,6 +177,27 @@ class MonitorTests(unittest.TestCase):
         self.now = 15
         self.monitor.poll(self.profiles, self.store)
         self.assertEqual(self.read.call_count, 1)
+
+    def test_current_resolver_seed_still_reconciles_nm_applied_dns(self):
+        self.read.return_value = OLD
+        self.apply.return_value = False
+        with patch('karyo_profiles.network_uplink.refresh_desktop_uplink', return_value=True) as sync:
+            self.monitor.poll(self.profiles, self.store)
+        sync.assert_called_once_with(self.scope)
+        self.assertEqual(self.messages, ['physical DNS updated'])
+
+    def test_unapplied_nm_dns_is_retained_and_retried_on_next_inventory(self):
+        with patch('karyo_profiles.network_uplink.refresh_desktop_uplink',
+                   side_effect=[NetworkError('NM DNS reapply pending'), True]) as sync:
+            self.monitor.poll(self.profiles, self.store)
+            self.now = .5
+            self.monitor.poll(self.profiles, self.store)
+            self.assertEqual(sync.call_count, 1)
+            self.now = 15
+            self.monitor.poll(self.profiles, self.store)
+        self.assertEqual(sync.call_count, 2)
+        self.assertIn('NM DNS reapply pending', self.messages[0])
+        self.assertEqual(self.messages[-1], 'physical DNS updated')
 
     def test_routing_change_is_reported_for_the_separate_route_reconciler(self):
         self.read.return_value = replace(NEW, physical=replace(PHYSICAL, gateway='192.0.2.254'))

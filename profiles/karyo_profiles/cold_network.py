@@ -198,10 +198,12 @@ def verify_cold(journal, owner):
 def attach_cold(scope, target):
     from .journal_forwarding import JournalForwarding
     from .route_refresh import refresh_routes
+    from .network_uplink import refresh_desktop_uplink
     if getattr(scope, 'is_main', False) is True:scope.verify_context()
     barrier = ColdNetwork.restore(scope.journal, scope.network)
     before = scope.journal.record(scope.token)
     if before['cold_network']['pending'] == 'remove':
+        refresh_desktop_uplink(scope)
         barrier.close(publish=True)
         scope.forwarding = JournalForwarding.restore(scope.journal, scope.network)
         return True
@@ -216,6 +218,7 @@ def attach_cold(scope, target):
         # physical route: it owns the coordinated null-to-live DNS update.
         refresh_routes(scope.forwarding, scope.dns, target)
         scope.forwarding.verify();scope.dns.services.verify();scope.verify_consumers()
+        refresh_desktop_uplink(scope)
         barrier.close(publish=True)
         return True
     except BaseException:
