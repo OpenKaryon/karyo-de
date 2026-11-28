@@ -3,7 +3,7 @@
 When the host uses systemd-networkd, install the separate optional
 `profile-networkd-runtime` component (`karyo-profile-networkd` in Builder) and
 explicitly restart networkd before enabling managed desktop networking. Package
-installation does not restart the carrier. The standard daemon keeps its
+installation refreshes systemd unit definitions but does not restart the carrier. The standard daemon keeps its
 service user, capabilities and arguments; its entry wrapper records whether
 the effective configuration allows separately owned routing resources.
 
@@ -36,7 +36,8 @@ With LightDM, install the separate optional `profile-lightdm-runtime` component
 the display manager onto VT13 and above, outside the child VT8..12 pool, and wraps
 the unchanged daemon with an observed startup-range marker. Restart LightDM
 explicitly after installing it; installation itself does not stop sessions or
-enable PAM/networking. An active legacy LightDM fails child-allocation preflight
+enable PAM/networking. Package configuration refreshes unit definitions so the
+next explicit start uses the new drop-in. An active legacy LightDM fails child-allocation preflight
 until that restart. See the current checkpoint for the native collision found
 during main logout and the corresponding coordinated-lifetime acceptance.
 
@@ -1683,3 +1684,10 @@ routes, resolver and firewall after owned cleanup. Source hashes and exact stock
 versions are in `docs/VALIDATION_COLD_NM_DNS.json`. This is source acceptance;
 the earlier unchanged image10 failure remains separate until a new package and
 image cohort actually includes and exercises the fix.
+
+
+An installed optional host-manager package must notify systemd after changing a
+unit drop-in. The package hook runs only daemon-reload; it never reloads or
+restarts networkd or LightDM. Removing the package also refreshes definitions
+without ending a session or changing a running carrier. Administrators still
+perform the explicit service restart required for the observed startup marker.

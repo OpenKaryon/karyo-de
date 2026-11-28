@@ -226,7 +226,8 @@ if(BUILD_TESTING)
         profile-main-network-startup profile-display-manager-partition PROPERTIES TIMEOUT 20)
 endif()
 
-# Separate administrator opt-in. No service reload/restart at installation.
+# Separate administrator opt-in. Package hooks refresh unit definitions only;
+# the carrier itself is never reloaded or restarted at installation.
 configure_file("${profile_source}/networkd_entry.in" "${CMAKE_CURRENT_BINARY_DIR}/karyo-networkd-entry" @ONLY)
 configure_file("${profile_source}/networkd_exec.conf.in" "${CMAKE_CURRENT_BINARY_DIR}/networkd_exec.conf" @ONLY)
 install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-networkd-entry"

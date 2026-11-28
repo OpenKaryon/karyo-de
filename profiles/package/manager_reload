@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+case "${1:-}" in
+    configure|remove|purge|abort-install)
+        # Refresh unit definitions after adding/removing a vendor drop-in.
+        # Do not reload, restart or otherwise signal its running daemon.
+        # An install chroot without a live manager needs no notification.
+        if [ -d /run/systemd/system ] && [ -x /usr/bin/systemctl ]; then
+            /usr/bin/systemctl daemon-reload
+        fi
+        ;;
+esac
+exit 0
