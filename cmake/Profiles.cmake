@@ -74,6 +74,9 @@ install(FILES "${profile_source}/karyo-profile-host.socket"
     DESTINATION ${KARYO_SYSTEMD_SYSTEM_UNIT_DIR} COMPONENT profile-host-runtime)
 install(FILES "${profile_source}/../LICENSE" "${profile_source}/README.md"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/karyo-profile-host COMPONENT profile-host-runtime)
+install(FILES "${profile_source}/package/needrestart_host.conf"
+    DESTINATION ${CMAKE_INSTALL_FULL_SYSCONFDIR}/needrestart/conf.d
+    RENAME karyo-profile-host.conf COMPONENT profile-host-runtime)
 
 # Application scopes preserve the invoking desktop's native service view.
 configure_file("${profile_source}/application-launch.in" "${CMAKE_CURRENT_BINARY_DIR}/karyo-launch" @ONLY)
@@ -115,6 +118,9 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/karyo-physical-network.service"
     DESTINATION ${KARYO_SYSTEMD_SYSTEM_UNIT_DIR} COMPONENT profile-runtime)
 install(FILES "${profile_source}/../LICENSE" "${profile_source}/README.md"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/karyo-profile-runtime COMPONENT profile-runtime)
+install(FILES "${profile_source}/package/needrestart_physical.conf"
+    DESTINATION ${CMAKE_INSTALL_FULL_SYSCONFDIR}/needrestart/conf.d
+    RENAME karyo-physical-network.conf COMPONENT profile-runtime)
 
 # Optional workers share the existing root owner and native caller bus.
 # Installing declarations/policy does not start a worker or enable networking.

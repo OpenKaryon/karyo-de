@@ -152,7 +152,7 @@ class NetworkManagerScope:
         return self
 
     def verify_worker(self):
-        self.verify_config();self.dns.services.verify();self.unit.verify()
+        self.verify_config();self.dns.services.verify_with(self.unit)
         if not os.statvfs('/proc/' + str(self.unit.identity.pid) + '/root/sys').f_flag & os.ST_RDONLY:
             raise ServiceRetained(self.unit)
         value = self.network.command.run('/usr/bin/busctl', '--address=' + self.files.plan.bus_address,

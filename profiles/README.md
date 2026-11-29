@@ -1691,3 +1691,18 @@ unit drop-in. The package hook runs only daemon-reload; it never reloads or
 restarts networkd or LightDM. Removing the package also refreshes definitions
 without ending a session or changing a running carrier. Administrators still
 perform the explicit service restart required for the observed startup marker.
+
+## Automatic package restart selection
+
+The host and runtime packages install separate needrestart selections for the
+exact host controller and physical-network service names. Automatic maintenance
+defers these stateful services, while needrestart continues reporting them and
+keeps all other service selections unchanged. No restart scanner, signature
+check or global update policy is disabled. Installers need no needrestart
+dependency; the ordinary configuration is consumed when that tool is present.
+
+Apply updated controller code through an explicit maintenance restart after
+retiring active desktops, or through a normal reboot. An administrator can still
+choose the restart deliberately. This avoids an APT post-hook invalidating live
+desktop ownership and tunnel lifetimes behind the package's own no-restart hooks.
+The selection follows the [documented per-service Ubuntu mechanism](https://discourse.ubuntu.com/t/needrestart-changes-in-ubuntu-24-04-service-restarts/44671).

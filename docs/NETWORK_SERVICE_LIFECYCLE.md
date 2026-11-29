@@ -136,3 +136,83 @@ The selected native functional models pass on Debian and Ubuntu, including
 write-ahead launch order, journal reopen, interrupted prelaunch retirement and
 provider failure detection alongside a healthy base network worker. The actual
 installed-provider failure and reconnection gate remains required separately.
+
+## Fresh related-service inventories
+
+Related private bus, resolver and NetworkManager checks now use one native
+systemctl inventory for each boundary instead of one subprocess per unit.
+Each blank-separated block must contain exactly Id and the six existing unit
+properties, and Id must match exactly one requested captured unit. Native output
+order does not determine which worker a block describes.
+
+Every operation reads a fresh before and after inventory. Captured invocation,
+PID/start, executable, credentials, cgroup, namespace and pidfd checks remain;
+the grouped path also rechecks the kernel identities after its final inventory.
+No result is cached across an operation or mutation. Configuration, resolver
+files, read-only sysfs, private bus owner and mount inode checks remain in their
+original positions. Ordinary standalone unit verification and retirement retain
+their existing protocol.
+
+Five related-service cases and the existing unit/service/main-startup suites
+pass on native Debian 13 and Ubuntu 26.04.1 Python environments: 27 tests on
+each, with no skips. The cases include normal output ordering, restart between
+snapshots, process exit before property publication and a later verification
+using fresh state.
+
+A real Debian LightDM/PAM main entry in a disposable source overlay reached Home
+with the final two modules, no physical default route and unchanged entry/auth
+checks. The authoritative profile was independently read back and reparsed.
+The original preparation took 16.484 seconds with 179 individual inventory
+subprocesses. The selected candidate took 14.453 seconds with 67 individual and
+40 grouped inventories. Both profiles include instrumentation and shared TCG
+scheduling. These are one-run diagnostic observations, not a physical benchmark
+or proof that the complete Plymouth-to-desktop black interval is fixed.
+
+An intermediate candidate redundantly grouped the resolver checks at the
+NetworkManager exit as well. It reached Home but took 16.274 seconds. The final
+candidate retains the original worker-only exit check; all original checks
+remain. The intermediate observation is preserved and is not reported as the
+selected result. No fixed DHCP timeout or whole-delay cause was established.
+
+The same final source modules also reached Home through unchanged native
+LightDM/PAM on an independent Ubuntu 26.04.1 copy with no physical default
+route. Its preparation took 16.658 seconds; there is no paired Ubuntu baseline
+and no cross-platform speedup claim. Raw profile digest and every reported top
+row were independently checked on both bases. The temporary controller
+definitions were restored without replacing their live PIDs before normal
+shutdown of the copies.
+
+These source-overlay observations do not establish installed package upgrades
+or a new ISO. The existing signed artifacts are unchanged. Their exact package
+versions must not be relabeled with this source revision.
+
+## Package-update restart selection
+
+An ordinary Ubuntu 26.04.1 profile upgrade exposed an independent post-hook:
+needrestart 3.11 restarted the host controller and physical-network helper even
+though package hooks did not request a restart. The install completed, but the
+preservation guard stopped before target entry. That failure remains evidence;
+it is not accepted as a successful installed upgrade.
+
+The two owning components now ship exact per-service override selections. The
+native configuration and Perl load pass on Debian and Ubuntu, including seven
+exact and unrelated-name cases. Both DEB builds register their respective policy
+as an administrator-preserving conffile. Other service choices, scanning and
+normal APT signature checks remain enabled.
+
+A fresh Ubuntu copy starting from the original installed packages then upgraded
+its six existing profile components through normal signed APT. Three absent
+optional components stayed absent, with no extra package changes or removals.
+Actual needrestart output deferred both services, and the controller, physical
+helper and networkd retained their PID, invocation and start identities. The
+global restart configuration, APT hook, PAM/LightDM configuration and retained
+user-file identities stayed unchanged. After an explicit maintenance restart
+with no live desktop, real LightDM/PAM entry reached Home using installed code.
+No source overlay or profiler was used in this follow-up.
+
+The earlier Debian upgrade independently passed for the original six-component
+inventory cohort. The new policy's Debian component/Perl/package checks are
+separate from that observation. This does not accept arbitrary library upgrades,
+active-family VPN traffic during installation or a new ISO. Apply deferred code
+through controlled maintenance or a normal reboot as described in the profile
+README; do not suppress all update hooks.

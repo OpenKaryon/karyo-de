@@ -208,11 +208,10 @@ class OwnedUnit:
         except BaseException as error:
             raise ServiceRetained(self) from error
 
-    def verify(self):
-        self.guard()
-        if self.identity is None or self.pidfd is None:
+    def _verify_rows(self, rows):
+        identity = self.identity
+        if identity is None or self.pidfd is None:
             raise ServiceRetained(self)
-        rows, identity = self.info(), self.identity
         if (rows["LoadState"] != "loaded" or rows["Transient"] != "yes"
                 or rows["ActiveState"] != "active" or rows["InvocationID"] != identity.invocation
                 or rows["MainPID"] != str(identity.pid) or rows["ControlGroup"] != identity.cgroup
@@ -221,8 +220,62 @@ class OwnedUnit:
         start = self.process.read(identity.pid, self.executable, self.uid, identity.cgroup, self.network)
         if start != identity.start:
             raise ServiceRetained(self)
+
+    def verify(self):
+        self.guard()
+        if self.identity is None or self.pidfd is None:
+            raise ServiceRetained(self)
+        rows = self.info()
+        self._verify_rows(rows)
         if self.info() != rows:
             raise ServiceRetained(self)
+
+    @staticmethod
+    def _group_info(units):
+        names = tuple(unit.name for unit in units)
+        fields = ("Id", "LoadState", "MainPID", "InvocationID",
+                  "ControlGroup", "Transient", "ActiveState")
+        output = units[0].command.run("/usr/bin/systemctl", "show", *names, "--no-pager",
+                                     *("--property=" + key for key in fields))
+        found = {}
+        for block in output.strip().split("\n\n"):
+            rows = {}
+            for line in block.splitlines():
+                key, separator, value = line.partition("=")
+                if not separator or key in rows:
+                    raise ServiceError("Ambiguous grouped native unit inventory")
+                rows[key] = value
+            if set(rows) != set(fields) or rows["Id"] not in names or rows["Id"] in found:
+                raise ServiceError("Incomplete grouped native unit inventory")
+            name = rows.pop("Id")
+            found[name] = rows
+        if set(found) != set(names):
+            raise ServiceError("Missing grouped native unit inventory")
+        return found
+
+    @staticmethod
+    def verify_many(*units):
+        """Read fresh joint inventories around every captured kernel identity."""
+        if len(units) not in (2, 3) or any(not isinstance(unit, OwnedUnit) for unit in units):
+            raise ValueError("Verify two or three related owned services")
+        first = units[0]
+        if (len({unit.name for unit in units}) != len(units)
+                or any(unit.command is not first.command or unit.store is not first.store
+                       or unit.spec != first.spec for unit in units)):
+            raise ValueError("Grouped services require the same captured context and command")
+        for unit in units:
+            unit.guard()
+            if unit.identity is None or unit.pidfd is None:
+                raise ServiceRetained(unit)
+        before = OwnedUnit._group_info(units)
+        for unit in units:
+            unit._verify_rows(before[unit.name])
+        after = OwnedUnit._group_info(units)
+        for unit in units:
+            unit.guard()
+            if before[unit.name] != after[unit.name]:
+                raise ServiceRetained(unit)
+            unit._verify_rows(after[unit.name])
 
     def cgroup_pids(self):
         if self.identity is None:raise ServiceRetained(self)
@@ -318,8 +371,11 @@ class ResolverServices:
 
     def verify(self):
         self.files.verify()
-        self.bus.verify()
-        self.resolver.verify()
+        OwnedUnit.verify_many(self.bus, self.resolver)
+
+    def verify_with(self, unit):
+        self.files.verify()
+        OwnedUnit.verify_many(self.bus, self.resolver, unit)
 
     def start(self, *, before=None, after=None):
         from .dns import seed_private_dns
