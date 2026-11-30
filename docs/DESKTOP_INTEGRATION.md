@@ -1,5 +1,11 @@
 # Desktop entries and icon integration
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 This component reuses the Karyo prototype's desktop-entry reader, application
 identity matching and application icon rendering from revision
 `716d515b765319981b124fb1812a1e3edb9e0ffd`, under
@@ -10,7 +16,7 @@ Use `find_package(KaryoDesktopIntegration CONFIG REQUIRED)` and link
 `Karyo::DesktopIntegration`. It depends on the UI foundation and Qt SVG.
 
 Retained behavior includes exact desktop/StartupWMClass matching, Chromium/
-Electron profile suffixes, unique qualified identifiers such as example_client,
+Electron profile suffixes, unique qualified identifiers such as external_provider,
 native theme/file icons, monogram fallback and the existing core application
 roles. Executable/desktop identifiers from the prototype remain supported.
 Explicit launch methods use QProcess without a shell.

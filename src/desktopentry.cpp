@@ -359,7 +359,7 @@ std::optional<DesktopEntry> DesktopEntry::forAppId(const QString &appId)
             if (matchesPlainAppId(entry, candidate))
                 return entry;
             // A window can omit the vendor prefix from a multi-part desktop ID.
-            // Its last component can itself be "Desktop", as in example_client.Desktop.
+            // Its last component can itself be "Desktop", as in Example.Desktop.
             const QString id = normalized(entry.id);
             if ((hasNamespace && id.endsWith(suffix))
                 || (fullApp != app && id.endsWith(fullSuffix))) {

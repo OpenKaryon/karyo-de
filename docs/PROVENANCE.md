@@ -1,5 +1,11 @@
 # UI foundation provenance
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 The four theme/paint headers and implementations were reviewed and adapted
 from the Karyo desktop prototype at revision
 `716d515b765319981b124fb1812a1e3edb9e0ffd`, under

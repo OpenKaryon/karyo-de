@@ -41,7 +41,7 @@ DesktopSettings DesktopSettings::parse(const QString &text)
     const QHash<QString, QSet<QString>> allowed {
         { QStringLiteral("PASSWORD"),
             { QStringLiteral("none"), QStringLiteral("home"), QStringLiteral("separate") } },
-        { QStringLiteral("VPN"), { QStringLiteral("none"), QStringLiteral("external_provider") } },
+        { QStringLiteral("VPN"), { QStringLiteral("none") } },
         { QStringLiteral("WORKSTATION"), { QStringLiteral("yes"), QStringLiteral("no") } }
     };
     QHash<QString, QString> values;

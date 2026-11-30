@@ -2,6 +2,12 @@
 
 > Context names in this report are synthetic QA labels; they do not specify an edition or user application preset.
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 The approved [per-desktop networking plan](NETWORK_ISOLATION.md) is implemented
 for Home and child desktops, with separately owned network, DNS and service
 contexts. Unchanged upstream VPNs use owned launch adapters; the optional worker

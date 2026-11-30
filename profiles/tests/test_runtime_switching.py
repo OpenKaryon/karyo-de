@@ -34,13 +34,13 @@ class RuntimeSwitchTest(unittest.TestCase):
         self.patches = contextlib.ExitStack()
         self.addCleanup(self.patches.close)
         for name, result in (("enabled", True), ("forwarding_ready", None),
-                             ("supported_resolver_layout", "stub-resolv.conf"), ("external_provider_ready", None),
+                             ("supported_resolver_layout", "stub-resolv.conf"),
                              ("program_identity",None),("policy_loader_ready",None),
                              ("discover_underlay", "physical"), ("discover_dns", __import__("types").SimpleNamespace(physical="physical"))):
             self.patches.enter_context(patch.object(runtime, name, return_value=result))
         for name, result in (("JournalNetwork", self.network), ("ColdNetwork", Mock()), ("JournalForwarding", Mock()),
                              ("JournalDNS", self.dns),("JournalNetworkService",self.network_service),
-                             ("HostNetworkPolicy",self.policy),("Journalexternal_provider", self.provider), ("JournalSession", self.scope)):
+                             ("HostNetworkPolicy",self.policy),("JournalSession", self.scope)):
             def start(*args, _name=name, _result=result, **kwargs):
                 self.assertTrue(self.store.held)
                 self.events.append(_name)
@@ -72,8 +72,6 @@ class RuntimeSwitchTest(unittest.TestCase):
         self.assertTrue(self.switcher.switch(HOME, "work")["changed"])
         self.assertEqual(self.events, [])
         runtime.enabled.assert_not_called()
-        runtime.external_provider_ready.assert_not_called()
-        runtime.Journalexternal_provider.start.assert_not_called()
 
     def test_disabled_or_unready_runtime_never_allocates(self):
         for phase in ("enabled", "forwarding_ready"):
@@ -114,45 +112,8 @@ class RuntimeSwitchTest(unittest.TestCase):
                 self.assertEqual(self.events, [])
                 self.patches.close()
 
-    def test_configured_vpn_is_not_silently_started_without_its_provider(self):
-        self.setup()
-        from karyo_profiles.model import DesktopSettings
-        self.store.policies["work"] = DesktopSettings(vpn="external_provider")
-        runtime.external_provider_ready.side_effect = RuntimeError("optional provider missing")
-        with self.assertRaisesRegex(RuntimeError, "provider"):
-            self.switcher.start(HOME, "work")
-        self.assertEqual(self.events, [])
-        runtime.JournalNetwork.start.assert_not_called()
 
-    def test_public_vpn_start_joins_provider_before_graphical_owner(self):
-        self.setup()
-        from karyo_profiles.model import DesktopSettings
-        self.store.policies["work"] = DesktopSettings(vpn="external_provider")
-        def enter(caller, **options):
-            self.assertIs(self.registry.profiles["owned"], self.scope)
-            self.provider.release_handles.assert_called_once_with()
-            return {"user": "work", "starting": True}
-        self.scope.enter.side_effect = enter
-        self.assertTrue(self.switcher.switch(HOME, "work")["starting"])
-        runtime.external_provider_ready.assert_called_once_with()
-        self.assertEqual(self.events, ["JournalNetwork", "JournalForwarding", "JournalDNS",
-                                       "JournalNetworkService","HostNetworkPolicy","Journalexternal_provider", "JournalSession"])
-        runtime.Journalexternal_provider.start.assert_called_once_with(self.registry.journal, self.dns)
-        self.provider.close.assert_not_called()
 
-    def test_public_vpn_partial_graph_failure_retains_receipt_and_releases_observers(self):
-        self.setup()
-        from karyo_profiles.model import DesktopSettings
-        self.store.policies["work"] = DesktopSettings(vpn="external_provider")
-        runtime.JournalSession.start.side_effect = RuntimeError("session failed")
-        with patch.object(runtime.os, "close") as close, self.assertRaises(RuntimeError):
-            self.switcher.start(HOME, "work")
-        self.provider.release_handles.assert_called_once_with()
-        self.provider.close.assert_not_called()
-        self.dns.release_handles.assert_called_once_with()
-        close.assert_called_once_with(23)
-        self.registry.journal.change.assert_not_called()
-        self.assertEqual(self.registry.profiles, {})
 
     def test_lost_authorization_before_allocation_never_starts(self):
         self.setup()

@@ -7,7 +7,6 @@ import re
 import stat
 
 from .logind import LoginOwner, Sessions
-from .catalog import DATA_ENVIRONMENT, require_external_provider_catalog
 from .services import NativeProcess, ServiceError, UnitIdentity, host_controller, program_identity
 from .storage import atomic_write, trusted_directory
 
@@ -74,20 +73,20 @@ def manager_exec_start(command, uid):
 
 
 class UserManagerScope:
-    def __init__(self, files, *, sessions=None, command=None, process=None, external_provider=False, catalog=False, host_bus=False, network_client=False):
-        if type(external_provider) is not bool or type(catalog) is not bool or catalog and not external_provider:
+    def __init__(self, files, *, sessions=None, command=None, process=None, provider=False, catalog=False, host_bus=False, network_client=False):
+        if type(provider) is not bool or type(catalog) is not bool or catalog and not provider:
             raise ValueError("The provider launch policy must be explicit")
         self.files, self.network = files, files.network
         if type(host_bus) is not bool:raise ValueError('The host-service bus view must be explicit')
         self.host_bus_view = host_bus
         self.catalog = catalog
-        self.environment = (("KARYO_external_provider_ENDPOINT=/run/karyo-external_provider-" + self.network.spec.token + "/client.json",)
-                            if external_provider else ())
+        if provider or catalog:
+            raise ServiceError("An optional provider needs its original launch extension")
+        self.environment = ()
         if type(network_client) is not bool:raise ValueError('The network-client launch environment must be explicit')
         if network_client:
             if files.plan.service_view != 'network-manager':raise ValueError('Network clients require their private service view')
             self.environment += ('KARYO_NETWORK_ENDPOINT=/run/karyo-network-manager-' + self.network.spec.token + '/client.json',)
-        if catalog: self.environment += (DATA_ENVIRONMENT,)
         self.command = self.network.command if command is None else command
         self.sessions = Sessions() if sessions is None else sessions
         self.process = NativeProcess() if process is None else process
@@ -147,7 +146,6 @@ class UserManagerScope:
 
     def prepare(self):
         self.guard()
-        if self.catalog: require_external_provider_catalog()
         if self.created or self.fd is not None or self.removed:
             raise ManagerRetained(self)
         rows = self.info()

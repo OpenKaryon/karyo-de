@@ -185,8 +185,6 @@ void TrayItem::activate(const QPoint &globalPos, QWidget *parentWidget)
     QString openAction;
     if (m_applicationId.startsWith(QLatin1String("Claude_status_icon_")))
         openAction = QStringLiteral("Show App");
-    else if (m_applicationId == QLatin1String("external_provider"))
-        openAction = QStringLiteral("Open external_provider");
     if (!openAction.isEmpty() && !m_menuPath.isEmpty()
         && DBusMenu::activateAction(m_service, m_menuPath, openAction))
         return;

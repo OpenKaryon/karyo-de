@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
 
 from test_dns import SEED, SPEC
-from test_external_provider import files
+from network_fixture import files
 from karyo_profiles.dns import ResolverPlan
 from karyo_profiles.network_manager import CONFIGURATION, NetworkManagerScope
 from karyo_profiles.services import OwnedUnit

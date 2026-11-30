@@ -14,7 +14,7 @@ class DesktopStopped(SessionError):
 class ProviderUnavailable(SessionError):
     """A fixed public prerequisite failure, without native diagnostic text."""
     def __init__(self):
-        super().__init__("Install the optional Karyo external_provider provider and client packages "
+        super().__init__("Install the administrator-managed VPN extension "
                          "before starting this VPN desktop")
 
 

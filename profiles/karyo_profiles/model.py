@@ -132,14 +132,14 @@ class DesktopSettings:
 
     def __post_init__(self):
         if (not isinstance(self.password, str) or self.password not in {"none", "home", "separate"}
-                or not isinstance(self.vpn, str) or self.vpn not in {"none", "external_provider"}
+                or not isinstance(self.vpn, str) or self.vpn not in {"none"}
                 or type(self.workstation) is not bool):
             raise ValueError("Invalid desktop protection, VPN or workstation policy")
 
     @classmethod
     def parse(cls, text):
         values = {}
-        allowed = {"PASSWORD": {"none", "home", "separate"}, "VPN": {"none", "external_provider"},
+        allowed = {"PASSWORD": {"none", "home", "separate"}, "VPN": {"none"},
                    "WORKSTATION": {"yes", "no"}}
         for line in bounded_text(text).splitlines():
             line = line.partition("#")[0].strip()

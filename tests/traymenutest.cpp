@@ -111,8 +111,6 @@ int main(int argc, char **argv)
         item.kind = app.arguments().value(2);
         if (item.kind.startsWith(QLatin1String("Claude_status_icon_")))
             menu.actionLabel = QStringLiteral("_Show App");
-        else if (item.kind == QLatin1String("external_provider"))
-            menu.actionLabel = QStringLiteral("Open external_provider");
         if (!bus.registerService(QStringLiteral("org.openkaryon.TrayRegression"))) return 2;
         bus.registerObject(QStringLiteral("/StatusNotifierItem"), &item, QDBusConnection::ExportAllProperties | QDBusConnection::ExportAllSlots);
         bus.registerObject(QStringLiteral("/Menu"), &menu, QDBusConnection::ExportAllSlots);
@@ -188,13 +186,13 @@ int main(int argc, char **argv)
         mouse(widget, QEvent::MouseButtonPress, button, point);
         mouse(widget, QEvent::MouseButtonRelease, button, point);
     };
-    for (const QString &kind : {QStringLiteral("Claude_status_icon_3"), QStringLiteral("external_provider"),
-                                QStringLiteral("example_client_status_icon_1")}) {
+    for (const QString &kind : {QStringLiteral("Claude_status_icon_3"),
+                                QStringLiteral("ExampleClient_status_icon_1")}) {
         if (!reload(kind))
             return finish(false, "FAIL: replacement tray item did not register");
         click(tile, Qt::LeftButton, tile->rect().center());
         QByteArray output;
-        const bool normal = kind.startsWith(QLatin1String("example_client"));
+        const bool normal = kind.startsWith(QLatin1String("ExampleClient"));
         if (!waitFor([&] { output += exporter.readAllStandardOutput(); return output.contains(normal ? "ACTIVATE" : "CLICKED 1"); })
             || output.contains("CLICKED 2") || (!normal && output.contains("ACTIVATE")))
             return finish(false, "FAIL: left click did not dispatch the expected enabled action");

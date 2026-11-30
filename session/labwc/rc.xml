@@ -6,7 +6,6 @@
   <windowRules>
     <windowRule identifier="karyo-*" serverDecoration="no" />
     <windowRule identifier="openkaryon-*" serverDecoration="no" />
-    <windowRule identifier="org.wails.external_provider" serverDecoration="yes" />
   </windowRules>
   <keyboard>
     <default />

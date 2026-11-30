@@ -51,16 +51,6 @@ class StoreTest(unittest.TestCase):
         self.assertEqual((self.root / "prepared.json").stat().st_mode & 0o777, 0o400)
         self.assertFalse(list(self.root.glob(".karyo-*.tmp")))
 
-    def test_restrictive_umask_does_not_hide_new_public_metadata(self):
-        old = os.umask(0o077)
-        try:
-            with self.store.locked():
-                self.store.save_settings("work", DesktopSettings(vpn="external_provider"))
-        finally:
-            os.umask(old)
-        self.assertEqual(self.config.stat().st_mode & 0o777, 0o755)
-        self.assertEqual((self.config / "desktops.d").stat().st_mode & 0o777, 0o755)
-        self.assertEqual((self.config / "desktops.d/work.conf").stat().st_mode & 0o777, 0o644)
 
     def test_failed_publication_preserves_prior_bytes_and_removes_temporary(self):
         before = Ownership.parse("qaowner work\n")

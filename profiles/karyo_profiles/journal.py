@@ -180,7 +180,7 @@ def validate_record(value):
         if ("dns" not in value or value["dns"]["pending"] is not None
                 or value["dns"]["bus"] is None or value["dns"]["resolver"] is None):
             raise ValueError("A provider requires acknowledged private DNS")
-        from .journal_external_provider_record import validate_provider
+        from .optional_provider import validate_provider
         validate_provider(value["provider"])
         service = value["provider"]["service"]
         if service is not None and service["unit"]["namespace"] != value["network"]["namespace"]:

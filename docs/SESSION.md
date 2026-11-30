@@ -1,5 +1,11 @@
 # Standalone Karyo session
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 The public shell and PAM/Wayland lock now run independently of the prototype.
 `karyo-session` starts labwc, with the shell on its background and panel layers.
 `karyo-shell --start` toggles Start through the session bus. `karyo-lock` uses

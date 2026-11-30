@@ -54,7 +54,7 @@ class MainEntry:
         self.closed = False
         record = journal.record(self.token)
         from .journal_forwarding import JournalForwarding
-        from .journal_external_provider import restore_optional
+        from .optional_provider import restore_optional
         self.forwarding = JournalForwarding.restore(journal, self.network) if "forwarding" in record and 'cold_network' not in record else None
         self.provider = restore_optional(journal, dns)
         self.network_service = self.host_bus = self.workers = None
@@ -86,7 +86,7 @@ class MainEntry:
         if type(host_bus) is not bool:raise ValueError('The main host-bus view must be explicit')
         if host_bus:program_identity('/usr/bin/xdg-dbus-proxy')
         network_client=before.get('network_service',{}).get('clients',False)
-        manager = UserManagerScope(dns.files, external_provider="provider" in before,host_bus=host_bus,network_client=network_client)
+        manager = UserManagerScope(dns.files, provider="provider" in before,host_bus=host_bus,network_client=network_client)
         scope = cls(journal, dns, manager, peer)
         login = {'pending':'manager-prepare','origin':peer.origin,'manager':None,'login':None}
         if host_bus:login['bus_view'] = 'host-proxy'
@@ -185,7 +185,7 @@ class MainEntry:
         self.network_service = refresh_network_service(self.journal, self.dns, self.network_service)
         if self.network_service is not None and not self.network_service.scope.unit.closed:
             self.network_service.verify()
-        from .journal_external_provider import refresh_optional
+        from .optional_provider import refresh_optional
         self.provider = refresh_optional(self.journal, self.dns, self.provider)
         if self.provider is not None:self.provider.verify()
 
@@ -261,15 +261,15 @@ class MainEntry:
                     closing=dict(record,main_login=dict(value,pending='login-close'))
                     journal.change(record,closing);record=closing;value=closing['main_login']
                 finish_main_session(value,Sessions())
-                probe = UserManagerScope(dns.files, external_provider="provider" in record)
+                probe = UserManagerScope(dns.files, provider="provider" in record)
                 if not probe.inactive(probe.info()):
                     raise ManagerPending("Waiting for the recorded main manager to finish before recovery")
                 manager = removing_manager(dns.files, value["manager"],
-                                          allow_missing=value["pending"] == "manager-close", external_provider="provider" in record,
+                                          allow_missing=value["pending"] == "manager-close", provider="provider" in record,
                                           host_bus='bus_view' in value,network_client=value.get('network_client',False))
             else:
                 peer = MainPeer(origin)
-                manager = restore_manager(dns.files, value["manager"], external_provider="provider" in record,
+                manager = restore_manager(dns.files, value["manager"], provider="provider" in record,
                                           login_services=(origin["service"],), allow_starting=True,host_bus='bus_view' in value,
                                           network_client=value.get('network_client',False))
             scope = cls(journal, dns, manager, peer)

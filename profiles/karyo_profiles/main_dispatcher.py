@@ -17,12 +17,10 @@ from .journal_forwarding import JournalForwarding
 from .journal_main import MainEntry
 from .journal_network import JournalNetwork
 from .journal_network_service import JournalNetworkService
-from .journal_external_provider import Journalexternal_provider
 from .host_network_policy import HostNetworkPolicy,policy_loader_ready
 from .main_peer import MainPeer, object_identity
 from .model import account_name, root_file
 from .networks import NetworkCommand
-from .external_provider import external_provider_ready
 from .runtime_policy import enabled, forwarding_ready
 from .services import program_identity
 from .storage import trusted_directory
@@ -62,8 +60,8 @@ def prepare_entry(registry, account, peer, accounts, sessions):
     forwarding_ready()
     supported_resolver_layout()
     program_identity('/usr/sbin/NetworkManager');policy_loader_ready()
-    provider_requested = registry.store.settings(account.name).vpn == 'external_provider'
-    if provider_requested:external_provider_ready()
+
+    registry.store.settings(account.name)  # Validate retained configuration before allocating resources.
     command = NetworkCommand()
     seed = initial_seed(command, physical=discover_underlay, dns=discover_dns)
     network = dns = service = policy = provider = None
@@ -77,7 +75,7 @@ def prepare_entry(registry, account, peer, accounts, sessions):
         dns = JournalDNS.start(registry.journal, network, seed, accounts=accounts,service_view='network-manager')
         service=JournalNetworkService.start(registry.journal,dns)
         policy=HostNetworkPolicy.start(registry.journal,dns)
-        provider = Journalexternal_provider.start(registry.journal, dns) if provider_requested else None
+
         return MainEntry.prepare(registry.journal, dns, peer)
     except BaseException:
         if dns is not None:dns.release_handles()

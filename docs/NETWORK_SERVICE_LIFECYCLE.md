@@ -2,6 +2,12 @@
 
 > Context names in this report are synthetic QA labels; they do not specify an edition or user application preset.
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 `JournalNetworkService` owns the unchanged private NetworkManager worker through
 the root controller's schema-13 journal. It is an internal resource layer, not
 a new VPN protocol. Ordinary clients continue to use NetworkManager, WireGuard

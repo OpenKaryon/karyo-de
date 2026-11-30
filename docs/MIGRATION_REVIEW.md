@@ -1,5 +1,11 @@
 # Remaining DE migration review
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 User-approved overnight work: migrate the remaining prototype capabilities into
 the independent DE, test Debian and Ubuntu, make local reviewable commits and
 **do not push**. Forge stays under its separate maintainer. Baselines before this

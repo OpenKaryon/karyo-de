@@ -1,5 +1,11 @@
 # Private NetworkManager feasibility
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 This source-native gate establishes a service primitive, not a complete desktop
 VPN environment. The worker now has a separate
 [durable lifecycle journal](NETWORK_SERVICE_LIFECYCLE.md); ordinary graphical
@@ -51,3 +57,5 @@ Remaining gates: production main/child allocation integration, per-desktop graph
 system-bus and control-socket views, real external_provider and mixed-provider tunnels,
 simultaneous VPN routes/DNS and neighbor payloads, worker failure, later desktop
 creation, IPv6, carrier changes and installed-package acceptance.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

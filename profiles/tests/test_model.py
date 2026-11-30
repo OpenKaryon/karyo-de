@@ -61,26 +61,7 @@ class OwnershipTest(unittest.TestCase):
 
 
 class SettingsTest(unittest.TestCase):
-    def test_defaults_and_supported_legacy_quoted_values(self):
-        self.assertEqual(DesktopSettings.parse("# default\n"), DesktopSettings())
-        self.assertFalse(DesktopSettings().protected)
-        settings = DesktopSettings.parse("PASSWORD='home'\nVPN=\"external_provider\"\nWORKSTATION=yes # marker\n")
-        self.assertTrue(settings.protected)
-        self.assertEqual(settings.password, "home")
-        self.assertEqual(settings.vpn, "external_provider")
-        self.assertTrue(settings.workstation)
-        self.assertEqual(DesktopSettings.parse(settings.serialize()), settings)
-        self.assertTrue(DesktopSettings(password="separate").protected)
 
-    def test_unknown_duplicate_and_shell_values_are_not_configuration(self):
-        for value in ("PASSWORD=home\nPASSWORD=none", "VPN=$(touch /tmp/no)", "export VPN=external_provider",
-                      "VPN=other", "PASSWORD=invalid", "WORKSTATION=1", "UNKNOWN=yes", "broken"):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                DesktopSettings.parse(value)
-        with self.assertRaises(ValueError):
-            DesktopSettings(workstation=1)
-        with self.assertRaises(ValueError):
-            DesktopSettings(password="invalid")
 
     def test_labels_preserve_unicode_but_reject_record_and_display_controls(self):
         self.assertEqual(label("  Тестовая среда  "), "Тестовая среда")

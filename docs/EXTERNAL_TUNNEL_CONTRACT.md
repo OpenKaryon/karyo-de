@@ -1,5 +1,11 @@
 # External tunnel integration boundary
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 The independent DE owns profile namespaces through its captured runtime token,
 kernel identities and journal. Integration must preserve that ownership model.
 An installed client or a successful kernel WireGuard fixture does not establish

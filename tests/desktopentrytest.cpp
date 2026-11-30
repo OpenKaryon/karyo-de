@@ -106,9 +106,9 @@ private Q_SLOTS:
                       QStringLiteral("Name=Work chat\nExec=work-chat\nStartupWMClass=chatgpt (/tmp/work-profile)\n")));
         QVERIFY(entry(QStringLiteral("org.example.wrapped.desktop"),
                       QStringLiteral("Name=Wrapped app\nExec=/opt/tools/npm-widget %U\nIcon=%1\n").arg(m_data.filePath(QStringLiteral("chatgpt.png")))));
-        QVERIFY(entry(QStringLiteral("com.example_client.Desktop.desktop"),
-                      QStringLiteral("Name=example_client\nExec=/opt/example_client/com.example_client.Desktop %U\n"
-                                     "StartupWMClass=com.example_client.Desktop\nIcon=%1\n")
+        QVERIFY(entry(QStringLiteral("com.ExampleClient.Desktop.desktop"),
+                      QStringLiteral("Name=ExampleClient\nExec=/opt/ExampleClient/com.ExampleClient.Desktop %U\n"
+                                     "StartupWMClass=com.ExampleClient.Desktop\nIcon=%1\n")
                           .arg(m_data.filePath(QStringLiteral("chatgpt.png")))));
         QVERIFY(entry(QStringLiteral("net.Example.Editor.desktop"),
                       QStringLiteral("Name=Editor\nExec=example-editor\n")));
@@ -272,11 +272,11 @@ private Q_SLOTS:
 
     void matchesQualifiedDesktopIdByUniqueSuffix()
     {
-        const auto entry = DesktopEntry::forAppId(QStringLiteral("example_client.Desktop"));
+        const auto entry = DesktopEntry::forAppId(QStringLiteral("ExampleClient.Desktop"));
         QVERIFY(entry);
-        QCOMPARE(entry->id, QStringLiteral("com.example_client.Desktop.desktop"));
+        QCOMPARE(entry->id, QStringLiteral("com.ExampleClient.Desktop.desktop"));
         QVERIFY(!AppStyle::forEntry(*entry).themeIcon.pixmap(24, 24).isNull());
-        const auto lower = DesktopEntry::forAppId(QStringLiteral("example_client.desktop"));
+        const auto lower = DesktopEntry::forAppId(QStringLiteral("exampleclient.desktop"));
         QVERIFY(lower);
         QCOMPARE(lower->id, entry->id);
         QVERIFY(!DesktopEntry::forAppId(QStringLiteral("most.Desktop")));

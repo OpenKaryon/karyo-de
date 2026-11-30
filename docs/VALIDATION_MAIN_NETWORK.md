@@ -2,6 +2,12 @@
 
 > Context names in this report are synthetic QA labels; they do not specify an edition or user application preset.
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 The schema-10 offline main-account allocator passes a source-overlay kernel and
 resolver check on independent Debian 13 and Ubuntu 26.04.1 QA copies. This is a
 network-layer checkpoint for [per-desktop networking](NETWORK_ISOLATION.md), not
@@ -53,3 +59,5 @@ the final VPN matrix.
 
 Runtime defaults remain unchanged. No login-manager/PAM configuration, installed
 DE module, host resolver or global forwarding value is changed by this check.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

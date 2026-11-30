@@ -2,6 +2,12 @@
 
 > Context names in this report are synthetic QA labels; they do not specify an edition or user application preset.
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 `profiles/tests/native_openvpn.py` extends the native private NetworkManager
 fixture with real disposable TLS servers. The distribution's unchanged nmcli,
 NetworkManager OpenVPN plugin and OpenVPN executable are used. No user account,
@@ -50,3 +56,5 @@ This is source-native backend acceptance, not installed graphical acceptance or
 public internet egress. Production allocation lifecycle, graphical
 control-socket views, mixed-provider operation, external_provider, IPv6 and physical-carrier
 changes remain separate gates.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

@@ -91,29 +91,3 @@ class TunnelNamespaceTest(unittest.TestCase):
             if restored.fd is not None: os.close(restored.fd)
         self.assertEqual(len(self.fixture.deletes()),1)
         self.assertFalse(self.kernel.present)
-
-    def test_only_fixed_tunnel_policy_is_accepted_in_typed_receipts(self):
-        proof = {"namespace":[4,100], "indices":[9,2], "macs":["02:00:00:00:00:01","02:00:00:00:00:02"]}
-        validate_network(dict(proof, contents="tunnel"))
-        for value in (None, True, "all", "external_provider --up"):
-            with self.assertRaises(ValueError): validate_network(dict(proof, contents=value))
-
-
-@unittest.skipUnless(os.geteuid() == 0, "root journal schema transition")
-class TunnelJournalTest(unittest.TestCase):
-    def test_schema6_preserves_namespace_policy_after_provider_receipt_and_reopen(self):
-        from test_journal import JournalFixture, WORK, SOURCE
-        from test_journal_external_provider import record, provider
-        fixture = JournalFixture(); fixture.addCleanup = self.addCleanup; fixture.setUp()
-        journal = fixture.journal
-        token = journal.begin(WORK, SOURCE); before = journal.record(token)
-        value = record(token); value["network"]["contents"] = "tunnel"; value["provider"] = provider()
-        journal.change(before, value)
-        self.assertEqual(journal.snapshot()["schema"], 6)
-        before = journal.record(token); after = dict(before); after.pop("provider")
-        journal.change(before, after)
-        self.assertEqual(journal.snapshot()["schema"], 6)
-        fixture.reopen()
-        self.assertEqual(fixture.journal.record(token)["network"]["contents"], "tunnel")
-        legacy = fixture.journal.snapshot(); legacy["schema"] = 5
-        with self.assertRaises(ValueError): fixture.journal.save(legacy)

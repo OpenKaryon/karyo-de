@@ -152,7 +152,7 @@ int main(int argc, char **argv)
     check(!DesktopAccounts::load(current + "/../current/desktops.conf", fallback).valid(),
         "traversal rejected");
     check(!DesktopAccounts::load(current, fallback).valid(), "directory rejected as regular metadata");
-    put(legacy + "/desktops.d/work.conf", "PASSWORD=home\nVPN=external_provider\n");
+    put(legacy + "/desktops.d/work.conf", "PASSWORD=home\nVPN=none\n");
     auto setting = DesktopSettings::load("work", current, legacy);
     check(setting.valid() && setting.passwordMode() == QLatin1String("home") && setting.protectedEntry(),
         "trusted settings legacy fallback");

@@ -258,17 +258,6 @@ class SocketActivationTest(unittest.TestCase):
                 self.assertEqual(request(packet),[])
                 reply.assert_called_once_with(connection,RESPONSE_LIMIT,seconds)
 
-    def test_missing_provider_response_recovers_only_the_fixed_public_message(self):
-        from karyo_profiles.dispatcher import request
-        native=MagicMock();connection=native.__enter__.return_value
-        connection.getsockopt.return_value=struct.pack("3i",1,0,0)
-        with patch("os.getuid",return_value=0),patch("os.geteuid",return_value=0), \
-             patch("karyo_profiles.dispatcher.socket_node",return_value=(1,2)), \
-             patch("karyo_profiles.dispatcher.socket.socket",return_value=native), \
-             patch("karyo_profiles.dispatcher.send"), \
-             patch("karyo_profiles.dispatcher.receive",return_value={"version":1,"error":"provider-unavailable"}):
-            with self.assertRaisesRegex(ProviderUnavailable,"optional Karyo external_provider"):
-                request({"version":1,"operation":"switch","name":"work"})
 
     def test_remote_process_session_rejects_noncanonical_pid_before_library(self):
         from karyo_profiles.logind import process_session

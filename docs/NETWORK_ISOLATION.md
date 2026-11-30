@@ -1,5 +1,11 @@
 # Per-desktop networking
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 Status: architecture with incremental implementation and native acceptance.
 Main-account login is implemented and tested as described in
 [main entry validation](VALIDATION_MAIN_ENTRY.md). The independent

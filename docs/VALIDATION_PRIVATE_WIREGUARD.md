@@ -2,6 +2,12 @@
 
 > Context names in this report are synthetic QA labels; they do not specify an edition or user application preset.
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 `profiles/tests/native_wireguard.py` extends the private NetworkManager service
 gate with real kernel WireGuard peers, using the unchanged distribution daemon,
 nmcli and wg. It runs only in the independent networking QA copies. This is
@@ -41,3 +47,5 @@ The local peers establish a real encrypted data path, not public VPN internet
 egress or an exit-node service. IPv6, physical-carrier changes, installed
 allocation, filtered graphical system-bus and GUI acceptance remain pending.
 OpenVPN and external_provider remain separate protocol gates.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

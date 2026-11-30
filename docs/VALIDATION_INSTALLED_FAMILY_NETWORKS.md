@@ -2,6 +2,12 @@
 
 > Context names in this report are synthetic QA labels; they do not specify an edition or user application preset.
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 Current native scope proves all nine ordered IPv4 provider pairs in the table
 below, selected external_provider exits, main logout/re-entry, later Lab and live
 worker recovery. Browser authentication, ordinary stock GUI/tray use and final
@@ -584,3 +590,5 @@ normal browser/GUI operation, provider-specific failure/recovery, later desktop 
 while tunnels are connected, physical carrier/DNS changes, IPv6 and final natural
 family logout/removal remain separate gates. Current temporary QA families stay
 live for those checks; fixture-owned VPN resources have been retired.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

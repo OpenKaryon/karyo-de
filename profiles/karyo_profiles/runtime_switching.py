@@ -10,12 +10,10 @@ from .journal_forwarding import JournalForwarding
 from .journal_network import JournalNetwork
 from .journal_network_service import JournalNetworkService
 from .host_network_policy import HostNetworkPolicy,policy_loader_ready
-from .journal_external_provider import Journalexternal_provider
 from .journal_session import JournalSession
 from .logind import SessionError
 from .model import account_name
 from .networks import NetworkCommand
-from .external_provider import external_provider_ready
 from .runtime_policy import enabled, forwarding_ready
 from .switching import DesktopStopped, ExistingSwitcher
 from .underlay import discover_underlay
@@ -60,9 +58,8 @@ class RuntimeSwitcher(ExistingSwitcher):
                 raise JournalRetained("The desktop already has a retained runtime receipt")
             if not enabled():
                 raise DesktopStopped("Private desktop startup has not been enabled by the administrator")
-            provider_requested = self.store.settings(target).vpn == "external_provider"
-            if provider_requested:
-                external_provider_ready()
+
+            self.store.settings(target)  # Refuse unsupported retained configuration before startup.
             forwarding_ready()
             supported_resolver_layout()
             program_identity('/usr/sbin/NetworkManager');policy_loader_ready()
@@ -83,7 +80,7 @@ class RuntimeSwitcher(ExistingSwitcher):
                 dns = JournalDNS.start(self.registry.journal, network, seed, accounts=self.accounts,service_view='network-manager')
                 service=JournalNetworkService.start(self.registry.journal,dns)
                 policy=HostNetworkPolicy.start(self.registry.journal,dns)
-                provider = Journalexternal_provider.start(self.registry.journal, dns) if provider_requested else None
+
                 try:
                     scope = JournalSession.start(self.registry.journal, dns)
                     # Register before activation or observer release: failures

@@ -1,28 +1,9 @@
 {
   "version": 1,
   "applications": {
-    "karyoforge.desktop": [
-      "home"
-    ],
-    "org.wails.external_provider.desktop": [
+    "org.example.Development.desktop": [
       "work"
-    ],
-    "example_client-desktop.desktop": [
-      "work"
-    ],
-    "bitwarden.desktop": [
-      "home",
-      "work"
-    ],
-    "org.example.HomeTunnel.desktop": [
-      "home"
     ]
   },
-  "autostart": {
-    "external_provider.desktop": [],
-    "example_client-desktop.desktop": [
-      "work"
-    ],
-    "bitwarden.desktop": []
-  }
+  "autostart": {}
 }

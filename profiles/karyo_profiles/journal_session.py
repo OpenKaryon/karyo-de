@@ -12,7 +12,7 @@ from .graphical import GraphicalIdentity,GraphicalSession,GraphicalRetained
 from .journal import JournalRetained
 from .journal_dns import JournalDNS,recover_profiles,unit_receipt
 from .journal_network import JournalNetwork,restore_network,offline
-from .journal_external_provider import restore_optional,restore_offline_services
+from .optional_provider import restore_optional,restore_offline_services
 from .runtime_services import refresh_network_service, restore_network_service, retire_network_service
 from .journal_network_service import NetworkServicePending
 from .journal_host_bus import JournalHostBus, HostBusPending
@@ -43,8 +43,8 @@ def graphical_receipt(graph):
             "compositor":list(graph.compositor),"entered":graph.entered}
 
 
-def restore_manager(files,proof,*,external_provider=False,catalog=False,login_services=("karyo-desktop",),allow_starting=False,host_bus=False,network_client=False):
-    manager=UserManagerScope(files,external_provider=external_provider,catalog=catalog,host_bus=host_bus,network_client=network_client)
+def restore_manager(files,proof,*,provider=False,catalog=False,login_services=("karyo-desktop",),allow_starting=False,host_bus=False,network_client=False):
+    manager=UserManagerScope(files,provider=provider,catalog=catalog,host_bus=host_bus,network_client=network_client)
     manager.initial_dropins=frozenset(proof["dropins"])
     manager.directory_identity=tuple(proof["directory"]);manager.file_identity=tuple(proof["file"])
     try:
@@ -179,13 +179,13 @@ class JournalSession:
         from .journal_forwarding import JournalForwarding
         forwarding=JournalForwarding.restore(journal,dns.network) if "forwarding" in record and 'cold_network' not in record else None
         network_client=record.get('network_service',{}).get('clients',False)
-        manager=UserManagerScope(dns.files,external_provider="provider" in record,catalog="provider" in record,host_bus=host_bus,network_client=network_client)
+        manager=UserManagerScope(dns.files,provider="provider" in record,catalog="provider" in record,host_bus=host_bus,network_client=network_client)
         scope=cls(journal,dns,manager,forwarding=forwarding)
         try:
             scope.provider=restore_optional(journal,dns)
             scope.network_service = restore_network_service(journal, dns)
             session={"pending":"manager-prepare","manager":None,"graphical":None}
-            if "provider" in record: session["catalog"]="external_provider"
+            if "provider" in record: session["catalog"]="external"
             if host_bus:session['bus_view']='host-proxy'
             if network_client:session['network_client']=True
             journal.change(record,dict(record,session=session))
@@ -219,7 +219,7 @@ class JournalSession:
             provider=restore_optional(journal,dns)
             network_service = restore_network_service(journal, dns)
             if 'host_bus' in record:host_bus=JournalHostBus.restore(journal,dns)
-            manager=restore_manager(dns.files,value["manager"],external_provider=provider is not None,catalog="catalog" in value,
+            manager=restore_manager(dns.files,value["manager"],provider=provider is not None,catalog="catalog" in value,
                                     host_bus='bus_view' in value,network_client=value.get('network_client',False))
             graph=restore_graph(manager,value["graphical"],host_bus=host_bus)
             from .journal_forwarding import JournalForwarding
@@ -259,7 +259,7 @@ class JournalSession:
         if self.host_bus is not None:self.host_bus.verify()
         self.network_service = refresh_network_service(self.journal, self.dns, self.network_service)
         if self.network_service is not None and not self.network_service.scope.unit.closed:self.network_service.verify()
-        from .journal_external_provider import refresh_optional
+        from .optional_provider import refresh_optional
         self.provider = refresh_optional(self.journal, self.dns, self.provider)
         if self.provider is not None:self.provider.verify()
 
@@ -339,7 +339,7 @@ def recover_prepared_session(journal,store,record,*,accounts=None,sessions=None)
         if 'host_bus' in record:host_bus=JournalHostBus.restore(journal,dns)
         workers=() if host_bus is None or host_bus.scope.unit.closed else (host_bus.scope.unit,)
         offline(account,accounts,sessions,workers=workers)
-        manager=restore_manager(dns.files,value["manager"],external_provider=provider is not None,catalog="catalog" in value,
+        manager=restore_manager(dns.files,value["manager"],provider=provider is not None,catalog="catalog" in value,
                                 host_bus='bus_view' in value,network_client=value.get('network_client',False))
         graph=GraphicalSession(manager)
         if graph.info()["LoadState"]!="not-found":

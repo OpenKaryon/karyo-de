@@ -229,7 +229,7 @@ def recover_profiles(journal,store,*,accounts=None,sessions=None,command=None,ex
     records=[r for r in journal.snapshot()["profiles"] if r["token"] not in exclude]
     if any("session" in r or "main_login" in r for r in records):
         raise JournalRetained("A captured session requires its own controller reconciliation")
-    from .journal_external_provider import recover_providers
+    from .optional_provider import recover_providers
     from .provider_state import STATE_ROOT
     from .journal_network_service import recover_network_services
     from .journal_host_bus import recover_host_buses
