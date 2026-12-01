@@ -256,11 +256,13 @@ void TerminalWindow::newTab(const QString &directory, const QString &program,
         if (QByteArray(child->metaObject()->className()).endsWith("TerminalDisplay"))
             child->installEventFilter(new CopyOnSelect(term));
     }
-    // A right click pastes, as in PuTTY; Shift+right click opens the menu
+    // A right click copies selected text, otherwise pastes; Shift+right click opens the menu
     // (and is the right click programs that use the mouse leave to the terminal).
     connect(term, &QWidget::customContextMenuRequested, this, [this, term](const QPoint &pos) {
         if (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
             showContextMenu(term, pos);
+        else if (!term->selectedText().isEmpty())
+            term->copyClipboard();
         else
             term->pasteClipboard();
     });
