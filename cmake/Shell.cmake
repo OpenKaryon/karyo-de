@@ -18,12 +18,16 @@ add_library(karyo-shell-core STATIC
     ${shell_dir}/networkstatus.cpp ${shell_dir}/networkstatus.h
     ${shell_dir}/sessionlocker.cpp ${shell_dir}/sessionlocker.h
     ${shell_dir}/keyboardlayout.cpp ${shell_dir}/keyboardlayout.h
+    ${shell_dir}/desktopspaces.cpp ${shell_dir}/desktopspaces.h
 )
+target_compile_definitions(karyo-shell-core PRIVATE KARYO_SESSION_DESKTOPS="${CMAKE_INSTALL_FULL_LIBEXECDIR}/karyo/session-desktops")
+
 target_include_directories(karyo-shell-core PUBLIC ${shell_dir} ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(karyo-shell-core PUBLIC karyo-desktop-accounts Karyo::Style karyo-file-presentation karyo-file-operations karyo-toplevels karyo-wifi Qt6::DBus Qt6::WaylandClient LayerShellQt::Interface)
 target_link_libraries(karyo-shell-core PRIVATE Qt6::WaylandClientPrivate)
 qt6_generate_wayland_protocol_client_sources(karyo-shell-core FILES
-    ${PROJECT_SOURCE_DIR}/shell/protocols/openkaryon-keyboard-layout-v1.xml)
+    ${PROJECT_SOURCE_DIR}/shell/protocols/openkaryon-keyboard-layout-v1.xml
+    ${PROJECT_SOURCE_DIR}/shell/protocols/ext-workspace-v1.xml)
 
 add_library(karyo-shell-tray STATIC
     ${shell_dir}/tray/dbusmenu.cpp ${shell_dir}/tray/dbusmenu.h
@@ -115,3 +119,12 @@ endif()
 # Qt 6.10's portal registry resolves service identities through desktop files.
 install(FILES shell/data/karyo-shell.desktop
     DESTINATION ${CMAKE_INSTALL_DATADIR}/applications COMPONENT shell-runtime)
+
+if(BUILD_TESTING)
+    add_executable(karyo-desktop-spaces-probe ${PROJECT_SOURCE_DIR}/tests/desktopspacesprobe.cpp)
+    target_link_libraries(karyo-desktop-spaces-probe PRIVATE karyo-shell-core)
+    add_test(NAME desktops-native-window-groups COMMAND ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/native_desktop_spaces.py $<TARGET_FILE:karyo-desktop-spaces-probe>
+        ${CMAKE_CURRENT_BINARY_DIR}/desktop-spaces-native-proof)
+    set_tests_properties(desktops-native-window-groups PROPERTIES TIMEOUT 60)
+endif()

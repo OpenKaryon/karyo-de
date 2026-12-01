@@ -10,6 +10,7 @@
 #include "layersurface.h"
 #include "networkstatus.h"
 #include "profilecontrol.h"
+#include "desktopspaces.h"
 #include "notify/notificationbanner.h"
 #include "notify/notificationcenter.h"
 #include "notify/notificationserver.h"
@@ -106,8 +107,10 @@ Taskbar::Taskbar(QScreen *screen, ToplevelManager *toplevels, TrayHost *tray,
     , m_notifications(notifications)
     , m_nightLight(nightLight)
     , m_profiles(profiles)
+    , m_spaces(new DesktopSpaces(this))
     , m_start(new StartButton(this))
     , m_desktops(new DockButton(desktopsStyle(), this))
+    , m_innerDesktops(new DockButton(desktopsStyle(), this))
     , m_chevron(new GlyphButton(QStringLiteral("chevron-up"), 16, QSize(32, 40), 6, this))
     , m_language(new LanguageButton(this))
     , m_quick(new QuickButton(this))
@@ -127,6 +130,15 @@ Taskbar::Taskbar(QScreen *screen, ToplevelManager *toplevels, TrayHost *tray,
     m_desktops->setHint(tr("Workspaces (Ctrl+Alt+Left/Right)"));
     // Isolated user desktops are an optional system integration.
     m_desktops->setVisible(m_profiles->available());
+    m_innerDesktops->setHint(tr("Desktops (Win+Tab)"));
+    m_innerDesktops->hide();
+    connect(m_spaces, &DesktopSpaces::changed, this, [this] {
+        m_innerDesktops->setVisible(m_spaces->available());
+        for (const auto &entry : m_spaces->entries())
+            if (entry.active) m_innerDesktops->setHint(tr("Desktop: %1 (Win+Tab)").arg(entry.name));
+        layoutButtons();
+    });
+    connect(m_innerDesktops, &QAbstractButton::clicked, this, &Taskbar::showInnerDesktops);
     m_chevron->setHint(tr("Show hidden icons"));
     // The active layout: Alt+Shift and the like switch it, and labwc keeps one
     // per window where configured.
@@ -567,6 +579,31 @@ void Taskbar::showDesktopsMenu()
     menu->popup(m_desktops->mapToGlobal(QPoint(0, -menu->sizeHint().height() - 6)));
 }
 
+void Taskbar::showInnerDesktops()
+{
+    auto *menu = new QMenu(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    Ui::styleMenu(menu);
+    for (const auto &entry : m_spaces->entries()) {
+        auto *action = menu->addAction(entry.name);
+        action->setCheckable(true);
+        action->setChecked(entry.active);
+        action->setEnabled(entry.canActivate);
+        connect(action, &QAction::triggered, this, [this, token=entry.token] { m_spaces->activate(token); });
+    }
+    if (!m_spaces->error().isEmpty()) menu->addAction(m_spaces->error())->setEnabled(false);
+    menu->addSeparator();
+    auto *create = menu->addAction(tr("Add desktop…"), this, [this] {
+        bool accepted = false;
+        const QString name = QInputDialog::getText(this, tr("Add desktop"), tr("Desktop name"),
+            QLineEdit::Normal, tr("Desktop %1").arg(m_spaces->entries().size()+1), &accepted).trimmed();
+        if (accepted && !m_spaces->create(name))
+            QMessageBox::warning(this, tr("Could not add desktop"), tr("Enter a name of at most 80 printable characters."));
+    });
+    create->setEnabled(m_spaces->canCreate());
+    menu->popup(m_innerDesktops->mapToGlobal(QPoint(0, -menu->sizeHint().height()-6)));
+}
+
 void Taskbar::showAddDesktop()
 {
     auto *dialog = new QDialog(this);
@@ -720,14 +757,17 @@ void Taskbar::toggleNotificationCenter()
 void Taskbar::layoutButtons()
 {
     // Center: Start, desktops, then the apps; all separated by 4px.
-    QList<QWidget *> center{m_start, m_desktops};
-    int centerWidth = m_start->width() + Gap + m_desktops->width();
+    QList<QWidget *> center{m_start, m_desktops, m_innerDesktops};
+    int centerWidth = m_start->width()
+        + (!m_desktops->isHidden() ? Gap + m_desktops->width() : 0)
+        + (!m_innerDesktops->isHidden() ? Gap + m_innerDesktops->width() : 0);
     for (const Slot &slot : std::as_const(m_slots)) {
         center.append(slot.button);
         centerWidth += Gap + slot.button->width();
     }
     int x = m_alignLeft ? SidePadding : (width() - centerWidth) / 2;
     for (QWidget *widget : std::as_const(center)) {
+        if (widget->isHidden()) continue;
         // The dragged app follows the pointer; its place stays free.
         if (!(m_dragging && widget == m_pressed))
             widget->move(x, (height() - widget->height()) / 2);
@@ -817,7 +857,8 @@ bool Taskbar::dragApp(QObject *watched, QMouseEvent *event)
             button->raise();
         }
         // Between the places of the first and the last app; app buttons are one size.
-        const int first = m_desktops->x() + m_desktops->width() + Gap;
+        const int first = !m_innerDesktops->isHidden() ? m_innerDesktops->x() + m_innerDesktops->width() + Gap
+                                                     : (!m_desktops->isHidden() ? m_desktops->x() + m_desktops->width() + Gap : m_start->x() + m_start->width() + Gap);
         const int last = first + int(m_slots.size() - 1) * (button->width() + Gap);
         const int x = qBound(first, pos.x() - m_grabX, last);
         button->move(x, button->y());

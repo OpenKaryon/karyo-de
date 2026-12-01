@@ -856,3 +856,13 @@ Test session/service identities are explicit models; only descriptor pinning
 uses the real current kernel namespace. No external provider implementation,
 configuration or credentials are imported. Full provider ownership and client
 acceptance remain separate from this diagnostic.
+
+
+## Native window-desktop control
+
+shell/protocols/ext-workspace-v1.xml is the unmodified MIT-licensed protocol
+distributed with labwc 0.8.3, retaining its complete copyright notice. The Karyo
+client uses the standard activation protocol. Where stock labwc does not
+advertise creation, it updates only the current session configuration and asks
+that compositor to reload. No network, account or credential operations are
+added to the protocol.

@@ -19,7 +19,8 @@ for program in labwc karyo-shell karyo-lock; do
     fi
 done
 if [ ! -r "$data_dir/labwc/rc.xml" ] || [ ! -x "$data_dir/labwc/autostart" ] ||
-    [ ! -r "$data_dir/keyboard" ] || [ ! -r "$data_dir/renderer" ]; then
+    [ ! -r "$data_dir/keyboard" ] || [ ! -r "$data_dir/renderer" ] ||
+    [ ! -x '@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/session-desktops' ]; then
     echo "karyo-session: session configuration is unavailable: $data_dir" >&2
     missing=1
 fi
@@ -106,5 +107,7 @@ case "$entry_status" in
 esac
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/karyo"
 mkdir -p "$state_dir"
+configuration=$('@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/session-desktops')
+export KARYO_LABWC_CONFIG="$configuration"
 # startup_lock is empty or one fixed flag; never a caller-supplied command.
-exec labwc ${startup_lock:+"$startup_lock"} -C "$data_dir/labwc" >>"$state_dir/session.log" 2>&1
+exec labwc ${startup_lock:+"$startup_lock"} -C "$configuration" >>"$state_dir/session.log" 2>&1

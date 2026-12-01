@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# This is a presentation hook, never a change to USER, HOME or process identity.
+[ ! -r /etc/bash.bashrc ] || . /etc/bash.bashrc
+[ ! -r "$HOME/.bashrc" ] || . "$HOME/.bashrc"
+if [ "${KARYO_PROMPT_DISABLE:-0}" != 1 ]; then
+    _karyo_workspace_prompt() {
+        local status=$? context owner workspace
+        owner=${USER:-?}
+        workspace='?'
+        if context=$(karyo-workspace-context --prompt 2>/dev/null); then
+            IFS=$'\t' read -r owner workspace <<< "$context"
+        fi
+        # Labels are printed as data, not interpolated into shell code or PS1.
+        printf '\033]0;%s[%s]: %s\007' "$owner" "$workspace" "$PWD"
+        printf '%s[%s]:' "$owner" "$workspace"
+        return "$status"
+    }
+    if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a '* ]]; then
+        PROMPT_COMMAND+=(_karyo_workspace_prompt)
+    else
+        PROMPT_COMMAND=("${PROMPT_COMMAND:-}" _karyo_workspace_prompt)
+    fi
+    PS1='\w\$ '
+fi

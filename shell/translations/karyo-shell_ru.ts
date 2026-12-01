@@ -1287,6 +1287,14 @@
     <message><source>Could not switch workspace</source><translation>Не удалось переключить воркспейс</translation></message>
     <message><source>Enter a workspace name without colons or commas.</source><translation>Введите имя воркспейса без двоеточий и запятых.</translation></message>
     <message><source>Use a lower-case letter followed by letters, digits, underscores or dashes for the folder name.</source><translation>Начните со строчной латинской буквы. Затем допустимы буквы, цифры, подчёркивания и дефисы.</translation></message>
+    <message><source>Desktops (Win+Tab)</source><translation>Рабочие столы (Win+Tab)</translation></message>
+    <message><source>Desktop: %1 (Win+Tab)</source><translation>Рабочий стол: %1 (Win+Tab)</translation></message>
+    <message><source>Add desktop…</source><translation>Добавить рабочий стол…</translation></message>
+    <message><source>Add desktop</source><translation>Добавление рабочего стола</translation></message>
+    <message><source>Desktop name</source><translation>Название рабочего стола</translation></message>
+    <message><source>Desktop %1</source><translation>Рабочий стол %1</translation></message>
+    <message><source>Could not add desktop</source><translation>Не удалось добавить рабочий стол</translation></message>
+    <message><source>Enter a name of at most 80 printable characters.</source><translation>Введите название длиной до 80 печатных символов.</translation></message>
 </context>
 <context>
     <name>TrayFlyout</name>
@@ -1421,5 +1429,11 @@
     <message><source>Another workspace operation is still running.</source><translation>Другая операция с воркспейсами ещё выполняется.</translation></message>
     <message><source>Could not load workspaces. Check the profile service and try again.</source><translation>Не удалось загрузить воркспейсы. Проверьте службу профилей.</translation></message>
     <message><source>The workspace operation failed or was not authorized.</source><translation>Не удалось выполнить операцию или получить разрешение.</translation></message>
+</context>
+<context>
+    <name>DesktopSpaces</name>
+    <message><source>The compositor did not confirm the new desktop.</source><translation>Композитор не подтвердил создание рабочего стола.</translation></message>
+    <message><source>Could not save desktop names.</source><translation>Не удалось сохранить названия рабочих столов.</translation></message>
+    <message><source>Could not update this session's desktops.</source><translation>Не удалось обновить рабочие столы текущей сессии.</translation></message>
 </context>
 </TS>

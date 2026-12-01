@@ -26,6 +26,10 @@ class SessionLauncherTest(unittest.TestCase):
         source = (SOURCE / "session/karyo-session.in").read_text()
         launcher = source.replace("@CMAKE_INSTALL_FULL_DATADIR@", str(self.root / "share"))
         launcher = launcher.replace("@CMAKE_INSTALL_FULL_LIBEXECDIR@", str(self.root / "libexec"))
+        desktop_helper = self.root / "libexec/karyo/session-desktops"
+        desktop_helper.parent.mkdir(parents=True)
+        desktop_helper.write_text((SOURCE / "session/desktops.in").read_text().replace("@CMAKE_INSTALL_FULL_DATADIR@", str(self.root / "share")))
+        desktop_helper.chmod(0o755)
         self.launcher = self.bin / "karyo-session"
         self.launcher.write_text(launcher)
         self.launcher.chmod(0o755)
@@ -74,7 +78,11 @@ exit 7
         self.assertEqual(result.returncode, 7)
         lines = (self.root / "probe").read_text().splitlines()
         self.assertEqual(lines[:4], ["Karyo", "wayland", "Karyo", "-C"])
-        self.assertEqual(lines[4], str(self.root / "share/karyo/session/labwc"))
+        generated = Path(lines[4])
+        self.assertEqual(generated.parent, self.root)
+        self.assertTrue(generated.name.startswith('karyo-labwc-'))
+        self.assertEqual(ET.parse(generated / 'rc.xml').findtext('desktops/names/name'), 'Desktop 1')
+        self.assertEqual((generated / 'autostart').resolve(), self.root / 'share/karyo/session/labwc/autostart')
         self.assertEqual(self.env["XDG_CURRENT_DESKTOP"], "ExistingDesktop")
 
     def test_terminal_preference_is_scoped_and_respects_explicit_choice(self):

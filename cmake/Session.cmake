@@ -26,3 +26,11 @@ install(FILES "${session_root}/session/karyo-portals.conf"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/xdg-desktop-portal COMPONENT session-runtime)
 install(FILES "${session_root}/LICENSE" "${session_root}/docs/SESSION.md"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/karyo-session-bundle COMPONENT session-bundle)
+
+configure_file("${session_root}/session/desktops.in" "${CMAKE_CURRENT_BINARY_DIR}/session-desktops" @ONLY)
+install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/session-desktops"
+    DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/karyo COMPONENT session-runtime)
+
+if(BUILD_TESTING)
+    add_test(NAME session-desktop-persistence COMMAND ${Python3_EXECUTABLE} "${session_root}/tests/desktop_session_test.py")
+endif()

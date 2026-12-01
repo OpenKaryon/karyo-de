@@ -25,6 +25,7 @@ class NotificationBanner;
 class NotificationServer;
 class QuickButton;
 class ProfileControl;
+class DesktopSpaces;
 class QMenu;
 class QScreen;
 class StartButton;
@@ -79,6 +80,7 @@ private:
     // Public own-family profile API: switch, or add a child desktop.
     void showDesktopsMenu();
     void showAddDesktop();
+    void showInnerDesktops();
     // Opens the flyout made by create, or closes the open one. The first
     // button shows as highlighted while it is open; all of them toggle it.
     void toggleFlyout(QPointer<Flyout> &flyout, const QList<QWidget *> &buttons,
@@ -95,6 +97,7 @@ private:
     NotificationServer *m_notifications;
     NightLight *m_nightLight;
     ProfileControl *m_profiles;
+    DesktopSpaces *m_spaces;
     QPointer<QMenu> m_desktopMenu;
     QPointer<Flyout> m_startMenu;
     QPointer<Flyout> m_quickSettings;
@@ -105,6 +108,7 @@ private:
 
     StartButton *m_start;
     DockButton *m_desktops;
+    DockButton *m_innerDesktops;
     GlyphButton *m_chevron;
     LanguageButton *m_language;
     QuickButton *m_quick;

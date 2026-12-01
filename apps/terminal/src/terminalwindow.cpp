@@ -216,6 +216,11 @@ void TerminalWindow::newTab(const QString &directory, const QString &program,
         term->setShellProgram(program);
         term->setArgs(args);
     }
+    else if (QFileInfo(QString::fromLocal8Bit(qgetenv("SHELL"))).fileName() == QLatin1String("bash")
+             && QFileInfo::exists(QStringLiteral(KARYO_TERMINAL_BASHRC))) {
+        term->setShellProgram(QString::fromLocal8Bit(qgetenv("SHELL")));
+        term->setArgs({QStringLiteral("--rcfile"), QStringLiteral(KARYO_TERMINAL_BASHRC), QStringLiteral("-i")});
+    }
     // Light scrollbar handle on the dark ground, with no filled groove.
     QPalette palette = term->palette();
     palette.setColor(QPalette::WindowText, Ui::neutral(200));

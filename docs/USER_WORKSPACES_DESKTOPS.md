@@ -33,3 +33,25 @@ again after the display manager has authenticated that login.
 Home-directory encryption is a separate capability and is not claimed by this
 account-management change. Installing source/runtime payloads does not migrate
 existing user homes or accept newly built packages on personal systems.
+
+## Window desktops and terminal presentation
+
+The panel provides separate Workspaces and Desktops menus. Add desktop creates
+a window group within the current workspace. Win+Tab and Win+Shift+Tab cycle
+these groups; Ctrl+Alt+Left/Right switches isolated workspaces through the existing
+authorized account helper. Alt+Tab continues to switch windows, and Shift+Tab
+retains normal form navigation. Each workspace saves its desktop names in its
+own ~/.config/karyo/desktops.json. A new session restores the names and count,
+not the previously running applications.
+
+The shell observes actual compositor events through ext-workspace-v1. On stock
+labwc without creation capability, it atomically updates the session-local
+generated configuration and requests a reload of that same compositor. The
+compositor confirms the new group before its names become persistent. Invalid
+saved preferences are retained for repair and login falls back to one desktop.
+
+Bash started normally by Karyo Terminal shows ownerLogin[Workspace]: followed
+by the directory. Labels are printed as literal data. Real UID, USER, HOME,
+process permissions and account separation remain unchanged. The next prompt
+reflects workspace renaming. Explicit commands and other shells retain their
+normal startup; KARYO_PROMPT_DISABLE=1 opts out of this presentation.

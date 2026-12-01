@@ -1,0 +1,102 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Prepare a session-local labwc configuration from the workspace's desktop list."""
+from pathlib import Path
+import json
+import os
+import shutil
+import stat
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+
+data = Path('@CMAKE_INSTALL_FULL_DATADIR@/karyo/session/labwc')
+config = Path(os.environ.get('XDG_CONFIG_HOME') or str(Path.home()/'.config'))/'karyo/desktops.json'
+names = ['Desktop 1']
+try:
+    descriptor = os.open(config, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 16384:
+            raise ValueError('Desktop settings exceed their limit')
+        raw = os.read(descriptor, 16385)
+        if len(raw) > 16384:
+            raise ValueError('Desktop settings exceed their limit')
+        names = json.loads(raw)
+    finally:
+        os.close(descriptor)
+    if (not isinstance(names, list) or not 1 <= len(names) <= 32
+            or any(not isinstance(n, str) or not n.strip() or len(n) > 80
+                   or any(ord(c) < 32 or ord(c) == 127 for c in n) for n in names)):
+        raise ValueError('Invalid desktop names')
+except FileNotFoundError:
+    pass
+except (OSError, ValueError, UnicodeError):
+    # Window-layout preferences are not authentication policy. Preserve the bad
+    # file and keep the user's login usable with one default desktop.
+    names = ['Desktop 1']
+    print('karyo-session: invalid desktop preferences retained; using one desktop', file=sys.stderr)
+if sys.argv[1:]:
+    # Stock labwc advertises activation but not protocol workspace creation.
+    # Update only this session's generated preferences, then request reload.
+    import signal
+    if len(sys.argv) != 3 or sys.argv[1] != '--append':
+        raise ValueError('Unsupported desktop operation')
+    name = sys.argv[2]
+    if not name.strip() or len(name) > 80 or not name.isprintable():
+        raise ValueError('Invalid desktop name')
+    runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+    target = Path(os.environ['KARYO_LABWC_CONFIG'])
+    info = target.lstat()
+    if (not target.is_absolute() or target.parent != runtime or not target.name.startswith('karyo-labwc-')
+            or not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise ValueError('Desktop configuration does not belong to this session')
+    pid = int(os.environ['LABWC_PID'])
+    if pid <= 1 or Path('/proc',str(pid)).stat().st_uid != os.getuid():
+        raise ValueError('The session compositor is unavailable')
+    descriptor = os.open(target/'rc.xml',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        info=os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_size>262144:
+            raise ValueError('Invalid session configuration')
+        raw=os.read(descriptor,262145)
+        if len(raw)>262144:raise ValueError('Session configuration exceeds limit')
+        root=ET.ElementTree(ET.fromstring(raw))
+    finally:os.close(descriptor)
+    desktops=root.getroot().find('desktops')
+    entries=desktops.find('names') if desktops is not None else None
+    if entries is None or not 1<=len(entries)<32:raise ValueError('Invalid session desktops')
+    ET.SubElement(entries,'name').text=name
+    desktops.set('number',str(len(entries)))
+    fd,temporary=tempfile.mkstemp(prefix='.desktop-',dir=target)
+    try:
+        with os.fdopen(fd,'wb') as stream:
+            root.write(stream,encoding='utf-8',xml_declaration=True);stream.flush();os.fsync(stream.fileno())
+        os.replace(temporary,target/'rc.xml')
+        os.kill(pid,signal.SIGHUP)
+    finally:
+        try:os.unlink(temporary)
+        except FileNotFoundError:pass
+    raise SystemExit(0)
+runtime = Path(os.environ['XDG_RUNTIME_DIR'])
+info = runtime.stat()
+if not runtime.is_absolute() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    raise ValueError('Session runtime must belong only to the current user')
+target = Path(tempfile.mkdtemp(prefix='karyo-labwc-', dir=runtime))
+try:
+    root = ET.parse(data/'rc.xml')
+    desktops = root.getroot().find('desktops')
+    if desktops is None:
+        desktops = ET.SubElement(root.getroot(), 'desktops')
+    desktops.set('number', str(len(names)))
+    for previous in list(desktops):
+        desktops.remove(previous)
+    entries = ET.SubElement(desktops, 'names')
+    for name in names:
+        ET.SubElement(entries, 'name').text = name
+    root.write(target/'rc.xml', encoding='utf-8', xml_declaration=True)
+    (target/'autostart').symlink_to(data/'autostart')
+except BaseException:
+    shutil.rmtree(target)
+    raise
+print(target)

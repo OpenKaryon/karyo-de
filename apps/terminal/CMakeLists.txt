@@ -21,3 +21,10 @@ endif()
 configure_file(data/terminal.in "${CMAKE_CURRENT_BINARY_DIR}/terminal" @ONLY)
 install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/terminal" DESTINATION ${CMAKE_INSTALL_BINDIR}
     COMPONENT terminal-runtime)
+
+set(KARYO_TERMINAL_BASHRC "${CMAKE_INSTALL_FULL_DATADIR}/karyo/terminal/bashrc")
+target_compile_definitions(karyo-terminal PRIVATE KARYO_TERMINAL_BASHRC="${KARYO_TERMINAL_BASHRC}")
+if(TARGET karyo-terminal-link-test)
+    target_compile_definitions(karyo-terminal-link-test PRIVATE KARYO_TERMINAL_BASHRC="${KARYO_TERMINAL_BASHRC}")
+endif()
+install(FILES data/bashrc DESTINATION ${CMAKE_INSTALL_DATADIR}/karyo/terminal COMPONENT terminal-runtime)

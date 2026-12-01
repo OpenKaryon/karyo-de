@@ -234,3 +234,11 @@ install(FILES "${profile_source}/karyo-profile-clipboard.socket"
     DESTINATION ${KARYO_SYSTEMD_SYSTEM_UNIT_DIR} COMPONENT profile-clipboard-runtime)
 install(FILES "${profile_source}/../LICENSE" "${profile_source}/README.md"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/karyo-profile-clipboard COMPONENT profile-clipboard-runtime)
+
+configure_file("${profile_source}/workspace-context.in" "${CMAKE_CURRENT_BINARY_DIR}/karyo-workspace-context" @ONLY)
+install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-workspace-context"
+    DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT profile-accounts-runtime)
+
+configure_file("${profile_source}/workspace-cycle.in" "${CMAKE_CURRENT_BINARY_DIR}/karyo-workspace-cycle" @ONLY)
+install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-workspace-cycle"
+    DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT profile-accounts-runtime)
