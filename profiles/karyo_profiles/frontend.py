@@ -20,11 +20,25 @@ def command(arguments, helper_directory):
     adding.add_argument("--label", default="")
     adding.add_argument("--protection", choices=("none", "home", "separate"), default="none")
     adding.add_argument("--password-stdin", action="store_true", help="read a separate password from stdin only")
+    renaming = operations.add_parser('rename', allow_abbrev=False, help='rename a workspace without moving its home')
+    renaming.add_argument('name', type=account_name)
+    renaming.add_argument('--label', required=True)
+    user = operations.add_parser('user-add', allow_abbrev=False, help='create an independent user with administrator authorization')
+    user.add_argument('name', type=account_name)
+    user.add_argument('--label', required=True)
+    user.add_argument('--administrator', action='store_true')
+    user.add_argument('--password-stdin', action='store_true', required=True)
     args = parser.parse_args(arguments)
     if args.operation == "list":
         parameters = []
     elif args.operation == "switch":
         parameters = [args.name]
+    elif args.operation == 'rename':
+        parameters = [args.name, '--label=' + args.label]
+    elif args.operation == 'user-add':
+        parameters = [args.name, '--label=' + args.label]
+        if args.administrator:
+            parameters.append('--administrator')
     else:
         if args.password_stdin != (args.protection == "separate"):
             parser.error("--password-stdin is required only for separate password protection")

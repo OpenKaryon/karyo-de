@@ -80,6 +80,14 @@ class LocalBackend:
         if (account.home != str(home) or not stat.S_ISDIR(info.st_mode) or info.st_uid != account.uid
                 or not initial.startswith(("!", "*")) or self.accounts.expiry_day(name) != 1):
             raise RuntimeError("The new account is not a proven locked, newly owned home")
+        descriptor = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            current = os.fstat(descriptor)
+            if (current.st_dev, current.st_ino, current.st_uid) != (info.st_dev, info.st_ino, account.uid):
+                raise RuntimeError("New home identity changed during account creation")
+            os.fchmod(descriptor, 0o700)
+        finally:
+            os.close(descriptor)
         return PendingAccount(account, info.st_dev, info.st_ino)
 
     @staticmethod
@@ -123,6 +131,10 @@ class LocalBackend:
         # Clearing that staging marker is the final activation, after all metadata.
         self.commands.run("usermod", "--expiredate", "", "--", name)
 
+    def activate_user(self, pending, password):
+        # A person's login password is independent of workspace entry protection.
+        self.activate(pending, DesktopSettings(password='separate'), password, '')
+
 
 class AccountProvisioner:
     def __init__(self, store, backend=None):
@@ -132,8 +144,8 @@ class AccountProvisioner:
     def choose_name(self, caption, explicit, mapping):
         taken = self.backend.names() | {name for family in mapping.families for name in family}
         if explicit:
-            if re.fullmatch(r"[a-z][a-z0-9-]{0,30}", explicit) is None:
-                raise ValueError("New desktop login must start with a lower-case letter and use letters, digits or dashes")
+            if re.fullmatch(r"[a-z][a-z0-9_-]{0,30}", explicit) is None:
+                raise ValueError("New desktop login must start with a lower-case letter and use letters, digits, underscores or dashes")
             candidates = [explicit]
         else:
             stem = re.sub(r"[^a-z0-9]+", "-", caption.lower()).strip("-")[:31].rstrip("-")
@@ -141,7 +153,7 @@ class AccountProvisioner:
                 stem = "desktop"
             candidates = [stem, *(stem[:26].rstrip("-") + "-" + str(n) for n in range(2, 1002))]
         for name in candidates:
-            if name not in taken and not self.backend.home_exists(name) and not self.store.has_settings(name):
+            if name not in taken and not self.backend.home_exists(name) and not self.store.has_settings(name) and name not in self.store.workspace_names():
                 return name
         raise ValueError("The desktop name, group, metadata or home directory is already in use")
 

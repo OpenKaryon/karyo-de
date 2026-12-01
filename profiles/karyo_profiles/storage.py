@@ -2,6 +2,7 @@
 """Root-owned profile configuration with serialized, atomic single-file writes."""
 from contextlib import contextmanager
 import fcntl
+import json
 import math
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import stat
 import time
 import uuid
 
-from .model import DesktopSettings, Ownership, account_name, root_file
+from .model import DesktopSettings, Ownership, account_name, label, root_file
 
 
 def trusted_directory(path, *, create=False):
@@ -200,3 +201,34 @@ class ConfigStore:
     def save_settings(self, name, settings):
         content = settings.serialize()
         self._save(Path("desktops.d") / (account_name(name) + ".conf"), content)
+
+    def workspace_names(self):
+        value = json.loads(self._read(Path('workspace-names.json'), missing='{}'))
+        if not isinstance(value, dict) or len(value) > 1024:
+            raise ValueError('Invalid workspace display names')
+        for name, caption in value.items():
+            account_name(name)
+            if label(caption) != caption:
+                raise ValueError('Invalid workspace display name')
+        return value
+
+    def workspace_name(self, name, fallback):
+        return self.workspace_names().get(account_name(name), fallback)
+
+    def save_workspace_name(self, name, caption):
+        names = self.workspace_names()
+        names[account_name(name)] = label(caption)
+        content = json.dumps(names, ensure_ascii=False) + '\n'
+        if len(content.encode('utf-8')) > 64 * 1024:
+            raise ValueError('Workspace names exceed their metadata limit')
+        self._save(Path('workspace-names.json'), content)
+
+    def remove_workspace_name(self, name, *, expected):
+        names = self.workspace_names()
+        if names.get(account_name(name)) != expected:
+            raise ValueError('New workspace display name changed during provisioning')
+        del names[name]
+        content = json.dumps(names, ensure_ascii=False) + '\n'
+        if len(content.encode('utf-8')) > 64 * 1024:
+            raise ValueError('Workspace names exceed their metadata limit')
+        self._save(Path('workspace-names.json'), content)

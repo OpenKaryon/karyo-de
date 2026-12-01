@@ -56,6 +56,9 @@ class Command:
 
 
 class Store:
+    def workspace_name(self, name, fallback):
+        return fallback
+
     def ownership(self):
         return Ownership.parse("home work missing\nother otherwork\n")
 

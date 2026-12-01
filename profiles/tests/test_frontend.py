@@ -46,6 +46,13 @@ class FrontendTest(unittest.TestCase):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 command(args, HELPERS)
 
+    def test_workspace_rename_and_independent_user_keep_literal_names(self):
+        self.assertEqual(command(['rename', 'work', '--label=Research'], HELPERS),
+            ['/usr/bin/pkexec', HELPERS + '/desktop-rename', 'work', '--label=Research'])
+        self.assertEqual(command(['user-add', 'person', '--label=Another person', '--password-stdin'], HELPERS),
+            ['/usr/bin/pkexec', HELPERS + '/desktop-user-add', 'person', '--label=Another person'])
+        self.assertEqual(command(['user-add', 'person', '--label=Another person', '--administrator', '--password-stdin'], HELPERS)[-1], '--administrator')
+
     def test_exec_replaces_frontend_and_preserves_input_and_result_without_intermediate_shell(self):
         with patch.object(sys, "argv", ["karyo-desktops", "switch", "work"]), patch("os.execv") as execute:
             main(HELPERS)

@@ -1,0 +1,35 @@
+# Users, workspaces and desktops
+
+The user-facing hierarchy is User → Workspace → Desktop. A user is an
+independent person and administration boundary. Each workspace has a distinct
+ordinary Linux account, home directory, application state and captured network
+and resolver. Desktops within a workspace group windows; they share that
+workspace's applications, files and network. Installing system packages remains
+system-wide. Internal desktop-* helper names remain compatible interfaces.
+
+## Names and account creation
+
+The workspace creation API accepts a display name independently from the
+home-folder basename. A blank basename uses the existing unique account-name
+allocator. An explicit basename is also the technical login and is not changed
+when a workspace is renamed. Display overrides live in root-owned
+/etc/karyo/workspace-names.json; they do not alter captured account, home or
+network identities. Existing display names remain the fallback.
+
+`karyo-desktops user-add` creates an independent user with a new singleton
+family and Home label. The default role is standard user; administrator role
+explicitly adds sudo membership. No caller's supplementary groups, password,
+browser data or personal home contents are inherited. New home directories have
+mode 0700. This entry uses a distinct fixed auth_admin polkit action; ordinary
+workspace operations remain restricted to the caller's existing family.
+
+Account creation stages a locked, expired account and publishes its policy
+before enabling the login. An interrupted activation retains uncertain state;
+rollback applies only to the same captured new, expired account/home. User
+passwords travel through stdin, never command-line arguments or display-name
+metadata. A user's login password does not require locking their Home workspace
+again after the display manager has authenticated that login.
+
+Home-directory encryption is a separate capability and is not claimed by this
+account-management change. Installing source/runtime payloads does not migrate
+existing user homes or accept newly built packages on personal systems.

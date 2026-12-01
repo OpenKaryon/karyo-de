@@ -8,7 +8,7 @@ if(KARYO_BUILD_PROFILE_LOGIN)
     enable_language(CXX)
     add_subdirectory("${profile_source}/pam" "${CMAKE_CURRENT_BINARY_DIR}/profile-login")
 endif()
-foreach(operation IN ITEMS add list switch network-info sync password-changed)
+foreach(operation IN ITEMS add list switch rename user-add network-info sync password-changed)
     set(KARYO_PROFILE_OPERATION "${operation}")
     configure_file("${profile_source}/entrypoint.in" "${CMAKE_CURRENT_BINARY_DIR}/desktop-${operation}" @ONLY)
     install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/desktop-${operation}"

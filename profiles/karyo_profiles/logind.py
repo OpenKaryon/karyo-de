@@ -345,6 +345,7 @@ def listing(caller, store, accounts, sessions):
         else:
             current = candidates[0] if candidates else None
         caption = "Home" if name == home else accounts.caption(name)
+        caption = store.workspace_name(name, caption)
         result.append({"user": name, "label": caption, "running": current is not None,
                        "active": bool(current and current.active), "vt": current.vt if current else None,
                        "current": name == caller.name})

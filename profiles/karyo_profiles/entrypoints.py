@@ -11,6 +11,7 @@ from .credentials import AccountOperationError, LocalAccounts, PasswordSync
 from .logind import SessionError, Sessions, authorized_caller, listing
 from .model import account_name
 from .provision import AccountProvisioner, CreationError
+from .management import WorkspaceNames, UserProvisioner
 from .storage import ConfigStore
 from .switching import DesktopStopped, ExistingSwitcher
 from .runtime_policy import enabled as runtime_enabled
@@ -84,9 +85,35 @@ def network_info(arguments, *, environment, authorize=authorized_caller,
     return request({'version': 1, 'operation': 'network-info'})
 
 
+def rename(arguments, *, environment, store, authorize=authorized_caller):
+    parser = argparse.ArgumentParser(prog='karyo-workspace-rename', allow_abbrev=False)
+    parser.add_argument('name', type=account_name)
+    parser.add_argument('--label', required=True)
+    args = parser.parse_args(arguments)
+    caller = authorize(environment)
+    return WorkspaceNames(store).rename(caller.uid, args.name, args.label)
+
+
+def add_user(arguments, *, environment, store, authorize=authorized_caller,
+             provision=UserProvisioner, password_input=read_password):
+    parser = argparse.ArgumentParser(prog='karyo-user-add', allow_abbrev=False)
+    parser.add_argument('name', type=account_name)
+    parser.add_argument('--label', required=True)
+    parser.add_argument('--administrator', action='store_true')
+    args = parser.parse_args(arguments)
+    caller = authorize(environment)
+    account = provision(store).add(caller.uid, args.label, name=args.name,
+        password=password_input(), administrator=args.administrator)
+    return {'user': account.name}
+
+
 def execute(operation, arguments, *, environment=None, store=None):
     environment = os.environ if environment is None else environment
     store = ConfigStore() if store is None else store
+    if operation == 'rename':
+        return rename(arguments, environment=environment, store=store)
+    if operation == 'user-add':
+        return add_user(arguments, environment=environment, store=store)
     if operation == "add":
         return add(arguments, environment=environment, store=store)
     if operation == "list":
