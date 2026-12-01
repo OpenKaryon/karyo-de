@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "integrations.h"
 #include "taskbar.h"
+#include <QRegularExpression>
+#include <QInputDialog>
 
 #include <karyo/ui/appstyle.h>
 #include "buttons.h"
@@ -122,7 +124,7 @@ Taskbar::Taskbar(QScreen *screen, ToplevelManager *toplevels, TrayHost *tray,
     resize(screen->size().width(), BarHeight);
 
     m_start->setHint(tr("Start"));
-    m_desktops->setHint(tr("Desktops (Ctrl+Alt+Left/Right)"));
+    m_desktops->setHint(tr("Workspaces (Ctrl+Alt+Left/Right)"));
     // Isolated user desktops are an optional system integration.
     m_desktops->setVisible(m_profiles->available());
     m_chevron->setHint(tr("Show hidden icons"));
@@ -504,10 +506,10 @@ void Taskbar::showDesktopsMenu()
     m_desktopMenu = menu;
     menu->setAttribute(Qt::WA_DeleteOnClose);
     Ui::styleMenu(menu);
-    auto *loading = menu->addAction(tr("Loading desktops…"));
+    auto *loading = menu->addAction(tr("Loading workspaces…"));
     loading->setEnabled(false);
     auto *separator = menu->addSeparator();
-    auto *add = menu->addAction(tr("Add desktop…"), this, &Taskbar::showAddDesktop);
+    auto *add = menu->addAction(tr("Add workspace…"), this, &Taskbar::showAddDesktop);
     add->setEnabled(!m_profiles->changing());
     const auto place = [this, menu] {
         menu->adjustSize();
@@ -535,13 +537,29 @@ void Taskbar::showDesktopsMenu()
                     connect(switching, &ProfileCommand::finished, this, [this, switching](ProfileCommand::Result result) {
                         if (result == ProfileCommand::Success)
                             return;
-                        auto *error = new QMessageBox(QMessageBox::Warning, tr("Could not switch desktop"),
+                        auto *error = new QMessageBox(QMessageBox::Warning, tr("Could not switch workspace"),
                             switching->message(), QMessageBox::Ok, this);
                         error->setAttribute(Qt::WA_DeleteOnClose);
                         error->open();
                     });
                 });
                 menu->insertAction(separator, action);
+                auto *rename = new QAction(tr("Rename %1…").arg(desktop.value(QStringLiteral("label")).toString()), menu);
+                rename->setEnabled(!m_profiles->changing());
+                connect(rename, &QAction::triggered, this, [this, user, desktop] {
+                    bool accepted = false;
+                    const QString label = QInputDialog::getText(this, tr("Rename workspace"),
+                        tr("Display name (the home folder is kept)"), QLineEdit::Normal,
+                        desktop.value(QStringLiteral("label")).toString(), &accepted).trimmed();
+                    if (!accepted || label.isEmpty())
+                        return;
+                    auto *renaming = m_profiles->rename(user, label);
+                    connect(renaming, &ProfileCommand::finished, this, [this, renaming](ProfileCommand::Result result) {
+                        if (result != ProfileCommand::Success)
+                            QMessageBox::warning(this, tr("Could not rename workspace"), renaming->message());
+                    });
+                });
+                menu->insertAction(separator, rename);
             }
         }
         place();
@@ -553,7 +571,7 @@ void Taskbar::showAddDesktop()
 {
     auto *dialog = new QDialog(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    dialog->setWindowTitle(tr("Add desktop"));
+    dialog->setWindowTitle(tr("Add workspace"));
     dialog->setMinimumWidth(420);
     auto *layout = new QVBoxLayout(dialog);
     auto *fields = new QWidget(dialog);
@@ -563,11 +581,15 @@ void Taskbar::showAddDesktop()
     auto *name = new QLineEdit(dialog);
     name->setMaxLength(80);
     name->setPlaceholderText(tr("Lab"));
-    form->addRow(tr("Desktop name"), name);
+    form->addRow(tr("Workspace display name"), name);
+    auto *homeName = new QLineEdit(dialog);
+    homeName->setMaxLength(31);
+    homeName->setPlaceholderText(tr("Automatic, or choose a name"));
+    form->addRow(tr("Home folder name (/home/…)"), homeName);
     auto *protect = new QCheckBox(tr("Require a password each time"), dialog);
     form->addRow(protect);
     auto *mode = new QComboBox(dialog);
-    mode->addItem(tr("Use the Home password"), QStringLiteral("home"));
+    mode->addItem(tr("Use the owner password"), QStringLiteral("home"));
     mode->addItem(tr("Use a separate password"), QStringLiteral("separate"));
     form->addRow(tr("Password source"), mode);
     auto passwordRow = [dialog, form](const QString &label) {
@@ -623,7 +645,11 @@ void Taskbar::showAddDesktop()
         const QString label = name->text().trimmed();
         QString error;
         if (label.isEmpty() || label.contains(QLatin1Char(':')) || label.contains(QLatin1Char(',')))
-            error = tr("Enter a desktop name without colons or commas.");
+            error = tr("Enter a workspace name without colons or commas.");
+        else if (!homeName->text().isEmpty()
+                 && !QRegularExpression(QStringLiteral("\\A[a-z][a-z0-9_-]{0,30}\\z"))
+                         .match(homeName->text()).hasMatch())
+            error = tr("Use a lower-case letter followed by letters, digits, underscores or dashes for the folder name.");
         else if (separate() && (password->text().isEmpty() || password->text() != confirm->text()))
             error = tr("Enter the same non-empty password twice.");
         if (!error.isEmpty()) {
@@ -633,11 +659,11 @@ void Taskbar::showAddDesktop()
         }
         const QString protection = protect->isChecked() ? mode->currentData().toString()
                                                         : QStringLiteral("none");
-        auto *job = m_profiles->add(label, protection, separate() ? password->text().toUtf8() : QByteArray());
+        auto *job = m_profiles->add(label, protection, separate() ? password->text().toUtf8() : QByteArray(), homeName->text());
         password->clear();
         confirm->clear();
         setCreating(true);
-        status->setText(tr("Creating desktop…"));
+        status->setText(tr("Creating workspace…"));
         status->show();
         connect(job, &ProfileCommand::finished, dialog, [=](ProfileCommand::Result result) {
             if (result == ProfileCommand::Success) {

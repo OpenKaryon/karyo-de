@@ -49,6 +49,8 @@ if mode=='failed': print('private native fixture diagnostic',file=sys.stderr); s
 if args[0]=='list':
  data=[{'user':'home','label':'Home','running':True,'active':True,'current':True,'vt':8}]
  if mode=='duplicate': data+=data
+elif args[0]=='rename': data={'user':args[1],'label':args[2].split('=',1)[1]}
+elif args[0]=='user-add': data={'user':args[1]}
 elif args[0]=='switch': data={'user':'wrong' if mode=='wrong' else args[1],'vt':9,'changed':True}
 else: data={'user':'work'}
 (root/'finished').write_text('done')
@@ -108,6 +110,29 @@ print(json.dumps(data))
         const auto call = QJsonDocument::fromJson(read("calls").trimmed()).object();
         QCOMPARE(call.value("stdin").toString(), QString());
         QVERIFY(!call.value("args").toArray().contains("--password-stdin"));
+    }
+    void explicitFolderAndIndependentUserOperations()
+    {
+        ProfileControl control(nullptr, m_program);
+        auto *workspace = control.add("Research", "none", {}, "research_home");
+        QSignalSpy workspaceDone(workspace, &ProfileCommand::finished);
+        QTRY_COMPARE(workspaceDone.count(), 1);
+        auto call = QJsonDocument::fromJson(read("calls").trimmed()).object();
+        QVERIFY(call.value("args").toArray().contains("research_home"));
+        QFile::remove(m_root.filePath("calls"));
+        auto *renaming = control.rename("work", "Research & development");
+        QSignalSpy renamed(renaming, &ProfileCommand::finished);
+        QTRY_COMPARE(renamed.count(), 1);
+        QCOMPARE(renamed.first().first().value<ProfileCommand::Result>(), ProfileCommand::Success);
+        QFile::remove(m_root.filePath("calls"));
+        auto *user = control.addUser("person", "Another person", "ordinary test password", false);
+        QSignalSpy userDone(user, &ProfileCommand::finished);
+        QTRY_COMPARE(userDone.count(), 1);
+        QCOMPARE(userDone.first().first().value<ProfileCommand::Result>(), ProfileCommand::Success);
+        call = QJsonDocument::fromJson(read("calls").trimmed()).object();
+        QVERIFY(!call.value("args").toArray().contains("--administrator"));
+        QCOMPARE(call.value("stdin").toString(), QString("ordinary test password\n"));
+        QVERIFY(!QJsonDocument(call.value("args").toArray()).toJson().contains("ordinary test password"));
     }
     void consumerLossDoesNotCancelMutation()
     {

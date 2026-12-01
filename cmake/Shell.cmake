@@ -9,19 +9,8 @@ if(NOT TARGET Qt6::WaylandClientPrivate)
 endif()
 find_package(LayerShellQt REQUIRED)
 find_package(PolkitQt6-1 REQUIRED)
+include(${CMAKE_CURRENT_LIST_DIR}/ProfileControl.cmake)
 set(shell_dir "${PROJECT_SOURCE_DIR}/shell/src")
-add_library(karyo-profile-control STATIC
-    ${shell_dir}/profilecontrol.cpp ${shell_dir}/profilecontrol.h)
-target_include_directories(karyo-profile-control PUBLIC ${shell_dir})
-target_link_libraries(karyo-profile-control PUBLIC Qt6::Core)
-if(BUILD_TESTING)
-    add_executable(karyo-profile-control-test tests/profilecontroltest.cpp)
-    target_link_libraries(karyo-profile-control-test PRIVATE karyo-profile-control Qt6::Test)
-    add_test(NAME profile-command-lifecycle COMMAND karyo-profile-control-test)
-    set_tests_properties(profile-command-lifecycle PROPERTIES TIMEOUT 20)
-endif()
-
-
 add_library(karyo-shell-core STATIC
     ${shell_dir}/buttons.cpp ${shell_dir}/buttons.h
     ${shell_dir}/flyout.cpp ${shell_dir}/flyout.h

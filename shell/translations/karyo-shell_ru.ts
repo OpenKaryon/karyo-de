@@ -1271,6 +1271,22 @@
         <source>Could not switch desktop</source>
         <translation>Не удалось переключить рабочий стол</translation>
     </message>
+    <message><source>Workspaces (Ctrl+Alt+Left/Right)</source><translation>Воркспейсы (Ctrl+Alt+Влево/Вправо)</translation></message>
+    <message><source>Loading workspaces…</source><translation>Загрузка воркспейсов…</translation></message>
+    <message><source>Add workspace…</source><translation>Добавить воркспейс…</translation></message>
+    <message><source>Add workspace</source><translation>Добавить воркспейс</translation></message>
+    <message><source>Creating workspace…</source><translation>Создание воркспейса…</translation></message>
+    <message><source>Workspace display name</source><translation>Отображаемое имя воркспейса</translation></message>
+    <message><source>Home folder name (/home/…)</source><translation>Имя домашней папки (/home/…)</translation></message>
+    <message><source>Automatic, or choose a name</source><translation>Автоматически или укажите имя</translation></message>
+    <message><source>Use the owner password</source><translation>Использовать пароль владельца</translation></message>
+    <message><source>Rename %1…</source><translation>Переименовать %1…</translation></message>
+    <message><source>Rename workspace</source><translation>Переименовать воркспейс</translation></message>
+    <message><source>Display name (the home folder is kept)</source><translation>Отображаемое имя (папка остаётся прежней)</translation></message>
+    <message><source>Could not rename workspace</source><translation>Не удалось переименовать воркспейс</translation></message>
+    <message><source>Could not switch workspace</source><translation>Не удалось переключить воркспейс</translation></message>
+    <message><source>Enter a workspace name without colons or commas.</source><translation>Введите имя воркспейса без двоеточий и запятых.</translation></message>
+    <message><source>Use a lower-case letter followed by letters, digits, underscores or dashes for the folder name.</source><translation>Начните со строчной латинской буквы. Затем допустимы буквы, цифры, подчёркивания и дефисы.</translation></message>
 </context>
 <context>
     <name>TrayFlyout</name>
@@ -1399,5 +1415,11 @@
         <source>The desktop operation failed or was not authorized.</source>
         <translation>Операция с рабочим столом завершилась ошибкой или не была разрешена.</translation>
     </message>
+    <message><source>This workspace is not running yet.</source><translation>Этот воркспейс ещё не запущен.</translation></message>
+    <message><source>Account setup needs administrator review. Account data was retained.</source><translation>Нужна проверка администратором. Данные учётной записи сохранены.</translation></message>
+    <message><source>The operation did not finish. Check the workspace list before trying again.</source><translation>Операция не завершилась. Перед повтором проверьте список воркспейсов.</translation></message>
+    <message><source>Another workspace operation is still running.</source><translation>Другая операция с воркспейсами ещё выполняется.</translation></message>
+    <message><source>Could not load workspaces. Check the profile service and try again.</source><translation>Не удалось загрузить воркспейсы. Проверьте службу профилей.</translation></message>
+    <message><source>The workspace operation failed or was not authorized.</source><translation>Не удалось выполнить операцию или получить разрешение.</translation></message>
 </context>
 </TS>

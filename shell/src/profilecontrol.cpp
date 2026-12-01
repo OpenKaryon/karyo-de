@@ -81,7 +81,7 @@ ProfileCommand::ProfileCommand(Operation operation, const QString &program, cons
             }
             else if (code == 3 && m_operation == Switch)
                 finish(Stopped);
-            else if (code == 2 && m_operation == Add)
+            else if (code == 2 && (m_operation == Add || m_operation == AddUser))
                 finish(Retained);
             else
                 finish(Failed);
@@ -132,6 +132,11 @@ bool ProfileCommand::validResponse() const
         const auto name = object.value(QStringLiteral("user")).toString();
         if (!m_response.isObject() || !accountName(name))
             return false;
+        if (m_operation == Rename)
+            return name == m_arguments.value(1)
+                && object.value(QStringLiteral("label")).toString() == m_arguments.value(2).mid(8);
+        if (m_operation == AddUser)
+            return name == m_arguments.value(1);
         return m_operation == Add
             || (name == m_arguments.value(1) && virtualTerminal(object.value(QStringLiteral("vt")))
                 && object.value(QStringLiteral("changed")).isBool());
@@ -184,16 +189,16 @@ QString ProfileCommand::message() const
     case Success:
         return { };
     case Stopped:
-        return tr("This desktop is not running yet.");
+        return tr("This workspace is not running yet.");
     case Retained:
-        return tr("Desktop setup needs administrator review. Account data was retained.");
+        return tr("Account setup needs administrator review. Account data was retained.");
     case Uncertain:
-        return tr("The operation did not finish. Check the desktop list before trying again.");
+        return tr("The operation did not finish. Check the workspace list before trying again.");
     case Busy:
-        return tr("Another desktop operation is still running.");
+        return tr("Another workspace operation is still running.");
     case Failed:
-        return m_operation == List ? tr("Could not load desktops. Check the profile service and try again.")
-                                   : tr("The desktop operation failed or was not authorized.");
+        return m_operation == List ? tr("Could not load workspaces. Check the profile service and try again.")
+                                   : tr("The workspace operation failed or was not authorized.");
     }
     return { };
 }
@@ -235,10 +240,12 @@ ProfileCommand *ProfileControl::switchTo(const QString &user)
     return run(ProfileCommand::Switch, { QStringLiteral("switch"), user });
 }
 
-ProfileCommand *ProfileControl::add(const QString &label, const QString &protection, QByteArray password)
+ProfileCommand *ProfileControl::add(const QString &label, const QString &protection, QByteArray password, const QString &homeName)
 {
     QStringList args { QStringLiteral("add"), QStringLiteral("--label=") + label,
         QStringLiteral("--protection=") + protection };
+    if (!homeName.isEmpty())
+        args.insert(1, homeName);
     if (protection == QLatin1String("separate"))
     {
         args.append(QStringLiteral("--password-stdin"));
@@ -247,4 +254,20 @@ ProfileCommand *ProfileControl::add(const QString &label, const QString &protect
     else
         password.clear();
     return run(ProfileCommand::Add, args, std::move(password));
+}
+
+ProfileCommand *ProfileControl::rename(const QString &user, const QString &label)
+{
+    return run(ProfileCommand::Rename, {QStringLiteral("rename"), user, QStringLiteral("--label=") + label});
+}
+
+ProfileCommand *ProfileControl::addUser(const QString &login, const QString &displayName,
+                                      QByteArray password, bool administrator)
+{
+    QStringList args{QStringLiteral("user-add"), login, QStringLiteral("--label=") + displayName,
+                     QStringLiteral("--password-stdin")};
+    if (administrator)
+        args.append(QStringLiteral("--administrator"));
+    password.append('\n');
+    return run(ProfileCommand::AddUser, args, std::move(password));
 }

@@ -186,7 +186,12 @@
             <source>Desktop account configuration is unavailable.</source>
             <translation>Настройки учётных записей рабочих столов недоступны.</translation>
         </message>
-    </context>
+        <message><source>Workspaces</source><translation>Воркспейсы</translation></message>
+    <message><source>Add user…</source><translation>Добавить пользователя…</translation></message>
+    <message><source>Workspace account configuration is unavailable.</source><translation>Не удалось прочитать настройки воркспейса.</translation></message>
+    <message><source>Ctrl+Alt+Left/Right and the taskbar switch workspaces</source><translation>Ctrl+Alt+Влево/Вправо и панель переключают воркспейсы</translation></message>
+    <message><source>Password protection was enabled for this workspace</source><translation>Для этого воркспейса включён пароль</translation></message>
+</context>
     <context>
         <name>AppsPage</name>
         <message>
@@ -1292,4 +1297,31 @@
             <translation>Не удалось запустить центр приложений. Установите дополнительный пакет Karyo App Center.</translation>
         </message>
     </context>
+<context>
+    <name>QObject</name>
+    <message><source>Add user</source><translation>Добавить пользователя</translation></message>
+    <message><source>Display name</source><translation>Отображаемое имя</translation></message>
+    <message><source>Login and home folder name</source><translation>Логин и имя домашней папки</translation></message>
+    <message><source>Password</source><translation>Пароль</translation></message>
+    <message><source>Repeat password</source><translation>Повторите пароль</translation></message>
+    <message><source>Account type</source><translation>Тип учётной записи</translation></message>
+    <message><source>Standard user</source><translation>Обычный пользователь</translation></message>
+    <message><source>Administrator</source><translation>Администратор</translation></message>
+    <message><source>Hold to show password</source><translation>Удерживайте, чтобы показать пароль</translation></message>
+    <message><source>This user gets a separate Home workspace. Existing users&#x27; data is kept.</source><translation>Пользователь получит отдельный воркспейс Home. Данные существующих пользователей сохранятся.</translation></message>
+    <message><source>Create user</source><translation>Создать пользователя</translation></message>
+    <message><source>Enter a display name without colons or commas.</source><translation>Введите имя без двоеточий и запятых.</translation></message>
+    <message><source>Use a lower-case login with letters, digits, underscores or dashes.</source><translation>Логин: строчные латинские буквы, цифры, подчёркивания или дефисы.</translation></message>
+    <message><source>Enter the same non-empty password twice.</source><translation>Введите одинаковый непустой пароль дважды.</translation></message>
+    <message><source>Creating user… Administrator authorization may be requested.</source><translation>Создание пользователя… Может потребоваться авторизация администратора.</translation></message>
+</context>
+<context>
+    <name>ProfileCommand</name>
+    <message><source>This workspace is not running yet.</source><translation>Этот воркспейс ещё не запущен.</translation></message>
+    <message><source>Account setup needs administrator review. Account data was retained.</source><translation>Нужна проверка администратором. Данные учётной записи сохранены.</translation></message>
+    <message><source>The operation did not finish. Check the workspace list before trying again.</source><translation>Операция не завершилась. Перед повтором проверьте список воркспейсов.</translation></message>
+    <message><source>Another workspace operation is still running.</source><translation>Другая операция с воркспейсами ещё выполняется.</translation></message>
+    <message><source>Could not load workspaces. Check the profile service and try again.</source><translation>Не удалось загрузить воркспейсы. Проверьте службу профилей.</translation></message>
+    <message><source>The workspace operation failed or was not authorized.</source><translation>Не удалось выполнить операцию или получить разрешение.</translation></message>
+</context>
 </TS>

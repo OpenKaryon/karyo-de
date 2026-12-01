@@ -20,7 +20,9 @@ public:
     {
         List,
         Switch,
-        Add
+        Add,
+        Rename,
+        AddUser
     };
     enum Result
     {
@@ -72,7 +74,11 @@ public:
     bool changing() const { return !m_change.isNull(); }
     ProfileCommand *list();
     ProfileCommand *switchTo(const QString &user);
-    ProfileCommand *add(const QString &label, const QString &protection, QByteArray password);
+    ProfileCommand *add(const QString &label, const QString &protection, QByteArray password,
+                        const QString &homeName = {});
+    ProfileCommand *rename(const QString &user, const QString &label);
+    ProfileCommand *addUser(const QString &login, const QString &displayName, QByteArray password,
+                           bool administrator);
 
 private:
     ProfileCommand *run(

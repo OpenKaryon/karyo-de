@@ -2,6 +2,8 @@
 // Apps (default apps through mimeapps.list, installed apps) and Accounts.
 #include "config.h"
 #include "pages.h"
+#include "profilecontrol.h"
+#include "userdialog.h"
 #include "widgets.h"
 
 #include <karyo/ui/desktopentry.h>
@@ -136,7 +138,7 @@ public:
     explicit AccountsPage(QWidget *parent)
         : SettingsPage(tr("Accounts"), parent)
     {
-        addKeywords({tr("Password"), tr("Your info"), tr("Other users"), tr("Desktops")});
+        addKeywords({tr("Password"), tr("Your info"), tr("Other users"), tr("Workspaces")});
         column()->addWidget(sectionHeading(tr("Your info")));
         auto *info = new FactsCard(this);
         const passwd *pw = getpwuid(getuid());
@@ -144,7 +146,7 @@ public:
         const auto protection = Karyo::Accounts::DesktopSettings::load(
             pw ? QString::fromLocal8Bit(pw->pw_name) : QString());
         if (!accounts.valid() || !protection.valid())
-            column()->addWidget(note(tr("Desktop account configuration is unavailable."), this));
+            column()->addWidget(note(tr("Workspace account configuration is unavailable."), this));
         const QString owner = accounts.ownerOf(Config::userLogin());
         const bool child = owner != Config::userLogin();
         info->setFacts({{tr("Name"), Config::userName()},
@@ -166,12 +168,12 @@ public:
 
         // Karyo desktops (openkaryon-desktops): this desktop locks when it is
         // left, so coming back asks for the password. Off, switching is instant.
-        column()->addWidget(sectionHeading(tr("Desktops")));
+        column()->addWidget(sectionHeading(tr("Workspaces")));
         const bool protectedDesktop = protection.protectedEntry();
         auto *lock = new SettingRow(QStringLiteral("lock"), tr("Ask for the password when switching here"),
-                                    !protection.valid() ? tr("Desktop account configuration is unavailable.")
-                                    : protectedDesktop ? tr("Password protection was enabled for this desktop")
-                                                     : tr("Ctrl+Alt+Left/Right and the taskbar switch desktops"), this);
+                                    !protection.valid() ? tr("Workspace account configuration is unavailable.")
+                                    : protectedDesktop ? tr("Password protection was enabled for this workspace")
+                                                     : tr("Ctrl+Alt+Left/Right and the taskbar switch workspaces"), this);
         auto *toggle = lock->addToggle(protectedDesktop
                                       || Config::shell().value(QStringLiteral("Desktops/lockOnLeave"), false).toBool());
         toggle->setEnabled(protection.valid() && !protectedDesktop);
@@ -180,6 +182,12 @@ public:
         column()->addWidget(lock);
 
         column()->addWidget(sectionHeading(tr("Other users")));
+        auto *control = new ProfileControl(this);
+        auto *addUser = new QPushButton(tr("Add user…"), this);
+        addUser->setObjectName(QStringLiteral("addIndependentUser"));
+        addUser->setEnabled(control->available());
+        connect(addUser, &QPushButton::clicked, this, [this, control] { showNewUserDialog(this, control); });
+        column()->addWidget(addUser);
         bool any = false;
         setpwent();
         while (const passwd *other = getpwent()) {
