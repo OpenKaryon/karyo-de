@@ -6,6 +6,8 @@
 #include <QObject>
 #include <QPoint>
 #include <QTimer>
+#include <QStringList>
+#include <QVariantMap>
 
 class TrayItem : public QObject
 {
@@ -34,6 +36,7 @@ Q_SIGNALS:
 
 private Q_SLOTS:
     void scheduleRefresh();
+    void propertiesChanged(const QString &interface, const QVariantMap &, const QStringList &);
 
 private:
     void refresh();
@@ -47,9 +50,11 @@ private:
     QString m_status;
     QString m_iconName;
     QString m_attentionIconName;
+    QString m_overlayIconName;
     QString m_iconThemePath;
     QIcon m_iconPixmaps;
     QIcon m_attentionPixmaps;
+    QIcon m_overlayPixmaps;
     QString m_toolTipTitle;
     QString m_toolTipText;
     QString m_menuPath;

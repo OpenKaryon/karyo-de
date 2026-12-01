@@ -12,6 +12,8 @@
 #include <QDBusVariant>
 #include <QDir>
 #include <QImage>
+#include <QIconEngine>
+#include <QPainter>
 #include <QPixmap>
 #include <QPointer>
 #include <QWidget>
@@ -34,7 +36,7 @@ QIcon iconFromPixmaps(const QDBusArgument &argument)
         argument.beginStructure();
         argument >> width >> height >> data;
         argument.endStructure();
-        if (width <= 0 || height <= 0 || data.size() < qsizetype(width) * height * 4)
+        if (width <= 0 || height <= 0 || qsizetype(width) > data.size() / 4 / height)
             continue;
         QImage image(width, height, QImage::Format_ARGB32);
         const auto *source = reinterpret_cast<const uchar *>(data.constData());
@@ -48,6 +50,29 @@ QIcon iconFromPixmaps(const QDBusArgument &argument)
     argument.endArray();
     return icon;
 }
+
+// Compose at the requested paint size, retaining the source icons' DPI variants.
+class OverlayIconEngine : public QIconEngine
+{
+public:
+    OverlayIconEngine(const QIcon &base, const QIcon &overlay) : m_base(base), m_overlay(overlay) {}
+    QIconEngine *clone() const override { return new OverlayIconEngine(m_base, m_overlay); }
+    void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State state) override
+    {
+        m_base.paint(painter, rect, Qt::AlignCenter, mode, state);
+        const QSize size(qMax(1,rect.width()/2),qMax(1,rect.height()/2));
+        const QRect badge(rect.right()-size.width()+1,rect.bottom()-size.height()+1,size.width(),size.height());
+        m_overlay.paint(painter,badge,Qt::AlignCenter,mode,state);
+    }
+    QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override
+    {
+        QPixmap result(size);result.fill(Qt::transparent);
+        QPainter painter(&result);paint(&painter,QRect(QPoint(),size),mode,state);
+        return result;
+    }
+private:
+    QIcon m_base,m_overlay;
+};
 
 QString plainText(QString text)
 {
@@ -80,7 +105,14 @@ TrayItem::TrayItem(const QString &id, QObject *parent)
         bus.connect(m_service, m_path, ItemInterface, QString::fromLatin1(signal), this,
                     SLOT(scheduleRefresh()));
     }
+    bus.connect(m_service,m_path,QStringLiteral("org.freedesktop.DBus.Properties"),
+        QStringLiteral("PropertiesChanged"),this,SLOT(propertiesChanged(QString,QVariantMap,QStringList)));
     refresh();
+}
+
+void TrayItem::propertiesChanged(const QString &interface, const QVariantMap &, const QStringList &)
+{
+    if (interface == ItemInterface) scheduleRefresh();
 }
 
 void TrayItem::scheduleRefresh() { m_refreshTimer.start(); }
@@ -103,6 +135,7 @@ void TrayItem::refresh()
         m_status = props.value(QStringLiteral("Status")).toString();
         m_iconName = props.value(QStringLiteral("IconName")).toString();
         m_attentionIconName = props.value(QStringLiteral("AttentionIconName")).toString();
+        m_overlayIconName = props.value(QStringLiteral("OverlayIconName")).toString();
         m_iconThemePath = props.value(QStringLiteral("IconThemePath")).toString();
         m_itemIsMenu = props.value(QStringLiteral("ItemIsMenu")).toBool();
         m_menuPath = props.value(QStringLiteral("Menu")).value<QDBusObjectPath>().path();
@@ -116,6 +149,10 @@ void TrayItem::refresh()
         if (const QVariant v = props.value(QStringLiteral("AttentionIconPixmap"));
             v.canConvert<QDBusArgument>())
             m_attentionPixmaps = iconFromPixmaps(v.value<QDBusArgument>());
+
+        m_overlayPixmaps = QIcon();
+        if (const QVariant v = props.value(QStringLiteral("OverlayIconPixmap")); v.canConvert<QDBusArgument>())
+            m_overlayPixmaps = iconFromPixmaps(v.value<QDBusArgument>());
 
         m_toolTipTitle.clear();
         m_toolTipText.clear();
@@ -163,15 +200,19 @@ QIcon TrayItem::iconFromName(const QString &name) const
 
 QIcon TrayItem::icon() const
 {
+    QIcon base;
     if (m_status == QLatin1String("NeedsAttention")) {
-        QIcon attention = iconFromName(m_attentionIconName);
-        if (attention.isNull())
-            attention = m_attentionPixmaps;
-        if (!attention.isNull())
-            return attention;
+        base = iconFromName(m_attentionIconName);
+        if (base.isNull()) base = m_attentionPixmaps;
     }
-    QIcon named = iconFromName(m_iconName);
-    return named.isNull() ? m_iconPixmaps : named;
+    if (base.isNull()) {
+        base = iconFromName(m_iconName);
+        if (base.isNull()) base = m_iconPixmaps;
+    }
+    QIcon overlay = iconFromName(m_overlayIconName);
+    if (overlay.isNull()) overlay = m_overlayPixmaps;
+    if (base.isNull() || overlay.isNull()) return base;
+    return QIcon(new OverlayIconEngine(base,overlay));
 }
 
 QString TrayItem::toolTipTitle() const
