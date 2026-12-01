@@ -55,3 +55,31 @@ by the directory. Labels are printed as literal data. Real UID, USER, HOME,
 process permissions and account separation remain unchanged. The next prompt
 reflects workspace renaming. Explicit commands and other shells retain their
 normal startup; KARYO_PROMPT_DISABLE=1 opts out of this presentation.
+
+## Optional owner-password authentication for sudo
+
+The separate profile-owner-sudo-runtime component provides pam_karyo_owner and
+the administrator command karyo-owner-sudo. Installation is inactive. After
+installing the accounts component and module, an administrator enables it with
+`sudo karyo-owner-sudo enable`; `sudo karyo-owner-sudo disable` restores the
+original selection. Builder includes an optional profile_owner_sudo recipe.
+Do not remove the module while its policy is enabled; the package removal hook
+disables the exact owned policy first and refuses modified administrator files.
+
+For a mapped child workspace, sudo authenticates the family owner's current
+password through the original system sudo PAM authentication/account stack.
+The outer invoking PAM user, sudoers authorization, timestamp and audit identity
+remain the technical workspace account. A separate workspace entry password
+does not become its administration password. Independent users authenticate
+their own passwords and retain their standard/administrator authorization.
+No password hash is copied by this module and no passwordless rule is added.
+The original /etc/pam.d/sudo and sudo-i, common-auth and common-account remain
+unchanged. Exact root-owned mapping selects the owner, never an environment
+variable or caller-supplied username. Existing administrator policy files are
+preserved when they differ from the owned opt-in content.
+
+Native Debian and Ubuntu checks cover real user creation and private homes,
+actual sudo authentication and password changes, independent users, the Bash
+presentation, and stock-compositor window visibility and desktop persistence.
+These are source/runtime checks in disposable environments; no existing user
+installation or ISO is upgraded by them.

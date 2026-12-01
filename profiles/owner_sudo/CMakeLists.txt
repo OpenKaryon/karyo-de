@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.21)
+project(KaryoOwnerSudo VERSION 0.1.0 LANGUAGES CXX)
+include(GNUInstallDirs)
+include(CTest)
+set(KARYO_BUILD_PROFILE_LOGIN ON)
+include(../../cmake/Profiles.cmake)

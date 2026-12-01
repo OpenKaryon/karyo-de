@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+set -eu
+# Remove only this package's exact opt-in policy before removing its module.
+case "$1" in
+    remove|deconfigure) /usr/bin/karyo-owner-sudo disable ;;
+esac

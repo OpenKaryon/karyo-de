@@ -20,7 +20,7 @@ install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-desktops"
 install(DIRECTORY "${profile_source}/karyo_profiles"
     DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/karyo/profiles
     COMPONENT profile-accounts-runtime FILES_MATCHING PATTERN "*.py" PATTERN "__pycache__" EXCLUDE
-    PATTERN "clipboard.py" EXCLUDE PATTERN "clipboard_client.py" EXCLUDE)
+    PATTERN "clipboard.py" EXCLUDE PATTERN "clipboard_client.py" EXCLUDE PATTERN "owner_sudo.py" EXCLUDE)
 configure_file("${profile_source}/org.karyo.desktops.policy.in"
     "${CMAKE_CURRENT_BINARY_DIR}/org.karyo.desktops.policy" @ONLY)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/org.karyo.desktops.policy"
@@ -242,3 +242,12 @@ install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-workspace-context"
 configure_file("${profile_source}/workspace-cycle.in" "${CMAKE_CURRENT_BINARY_DIR}/karyo-workspace-cycle" @ONLY)
 install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-workspace-cycle"
     DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT profile-accounts-runtime)
+
+configure_file("${profile_source}/owner-sudo.in" "${CMAKE_CURRENT_BINARY_DIR}/karyo-owner-sudo" @ONLY)
+install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-owner-sudo"
+    DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT profile-owner-sudo-runtime)
+
+install(FILES "${profile_source}/karyo_profiles/owner_sudo.py"
+    DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/karyo/profiles/karyo_profiles COMPONENT profile-owner-sudo-runtime)
+install(FILES "${profile_source}/../LICENSE" "${profile_source}/../docs/USER_WORKSPACES_DESKTOPS.md"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/karyo-profile-owner-sudo COMPONENT profile-owner-sudo-runtime)

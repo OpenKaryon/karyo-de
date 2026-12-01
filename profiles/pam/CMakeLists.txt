@@ -29,3 +29,12 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/module_abi.py" "$<TARGET_FILE:pam_karyo_network>")
     # Root/native acceptance is explicit, never an automatic CTest side effect.
 endif()
+
+add_library(pam_karyo_owner MODULE pam_karyo_owner.cpp)
+set_target_properties(pam_karyo_owner PROPERTIES PREFIX "" CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS NO AUTOMOC OFF)
+target_compile_options(pam_karyo_owner PRIVATE -Wall -Wextra -Wpedantic)
+target_include_directories(pam_karyo_owner PRIVATE "${PAM_INCLUDE_DIR}")
+target_link_libraries(pam_karyo_owner PRIVATE "${PAM_LIBRARY}")
+install(TARGETS pam_karyo_owner LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/security
+    COMPONENT profile-owner-sudo-runtime)
