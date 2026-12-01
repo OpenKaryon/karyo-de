@@ -123,6 +123,18 @@ void DockButton::setState(State state)
     update();
 }
 
+void DockButton::setBadge(int count, bool attention)
+{
+    count = qBound(0, count, 99);
+    attention = attention || count > 0;
+    if (m_attention == attention && m_badgeCount == count) return;
+    m_attention = attention;
+    m_badgeCount = count;
+    setAccessibleDescription(!attention ? QString() : count > 0
+        ? tr("Unread count: %1").arg(count) : tr("Application requests attention"));
+    update();
+}
+
 void DockButton::paintEvent(QPaintEvent *)
 {
     const Ui::Theme &t = Ui::Theme::current();
@@ -137,6 +149,19 @@ void DockButton::paintEvent(QPaintEvent *)
         const qreal w = focused ? 18 : 6;
         Ui::fillPill(painter, QRectF((width() - w) / 2.0, height() - 1 - 4, w, 4),
                      focused ? t.accent : t.muted);
+    }
+    if (m_attention) {
+        const bool numbered = m_badgeCount > 0;
+        const qreal diameter = numbered ? 13 : 6;
+        const QRectF badge(width() - diameter - 1, 1, diameter, diameter);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(0xe0, 0x55, 0x55));
+        painter.drawEllipse(badge);
+        if (numbered) {
+            painter.setFont(Ui::bodyFont(8, QFont::Bold));
+            painter.setPen(Qt::white);
+            painter.drawText(badge, Qt::AlignCenter, badgeText());
+        }
     }
 }
 

@@ -64,6 +64,10 @@ public:
     explicit DockButton(const AppStyle &style, QWidget *parent = nullptr);
     void setState(State state);
     State state() const { return m_state; }
+    void setBadge(int count, bool attention = false);
+    int badgeCount() const { return m_badgeCount; }
+    QString badgeText() const { return m_badgeCount > 0 ? QString::number(m_badgeCount) : QString(); }
+    bool needsAttention() const { return m_attention; }
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -71,6 +75,8 @@ protected:
 private:
     AppStyle m_style;
     State m_state = State::Idle;
+    bool m_attention = false;
+    int m_badgeCount = 0;
 };
 
 // Input language pill: EN / RU.

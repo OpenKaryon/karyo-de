@@ -13,6 +13,7 @@
 #include <optional>
 
 class AppIndex;
+class LauncherBadges;
 class ClockButton;
 class Flyout;
 class DockButton;
@@ -40,7 +41,7 @@ class Taskbar : public QWidget
     Q_OBJECT
 public:
     Taskbar(QScreen *screen, ToplevelManager *toplevels, TrayHost *tray, NetworkStatus *network,
-            AppIndex *apps, NotificationServer *notifications, NightLight *nightLight, ProfileControl *profiles);
+            AppIndex *apps, NotificationServer *notifications, NightLight *nightLight, ProfileControl *profiles, LauncherBadges *badges);
 
     ~Taskbar() override;
     // Close transient output-bound views before retiring this panel.
@@ -74,6 +75,7 @@ private:
     void loadPinned();
     void savePinned() const;
     void syncWindows();
+    void syncAttention();
     void layoutButtons();
     void activateSlot(Slot &slot);
     void showSlotMenu(Slot &slot, const QPoint &globalPos);
@@ -98,6 +100,7 @@ private:
     NightLight *m_nightLight;
     ProfileControl *m_profiles;
     DesktopSpaces *m_spaces;
+    LauncherBadges *m_badges;
     QPointer<QMenu> m_desktopMenu;
     QPointer<Flyout> m_startMenu;
     QPointer<Flyout> m_quickSettings;

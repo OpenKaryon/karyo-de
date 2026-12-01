@@ -19,6 +19,7 @@ add_library(karyo-shell-core STATIC
     ${shell_dir}/sessionlocker.cpp ${shell_dir}/sessionlocker.h
     ${shell_dir}/keyboardlayout.cpp ${shell_dir}/keyboardlayout.h
     ${shell_dir}/desktopspaces.cpp ${shell_dir}/desktopspaces.h
+    ${shell_dir}/launcherbadges.cpp ${shell_dir}/launcherbadges.h
 )
 target_compile_definitions(karyo-shell-core PRIVATE KARYO_SESSION_DESKTOPS="${CMAKE_INSTALL_FULL_LIBEXECDIR}/karyo/session-desktops")
 
@@ -127,6 +128,13 @@ if(BUILD_TESTING)
         ${PROJECT_SOURCE_DIR}/tests/native_desktop_spaces.py $<TARGET_FILE:karyo-desktop-spaces-probe>
         ${CMAKE_CURRENT_BINARY_DIR}/desktop-spaces-native-proof)
     set_tests_properties(desktops-native-window-groups PROPERTIES TIMEOUT 60)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(karyo-launcher-badges-test tests/launcherbadgestest.cpp)
+    target_link_libraries(karyo-launcher-badges-test PRIVATE karyo-shell-core Qt6::Test)
+    add_test(NAME launcher-unread-indicator COMMAND dbus-run-session -- $<TARGET_FILE:karyo-launcher-badges-test>)
+    set_tests_properties(launcher-unread-indicator PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 if(BUILD_TESTING)

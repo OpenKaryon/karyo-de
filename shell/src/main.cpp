@@ -4,6 +4,7 @@
 #include "appearancepublisher.h"
 #include "networkstatus.h"
 #include "layersurface.h"
+#include "launcherbadges.h"
 #include "notify/notificationserver.h"
 #include "polkit/polkitagent.h"
 #include "profilecontrol.h"
@@ -117,6 +118,7 @@ int main(int argc, char **argv)
     auto *tray = new TrayHost(&app);
     auto *network = new NetworkStatus(&app);
     auto *apps = new AppIndex(&app);
+    auto *badges = new LauncherBadges(&app);
     auto *notifications = new NotificationServer(&app);
     if (!notifications->registerOnBus())
         std::fputs("karyo-shell: another notification daemon runs; notifications go there\n", stderr);
@@ -183,7 +185,7 @@ int main(int argc, char **argv)
         if (panelScreen != primary || (primary && !taskbar)) {
             retirePanel();
             if (primary) {
-                taskbar = new Taskbar(primary, toplevels, tray, network, apps, notifications, nightLight, profiles);
+                taskbar = new Taskbar(primary, toplevels, tray, network, apps, notifications, nightLight, profiles, badges);
                 panelScreen = primary;
                 service->setTaskbar(taskbar);
                 taskbar->show();

@@ -1436,4 +1436,9 @@
     <message><source>Could not save desktop names.</source><translation>Не удалось сохранить названия рабочих столов.</translation></message>
     <message><source>Could not update this session's desktops.</source><translation>Не удалось обновить рабочие столы текущей сессии.</translation></message>
 </context>
+<context>
+    <name>DockButton</name>
+    <message><source>Unread count: %1</source><translation>Непрочитанное: %1</translation></message>
+    <message><source>Application requests attention</source><translation>Приложение требует внимания</translation></message>
+</context>
 </TS>

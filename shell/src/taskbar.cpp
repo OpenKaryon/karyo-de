@@ -11,6 +11,7 @@
 #include "networkstatus.h"
 #include "profilecontrol.h"
 #include "desktopspaces.h"
+#include "launcherbadges.h"
 #include "notify/notificationbanner.h"
 #include "notify/notificationcenter.h"
 #include "notify/notificationserver.h"
@@ -99,7 +100,7 @@ QString layoutCode(int group)
 
 Taskbar::Taskbar(QScreen *screen, ToplevelManager *toplevels, TrayHost *tray,
                  NetworkStatus *network, AppIndex *apps, NotificationServer *notifications,
-                 NightLight *nightLight, ProfileControl *profiles)
+                 NightLight *nightLight, ProfileControl *profiles, LauncherBadges *badges)
     : QWidget(nullptr, Qt::FramelessWindowHint)
     , m_toplevels(toplevels)
     , m_network(network)
@@ -108,6 +109,7 @@ Taskbar::Taskbar(QScreen *screen, ToplevelManager *toplevels, TrayHost *tray,
     , m_nightLight(nightLight)
     , m_profiles(profiles)
     , m_spaces(new DesktopSpaces(this))
+    , m_badges(badges)
     , m_start(new StartButton(this))
     , m_desktops(new DockButton(desktopsStyle(), this))
     , m_innerDesktops(new DockButton(desktopsStyle(), this))
@@ -205,6 +207,7 @@ Taskbar::Taskbar(QScreen *screen, ToplevelManager *toplevels, TrayHost *tray,
     connect(m_network, &NetworkStatus::changed, this, updateNetwork);
     updateNetwork();
 
+    connect(m_badges, &LauncherBadges::changed, this, &Taskbar::syncAttention);
     loadPinned();
     connect(m_toplevels, &ToplevelManager::toplevelAdded, this, &Taskbar::syncWindows);
     connect(m_toplevels, &ToplevelManager::toplevelRemoved, this, &Taskbar::syncWindows);
@@ -413,7 +416,28 @@ void Taskbar::syncWindows()
         }
         slot.button->setState(state);
     }
+    syncAttention();
     layoutButtons();
+}
+
+void Taskbar::syncAttention()
+{
+    const auto badges = m_badges->badges();
+    for (auto &slot : m_slots) {
+        bool attention = false;
+        int count = 0;
+        for (auto it = badges.constBegin(); it != badges.constEnd(); ++it) {
+            const auto &id = it.key();
+            const auto appId = id.left(id.size() - 8); // Canonical .desktop suffix.
+            if (slot.entry ? slot.entry->matchesAppId(id)
+                           : (slot.appId.compare(appId, Qt::CaseInsensitive) == 0
+                              || slot.appId.compare(id, Qt::CaseInsensitive) == 0)) {
+                attention = true;
+                count = qMax(count, it.value());
+            }
+        }
+        slot.button->setBadge(count, attention);
+    }
 }
 
 void Taskbar::activateSlot(Slot &slot)
