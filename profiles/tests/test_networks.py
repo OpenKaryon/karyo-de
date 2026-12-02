@@ -125,6 +125,19 @@ class NetworkTest(unittest.TestCase):
         with self.assertRaises(NetworkError):
             self.lease.close()
 
+    def test_creation_assigns_unicast_macs_before_udev_can_replace_random_addresses(self):
+        self.lease.create()
+        creation = next(call for call in self.kernel.calls if call[1:3] == ('link', 'add'))
+        addresses = [creation[i + 1] for i, value in enumerate(creation) if value == 'address']
+        self.assertEqual(tuple(addresses), self.spec.macs)
+        self.assertEqual(len(set(addresses)), 2)
+        for value in addresses:
+            self.assertEqual(len(bytes.fromhex(value.replace(':', ''))), 6)
+            self.assertEqual(int(value[:2], 16) & 3, 2)
+        later = NetworkSpec(self.spec.uid, 'cd' * 16)
+        self.assertNotEqual(self.spec.macs, later.macs)
+        self.lease.close()
+
     def test_lease_requires_real_root_and_config_lock(self):
         for attribute in ("getuid", "geteuid"):
             with patch("karyo_profiles.networks.os." + attribute, return_value=1001):

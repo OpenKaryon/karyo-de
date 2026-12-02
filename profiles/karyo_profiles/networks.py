@@ -8,6 +8,7 @@ closing it. Uncertain resources are retained, not removed by name on a retry.
 from dataclasses import dataclass
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import ipaddress
 import json
 import math
@@ -114,6 +115,17 @@ class NetworkSpec:
     @property
     def alias(self):
         return "karyo:" + self.token
+
+    @property
+    def macs(self):
+        # Set addresses in RTM_NEWLINK itself. A kernel-random address can be
+        # replaced later by udev's persistent policy, invalidating a receipt.
+        values = []
+        for side in ('host', 'peer'):
+            data = bytearray(hashlib.sha256(('karyo-veth:' + self.token + ':' + side).encode()).digest()[:6])
+            data[0] = (data[0] & 0xfc) | 2  # locally administered unicast
+            values.append(':'.join(f'{octet:02x}' for octet in data))
+        return tuple(values)
 
     @property
     def subnet(self):
@@ -296,8 +308,9 @@ class ProfileNetwork:
             # Capture the acknowledged fresh pair first, then tag each end via
             # a separate native mutation. Track successful tags independently
             # so rollback never assumes an unacknowledged alias was applied.
-            self._ip("link", "add", "name", self.spec.interface,
-                     "type", "veth", "peer", "name", "eth0", "netns", self.name)
+            host_mac, peer_mac = self.spec.macs
+            self._ip("link", "add", "name", self.spec.interface, "address", host_mac,
+                     "type", "veth", "peer", "name", "eth0", "address", peer_mac, "netns", self.name)
             self.indices = self._verify_pair()
             self._ip("link", "set", "dev", self.spec.interface, "alias", self.spec.alias)
             self.tagged.add("host")
