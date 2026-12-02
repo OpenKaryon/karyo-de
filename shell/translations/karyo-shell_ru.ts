@@ -1441,4 +1441,10 @@
     <message><source>Unread count: %1</source><translation>Непрочитанное: %1</translation></message>
     <message><source>Application requests attention</source><translation>Приложение требует внимания</translation></message>
 </context>
+<context>
+    <name>QObject</name>
+    <message><source>Return %1 to window</source><translation>Вернуть %1 в окно</translation></message>
+    <message><source>Could not return to window</source><translation>Не удалось вернуть в окно</translation></message>
+    <message><source>The connection is no longer available or is changing desktops. Try its local controls.</source><translation>Подключение больше недоступно или переключает стол. Воспользуйтесь его локальной панелью.</translation></message>
+</context>
 </TS>

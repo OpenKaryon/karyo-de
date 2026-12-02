@@ -872,3 +872,12 @@ prototype implementation. The protocol XML is MIT-licensed. Qt integration,
 preference filtering and functional fixtures are GPL-3.0-or-later. The matching
 labwc workspace changes retain upstream GPL-2.0-only licensing and notices;
 they apply to each distribution's native source and existing patch series.
+
+## VNC viewer
+
+The remote viewer, input mapping, local presentation controls and native
+functional fixtures are original GPL-3.0-or-later code. They link the
+distribution's unmodified LibVNCClient; test servers link LibVNCServer. These
+upstream libraries retain their own licenses and notices and are not vendored.
+The native pointer fixture reuses the repository's existing generic Wayland
+test helper and MIT protocol definition. It is not part of the installed viewer.

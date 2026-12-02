@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Remote Desktop
+Name[ru]=Удалённый рабочий стол
+Comment=Connect to a VNC computer in a window or on a temporary desktop
+Comment[ru]=Подключение по VNC в окне или на временном рабочем столе
+Exec=karyo-remote
+Icon=computer
+Terminal=false
+Categories=Network;RemoteAccess;
+Keywords=VNC;remote;desktop;
+Keywords[ru]=VNC;удалённый;рабочий стол;
+StartupWMClass=karyo-remote

@@ -11,6 +11,7 @@
 #include "networkstatus.h"
 #include "profilecontrol.h"
 #include "desktopspaces.h"
+#include "temporarydesktopmenu.h"
 #include "launcherbadges.h"
 #include "notify/notificationbanner.h"
 #include "notify/notificationcenter.h"
@@ -608,12 +609,18 @@ void Taskbar::showInnerDesktops()
     auto *menu = new QMenu(this);
     menu->setAttribute(Qt::WA_DeleteOnClose);
     Ui::styleMenu(menu);
+    QList<QPair<QString, QString>> temporary;
     for (const auto &entry : m_spaces->entries()) {
         auto *action = menu->addAction(entry.name);
         action->setCheckable(true);
         action->setChecked(entry.active);
         action->setEnabled(entry.canActivate);
         connect(action, &QAction::triggered, this, [this, token=entry.token] { m_spaces->activate(token); });
+        if (entry.temporary) temporary.append({entry.id, entry.name});
+    }
+    if (!temporary.isEmpty()) {
+        menu->addSeparator();
+        TemporaryDesktopMenu::append(menu, temporary);
     }
     if (!m_spaces->error().isEmpty()) menu->addAction(m_spaces->error())->setEnabled(false);
     menu->addSeparator();
