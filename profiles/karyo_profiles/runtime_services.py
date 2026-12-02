@@ -15,7 +15,9 @@ def refresh_network_service(journal, dns, observer):
     unit = observer.scope.unit
     pending = journal.record(dns.token)['network_service']['pending']
     if (not unit.closed and unit.pidfd is not None and not unit.process.exited(unit.pidfd)
-            and pending not in RESTART_PHASES):return observer
+            and pending not in RESTART_PHASES):
+        if isinstance(observer, JournalNetworkService):observer.refresh_stock()
+        return observer
     root = observer.scope.state.path.parent.parent
     observer.release_handles()
     current = restore_network_service(journal, dns, state_root=root)
@@ -34,6 +36,7 @@ def refresh_network_service(journal, dns, observer):
 def worker_pids(*observers):
     values = set()
     for observer in observers:
+        if isinstance(observer, JournalNetworkService):values.update(observer.stock_pids())
         if observer is not None and not observer.scope.unit.closed:
             values.update(observer.scope.unit.consumer_pids())
     return values

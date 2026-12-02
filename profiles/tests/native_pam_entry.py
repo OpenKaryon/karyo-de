@@ -50,17 +50,19 @@ def identity(path):
 
 def main():
     arguments = sys.argv[1:]
+    stock_mode = '--stock-service' in arguments
+    if stock_mode:arguments.remove('--stock-service')
     host_bus_mode = '--host-bus' in arguments
     if host_bus_mode:arguments.remove('--host-bus')
     network_service_mode = '--network-service' in arguments
     if network_service_mode:arguments.remove('--network-service')
-    network_service_mode |= host_bus_mode
+    network_service_mode |= host_bus_mode or stock_mode
     direct_host_bus_mode='--direct-host-bus' in arguments
     if direct_host_bus_mode:arguments.remove('--direct-host-bus')
     require(not (direct_host_bus_mode and host_bus_mode),'Choose one explicit host-bus view')
     network_service_mode |= direct_host_bus_mode
     require(os.getuid() == os.geteuid() == 0 and len(arguments) in (1, 2), 'Root QA build directory required')
-    require(socket.gethostname() in ('karyo-network-debian', 'karyo-network-ubuntu'), 'Use networking QA copies')
+    require(socket.gethostname() in ('karyo-network-debian', 'karyo-network-ubuntu', 'karyo-remote-debian-qa', 'karyo-remote-ubuntu-qa'), 'Use networking QA copies')
     build = Path(arguments[0]).resolve()
     module = Path(arguments[1]).resolve() if len(arguments) == 2 else build/'pam_karyo_network.so'
     harness = build/'karyo-native-pam-harness'
@@ -95,12 +97,30 @@ def main():
     network = dns = manager = entry = endpoint = listener = thread = None
     initial_service = physical_address = None
     finished = threading.Event()
+    stock_files = []
     pam_contents = ('auth required pam_unix.so\naccount required pam_unix.so\n'
                     'session requisite ' + str(module) + ' prepare desktop=karyo\n'
                     'session required pam_systemd.so type=wayland class=user\n'
                     'session requisite ' + str(module) + ' attach desktop=karyo\n')
     with RuntimeJournal(root/'journal') as journal:
         try:
+            if stock_mode:
+                helper=Path('/usr/libexec/karyo/desktop-tailscale-start')
+                action=Path('/usr/share/polkit-1/actions/org.karyo.qa.stock.policy')
+                policy=Path('/etc/karyo/profile-runtime.conf')
+                require(not any(path.exists() for path in (helper,action,policy)), 'Retain existing installed stock-service configuration')
+                source=Path(__file__).resolve().parents[1]
+                launch=build/'karyo-launch'
+                require(not launch.exists(), 'Fixture launcher already exists')
+                launch.write_text((source/'application-launch.in').read_text());launch.chmod(0o755)
+                contents=(source/'entrypoint.in').read_text().replace('@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/profiles',str(source)).replace('@KARYO_PROFILE_OPERATION@','tailscale-start')
+                for path,text,mode in ((helper,contents,0o755),(action,(source/'org.karyo.desktops.policy.in').read_text().replace('@CMAKE_INSTALL_FULL_LIBEXECDIR@','/usr/libexec'),0o644),(policy,'version=1\nisolated=enabled\n',0o600)):
+                    path.parent.mkdir(parents=True,exist_ok=True)
+                    fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_CLOEXEC,mode)
+                    with os.fdopen(fd,'w') as stream:stream.write(text)
+                    stock_files.append((path,identity(path),text))
+                password_file=home/'.karyo_qa_password'
+                password_file.write_text(password+'\n');password_file.chmod(0o600);os.chown(password_file,uid,account.gid)
             with store.locked():
                 network = JournalNetwork.prepare_main(journal, store, account,
                                                       accounts=accounts, sessions=sessions, command=command)
@@ -146,6 +166,10 @@ def main():
                                               prepare=fixture_prepare, program=str(harness),
                                               cgroup='/system.slice/' + unit + '.service', services=('karyo-network-qa',))
             dispatcher = HostDispatcher(store, accounts=accounts, sessions=sessions, login=login_dispatcher)
+            if stock_mode:
+                from types import SimpleNamespace
+                from karyo_profiles.stock_activation import activate
+                dispatcher.stock_start=lambda peer:activate(peer,SimpleNamespace(profiles={},main=registry,store=store),store,accounts)
 
             def handle(connection):
                 nonlocal journal, network, dns, manager, entry, registry
@@ -162,6 +186,9 @@ def main():
                     restored = 'restored_after_attach'
                 elif value['pending'] == 'login-close':
                     state['closing'] = True
+                    return
+                elif stock_mode and state['attached']:
+                    state['stock_requests'] = state.get('stock_requests',0)+1
                     return
                 else:
                     raise RuntimeError('Unexpected main entry transition')
@@ -181,6 +208,7 @@ def main():
                             'Main recovery changed the captured host-service proxy')
                 if state['attached']:
                     with store.locked():entry.verify_consumers()
+                    if stock_mode:command.run('/usr/bin/loginctl','activate',entry.login().id)
                     if host_bus_mode or direct_host_bus_mode:
                         bus_identity=(list(entry.host_bus.scope.socket_identity) if host_bus_mode
                                       else list(identity('/run/dbus/system_bus_socket')))
@@ -238,6 +266,8 @@ for name,path in [('org.freedesktop.login1','/org/freedesktop/login1'),
  assert result.returncode==0,result.stderr
 print(json.dumps({'captured_host_service_bus':True,'ordinary_logind_polkit_udisks':True}))
 '''.replace('EXPECTED_BUS','json.loads(Path(' + repr(str(home/'.karyo_bus_ready')) + ').read_text())')
+            if stock_mode:
+                probe += "\nimport sys\nsys.path.insert(0," + repr(str(Path(__file__).resolve().parent)) + ")\nfrom native_stock_auth import run as stock_auth\nprint(json.dumps(stock_auth(" + repr(str(password_file)) + ")))\n"
             ast.parse(probe)
             client_code = """import time
 from pathlib import Path
@@ -245,14 +275,17 @@ deadline=time.monotonic()+15
 while not Path(READY).is_file():
  assert time.monotonic()<deadline,'Main controller did not finish restoring observers'
  time.sleep(.05)
-""".replace('READY', repr(str(home/'.karyo_entry_ready'))) + probe + """
+""".replace('READY', repr(str(home/'.karyo_entry_ready'))) + (probe if not stock_mode else "import os,json\n") + """
 import subprocess
 os.environ['DBUS_SESSION_BUS_ADDRESS']='unix:path=/run/user/'+str(os.getuid())+'/bus'
-result=subprocess.run(['/usr/bin/systemd-run','--user','--quiet','--wait','--pipe','--collect','--unit=karyo-main-user-probe','/usr/bin/python3','-I','-c',PROBE],capture_output=True,text=True,timeout=15)
+result=subprocess.run(['/usr/bin/systemd-run','--user','--quiet','--wait','--pipe','--collect','--unit=karyo-main-user-probe','/usr/bin/python3','-I','-c',PROBE],capture_output=True,text=True,timeout=60)
 assert result.returncode==0,result.stderr
 assert json.loads(result.stdout.splitlines()[0])['network']
+print(result.stdout,end='')
 print(json.dumps({'user_manager_activation_same_context':True}))
 """.replace('PROBE', repr(probe))
+            if stock_mode:
+                client_code=client_code.replace("'/usr/bin/systemd-run','--user','--quiet','--wait','--pipe','--collect','--unit=karyo-main-user-probe'",repr(str(launch))+",'--'")
             ast.parse(client_code)
             result = subprocess.run(['/usr/bin/systemd-run', '--quiet', '--wait', '--pipe', '--collect',
                                      '--unit=' + unit, '--property=Type=exec', str(harness), name, client_code],
@@ -271,6 +304,9 @@ print(json.dumps({'user_manager_activation_same_context':True}))
                         'journal_reopened_after_attach': state['restored_after_attach'],
                         'production_dispatcher_and_registry': True,
                         'preallocated_context_fixture': True, 'real_graphical_login': False}
+            if stock_mode:
+                require(state.get('stock_requests',0)>=2, 'The fixed stock service operation did not reach its real dispatcher')
+                evidence['stock_cli_with_real_polkit_and_active_pam_workspace']=True
             if network_service_mode:
                 evidence['private_network_worker_with_real_pam'] = True
                 evidence['same_worker_across_controller_restoration'] = True
@@ -316,6 +352,9 @@ print(json.dumps({'user_manager_activation_same_context':True}))
                         JournalNetworkService.restore(journal, dns).close()
                     if dns is not None:dns.close()
                     if network is not None:network.close()
+            for path,node,text in reversed(stock_files):
+                require(identity(path)==node and path.read_text()==text,'Fixture stock-service configuration changed')
+                path.unlink()
             if physical_address is not None:physical_address.close()
             offline(account, accounts, sessions)
             require(identity(home) == home_identity, 'Fixture home changed')

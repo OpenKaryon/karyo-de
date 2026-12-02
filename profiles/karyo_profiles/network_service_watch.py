@@ -4,6 +4,7 @@ import sys
 import time
 
 from .journal_network_service_record import RESTART_PHASES
+from .journal_network_service import JournalNetworkService
 
 
 class NetworkServiceMonitor:
@@ -37,7 +38,8 @@ class NetworkServiceMonitor:
                 if observer is None:continue
                 unit = observer.scope.unit
                 if (unit.closed or unit.pidfd is None or unit.process.exited(unit.pidfd)
-                        or record[candidate]['pending'] in phases):
+                        or record[candidate]['pending'] in phases
+                        or isinstance(observer, JournalNetworkService) and observer.stock_failed()):
                     field = candidate
                     break
             if field is None:continue

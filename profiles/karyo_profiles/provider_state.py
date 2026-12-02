@@ -15,7 +15,7 @@ STATE_ROOT = Path("/var/lib/karyo/profile-vpn")
 
 class ProviderState:
     def __init__(self, files, kind, root=STATE_ROOT):
-        if kind not in {"network-manager"}:
+        if kind not in {"network-manager", "tailscale"}:
             raise ValueError("Unsupported managed network service state")
         self.files = files
         self.account = files.accounts.by_uid(files.network.spec.uid)

@@ -79,6 +79,7 @@ class NativeProcess:
 PROGRAMS = {"dns-bus": "/usr/bin/dbus-daemon",
             "dns-resolver": "/usr/lib/systemd/systemd-resolved",
             "network-manager": "/usr/sbin/NetworkManager",
+            "tailscale": "/usr/sbin/tailscaled",
             "host-bus": "/usr/bin/xdg-dbus-proxy"}
 PROPERTIES = frozenset(("User", "Group", "RuntimeDirectory", "RuntimeDirectoryMode",
     "NoNewPrivileges", "PrivateTmp", "NetworkNamespacePath", "Environment",

@@ -172,14 +172,14 @@ class DesktopControlEntrypointTest(unittest.TestCase):
                          {'allow_any':'no','allow_inactive':'no','allow_active':'auth_self_keep'})
         actions=[action for action in actions if action not in workers]
         self.assertEqual({value.attrib["id"] for value in actions},
-                         {"org.karyo.desktops." + role for role in ("add", "list", "switch", "network-info", "rename", "user-add")})
+                         {"org.karyo.desktops." + role for role in ("add", "list", "switch", "network-info", "rename", "user-add", "tailscale-start")})
         for action in actions:
             role = action.attrib["id"].rsplit(".", 1)[1]
             paths = [item.text for item in action.findall("annotate")
                      if item.attrib.get("key") == "org.freedesktop.policykit.exec.path"]
             self.assertEqual(paths, ["@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/desktop-" + role])
             self.assertEqual({item.tag: item.text for item in action.find("defaults")},
-                             {"allow_any": "no", "allow_inactive": "no", "allow_active": "auth_admin" if role == "user-add" else "yes"})
+                             {"allow_any": "no", "allow_inactive": "no", "allow_active": "auth_admin" if role == "user-add" else "auth_self_keep" if role == "tailscale-start" else "yes"})
 
 
     def test_stopped_session_has_distinct_exit_without_implicit_start(self):

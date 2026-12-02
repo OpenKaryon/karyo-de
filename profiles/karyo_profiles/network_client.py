@@ -158,6 +158,9 @@ def session_context(environment,*,query=manager_environment):
 
 def main(kind):
     try:
+        if kind == 'tailscale':
+            from .tailscale_client import main as stock_main
+            return stock_main()
         if kind == 'context':
             if sys.argv[1:]:raise ValueError('The network-context helper accepts no arguments')
             path=session_context(os.environ)

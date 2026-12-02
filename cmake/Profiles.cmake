@@ -8,7 +8,7 @@ if(KARYO_BUILD_PROFILE_LOGIN)
     enable_language(CXX)
     add_subdirectory("${profile_source}/pam" "${CMAKE_CURRENT_BINARY_DIR}/profile-login")
 endif()
-foreach(operation IN ITEMS add list switch rename user-add network-info sync password-changed)
+foreach(operation IN ITEMS add list switch rename user-add network-info tailscale-start sync password-changed)
     set(KARYO_PROFILE_OPERATION "${operation}")
     configure_file("${profile_source}/entrypoint.in" "${CMAKE_CURRENT_BINARY_DIR}/desktop-${operation}" @ONLY)
     install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/desktop-${operation}"
@@ -136,12 +136,16 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/org.karyo.DesktopWorkers1.service"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/dbus-1/system-services COMPONENT profile-runtime)
 
 # Optional ordinary-user provider clients; installation starts no daemon.
-foreach(KARYO_NETWORK_CLIENT IN ITEMS nmcli connections context)
+foreach(KARYO_NETWORK_CLIENT IN ITEMS nmcli connections context tailscale)
     configure_file("${profile_source}/network_client.in"
         "${CMAKE_CURRENT_BINARY_DIR}/karyo-network-${KARYO_NETWORK_CLIENT}" @ONLY)
     install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-network-${KARYO_NETWORK_CLIENT}"
         DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT profile-accounts-runtime)
 endforeach()
+set(KARYO_NETWORK_CLIENT tailscale)
+configure_file("${profile_source}/network_client.in" "${CMAKE_CURRENT_BINARY_DIR}/network-clients/tailscale" @ONLY)
+install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/network-clients/tailscale"
+    DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/karyo/network-clients COMPONENT profile-accounts-runtime)
 set(KARYO_NETWORK_CLIENT nmcli)
 configure_file("${profile_source}/network_client.in" "${CMAKE_CURRENT_BINARY_DIR}/network-clients/nmcli" @ONLY)
 set(KARYO_NETWORK_CLIENT connections)

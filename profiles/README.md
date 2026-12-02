@@ -62,3 +62,9 @@ Ordinary profile regression tests live in tests/. Native installed observations
 are documented separately from container tests and from physical hardware QA.
 docs/ARCHIVED_NETWORK_OBSERVATIONS.md retains anonymized chronological notes;
 its placeholders and superseded package names are not installation guidance.
+
+Optional unchanged stock VPN daemons can use the captured service view without
+participating in the cooperative worker protocol. See
+[stock service contexts](../docs/TAILSCALE_SERVICE.md) for ordinary CLI selection,
+the journaled Tailscale lifetime, session-upgrade requirements and the explicit
+no-login acceptance boundary.

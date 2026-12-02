@@ -43,8 +43,8 @@ def graphical_receipt(graph):
             "compositor":list(graph.compositor),"entered":graph.entered}
 
 
-def restore_manager(files,proof,*,provider=False,catalog=False,login_services=("karyo-desktop",),allow_starting=False,host_bus=False,network_client=False):
-    manager=UserManagerScope(files,provider=provider,catalog=catalog,host_bus=host_bus,network_client=network_client)
+def restore_manager(files,proof,*,provider=False,catalog=False,login_services=("karyo-desktop",),allow_starting=False,host_bus=False,network_client=False,stock_clients=False):
+    manager=UserManagerScope(files,provider=provider,catalog=catalog,host_bus=host_bus,network_client=network_client,stock_clients=stock_clients)
     manager.initial_dropins=frozenset(proof["dropins"])
     manager.directory_identity=tuple(proof["directory"]);manager.file_identity=tuple(proof["file"])
     try:
@@ -116,11 +116,13 @@ def verify_namespace_consumers(scope, roots, verify):
     verify()
     workers = getattr(scope,'workers',None)
     if workers is not None:roots += workers.consumer_roots()
+    from .journal_network_service import JournalNetworkService
     resolver=scope.dns.services.resolver.identity.pid
     for observer in (scope.provider, getattr(scope, 'network_service', None), getattr(scope, 'host_bus', None)):
         if observer is not None and not observer.scope.unit.closed:
             observer.verify()
             roots += (observer.scope.unit.identity.cgroup,)
+            if isinstance(observer, JournalNetworkService):roots += observer.stock_roots()
     deadline=time.monotonic()+5
     for attempt in range(3):
         try:
@@ -179,7 +181,7 @@ class JournalSession:
         from .journal_forwarding import JournalForwarding
         forwarding=JournalForwarding.restore(journal,dns.network) if "forwarding" in record and 'cold_network' not in record else None
         network_client=record.get('network_service',{}).get('clients',False)
-        manager=UserManagerScope(dns.files,provider="provider" in record,catalog="provider" in record,host_bus=host_bus,network_client=network_client)
+        manager=UserManagerScope(dns.files,provider="provider" in record,catalog="provider" in record,host_bus=host_bus,network_client=network_client,stock_clients=network_client)
         scope=cls(journal,dns,manager,forwarding=forwarding)
         try:
             scope.provider=restore_optional(journal,dns)
@@ -187,7 +189,7 @@ class JournalSession:
             session={"pending":"manager-prepare","manager":None,"graphical":None}
             if "provider" in record: session["catalog"]="external"
             if host_bus:session['bus_view']='host-proxy'
-            if network_client:session['network_client']=True
+            if network_client:session.update(network_client=True,stock_clients=True)
             journal.change(record,dict(record,session=session))
             manager.prepare()
             scope.update(pending=None,manager=manager_receipt(manager))
@@ -220,7 +222,7 @@ class JournalSession:
             network_service = restore_network_service(journal, dns)
             if 'host_bus' in record:host_bus=JournalHostBus.restore(journal,dns)
             manager=restore_manager(dns.files,value["manager"],provider=provider is not None,catalog="catalog" in value,
-                                    host_bus='bus_view' in value,network_client=value.get('network_client',False))
+                                    host_bus='bus_view' in value,network_client=value.get('network_client',False),stock_clients=value.get('stock_clients',False))
             graph=restore_graph(manager,value["graphical"],host_bus=host_bus)
             from .journal_forwarding import JournalForwarding
             forwarding=JournalForwarding.restore(journal,wrapped) if "forwarding" in record and 'cold_network' not in record else None
@@ -340,7 +342,7 @@ def recover_prepared_session(journal,store,record,*,accounts=None,sessions=None)
         workers=() if host_bus is None or host_bus.scope.unit.closed else (host_bus.scope.unit,)
         offline(account,accounts,sessions,workers=workers)
         manager=restore_manager(dns.files,value["manager"],provider=provider is not None,catalog="catalog" in value,
-                                host_bus='bus_view' in value,network_client=value.get('network_client',False))
+                                host_bus='bus_view' in value,network_client=value.get('network_client',False),stock_clients=value.get('stock_clients',False))
         graph=GraphicalSession(manager)
         if graph.info()["LoadState"]!="not-found":
             raise JournalRetained("An unrecorded graphical unit prevents preparation recovery")

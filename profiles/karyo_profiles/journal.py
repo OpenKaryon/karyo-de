@@ -162,6 +162,9 @@ def validate_record(value):
         from .journal_network_service_record import validate_network_service, RESTART_PHASES
         service = value['network_service']
         validate_network_service(service)
+        for stock in service.get('stock', {}).values():
+            if stock['unit'] is not None and stock['unit']['namespace'] != value['network']['namespace']:
+                raise ValueError('The stock worker belongs to another namespace')
         if service['unit'] is not None and service['unit']['namespace'] != value['network']['namespace']:
             raise ValueError('The private network worker belongs to another namespace')
         if ('session' in value or 'main_login' in value) and service['pending'] is not None and service['pending'] not in RESTART_PHASES:
@@ -272,13 +275,17 @@ class RuntimeJournal:
 
     def validate(self, data):
         if (not isinstance(data, dict) or set(data) != {"schema", "boot", "lock", "profiles"}
-                or type(data["schema"]) is not int or not 1 <= data["schema"] <= 21 or data["boot"] != self.boot
+                or type(data["schema"]) is not int or not 1 <= data["schema"] <= 22 or data["boot"] != self.boot
                 or data["lock"] != list(self.lock_identity)
                 or not isinstance(data["profiles"], list) or len(data["profiles"]) > 64):
             raise JournalRetained("Unsupported or foreign-boot host journal requires review")
         names, uids, tokens = set(), set(), set()
         for record in data["profiles"]:
             validate_record(record)
+            if 'stock' in record.get('network_service', {}) and data['schema'] < 22:
+                raise ValueError('Stock workspace services require journal schema 22')
+            if any(login.get('stock_clients') for login in (record.get('session', {}), record.get('main_login', {}))) and data['schema'] < 22:
+                raise ValueError('Stock client isolation requires journal schema 22')
             if 'workers' in record and data['schema'] < 21:
                 raise ValueError('Registered workers require journal schema 21')
             if record.get('provider', {}).get('pending') == 'restart-start' and data['schema'] < 20:
@@ -431,6 +438,7 @@ class RuntimeJournal:
         data["profiles"].remove(expected)
         if replacement is not None:
             data["profiles"].append(replacement)
+        if replacement is not None and any(login.get('stock_clients') for login in (replacement.get('session', {}), replacement.get('main_login', {}))):data['schema'] = max(data['schema'],22)
         if replacement is not None and 'workers' in replacement:data['schema'] = max(data['schema'],21)
         if replacement is not None and "dns" in replacement:
             data["schema"] = max(data["schema"],2)
@@ -445,6 +453,7 @@ class RuntimeJournal:
             data['schema'] = max(data['schema'],16)
         if replacement is not None and 'network_service' in replacement:
             data['schema'] = max(data['schema'],13)
+            if 'stock' in replacement['network_service']:data['schema'] = max(data['schema'],22)
             if 'clients' in replacement['network_service']:data['schema'] = max(data['schema'],18)
             from .journal_network_service_record import RESTART_PHASES
             if replacement['network_service']['pending'] in RESTART_PHASES:data['schema'] = max(data['schema'],19)

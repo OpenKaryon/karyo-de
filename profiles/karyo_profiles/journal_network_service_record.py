@@ -7,10 +7,13 @@ RESTART_PHASES = frozenset({'restart-start', 'restart-uplink'})
 
 def validate_network_service(value):
     required = {'kind', 'pending', 'state', 'config', 'unit'}
-    if (not isinstance(value, dict) or not required <= set(value) or set(value)-required-{'clients'}
+    if (not isinstance(value, dict) or not required <= set(value) or set(value)-required-{'clients', 'stock'}
             or 'clients' in value and value['clients'] is not True
             or value['kind'] != 'network-manager'):
         raise ValueError('Unsupported private network service receipt')
+    if 'stock' in value:
+        from .stock_services import validate_stock
+        validate_stock(value['stock'])
     pending = value['pending']
     if pending is not None and (not isinstance(pending, str) or pending not in
                                {'state-prepare', 'config-create', 'service-start', 'uplink-prepare', 'service-stop', 'config-remove'} | RESTART_PHASES):

@@ -56,6 +56,15 @@
     </defaults>
     <annotate key="org.freedesktop.policykit.exec.path">@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/desktop-network-info</annotate>
   </action>
+  <action id="org.karyo.desktops.tailscale-start">
+    <description>Start the installed VPN service in this workspace</description>
+    <description xml:lang="ru">Запуск установленной VPN-службы в текущем воркспейсе</description>
+    <message>Authentication is required to start this workspace VPN service</message>
+    <message xml:lang="ru">Для запуска VPN-службы воркспейса требуется аутентификация</message>
+    <icon_name>network-vpn</icon_name>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_self_keep</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/desktop-tailscale-start</annotate>
+  </action>
   <action id="org.karyo.desktops.worker">
     <description>Start an installed worker in your desktop</description>
     <description xml:lang="ru">Запуск установленной службы в вашем рабочем столе</description>

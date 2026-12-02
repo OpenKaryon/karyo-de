@@ -161,6 +161,8 @@ class GraphicalSession:
         self.vt = console.vt
         projection = (self.host_bus.scope.client_properties() if self.host_bus is not None
                       else self.files.plan.client_properties())
+        if getattr(self.manager, 'stock_clients', False):
+            projection = tuple(value + ' -/run/tailscale -/var/lib/tailscale' if value.startswith('InaccessiblePaths=') else value for value in projection)
         properties = ("Type=exec", "Restart=no", "KillMode=control-group", "TimeoutStopSec=5s",
             "User=" + str(self.account.uid), "Group=" + str(self.account.gid),
             "PAMName=karyo-desktop", "TTYPath=" + console.path, "StandardInput=tty-fail",

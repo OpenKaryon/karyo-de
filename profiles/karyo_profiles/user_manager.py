@@ -73,7 +73,7 @@ def manager_exec_start(command, uid):
 
 
 class UserManagerScope:
-    def __init__(self, files, *, sessions=None, command=None, process=None, provider=False, catalog=False, host_bus=False, network_client=False):
+    def __init__(self, files, *, sessions=None, command=None, process=None, provider=False, catalog=False, host_bus=False, network_client=False, stock_clients=False):
         if type(provider) is not bool or type(catalog) is not bool or catalog and not provider:
             raise ValueError("The provider launch policy must be explicit")
         self.files, self.network = files, files.network
@@ -82,6 +82,9 @@ class UserManagerScope:
         self.catalog = catalog
         if provider or catalog:
             raise ServiceError("An optional provider needs its original launch extension")
+        if type(stock_clients) is not bool or stock_clients and not network_client:
+            raise ValueError('Stock client isolation requires the private network context')
+        self.stock_clients = stock_clients
         self.environment = ()
         if type(network_client) is not bool:raise ValueError('The network-client launch environment must be explicit')
         if network_client:
@@ -96,6 +99,8 @@ class UserManagerScope:
         self.filename = "90-karyo-profile.conf"
         from .host_bus import client_properties
         properties = client_properties(files) if host_bus else files.plan.client_properties()
+        if stock_clients:
+            properties = tuple(value + ' -/run/tailscale -/var/lib/tailscale' if value.startswith('InaccessiblePaths=') else value for value in properties)
         self.contents = ("# Owned by the current Karyo profile runtime.\n[Service]\n"
                          + "\n".join(properties) + "\nExecStart=\nExecStart="
                          + " ".join(SCOPED_MANAGER[1]) + "\n"

@@ -86,11 +86,11 @@ class MainEntry:
         if type(host_bus) is not bool:raise ValueError('The main host-bus view must be explicit')
         if host_bus:program_identity('/usr/bin/xdg-dbus-proxy')
         network_client=before.get('network_service',{}).get('clients',False)
-        manager = UserManagerScope(dns.files, provider="provider" in before,host_bus=host_bus,network_client=network_client)
+        manager = UserManagerScope(dns.files, provider="provider" in before,host_bus=host_bus,network_client=network_client,stock_clients=network_client)
         scope = cls(journal, dns, manager, peer)
         login = {'pending':'manager-prepare','origin':peer.origin,'manager':None,'login':None}
         if host_bus:login['bus_view'] = 'host-proxy'
-        if network_client:login['network_client']=True
+        if network_client:login.update(network_client=True,stock_clients=True)
         journal.change(before, dict(before, main_login=login))
         # Intent precedes filesystem mutation; the acknowledged inode receipt
         # precedes handing either context FD to the PAM client.
@@ -266,12 +266,12 @@ class MainEntry:
                     raise ManagerPending("Waiting for the recorded main manager to finish before recovery")
                 manager = removing_manager(dns.files, value["manager"],
                                           allow_missing=value["pending"] == "manager-close", provider="provider" in record,
-                                          host_bus='bus_view' in value,network_client=value.get('network_client',False))
+                                          host_bus='bus_view' in value,network_client=value.get('network_client',False),stock_clients=value.get('stock_clients',False))
             else:
                 peer = MainPeer(origin)
                 manager = restore_manager(dns.files, value["manager"], provider="provider" in record,
                                           login_services=(origin["service"],), allow_starting=True,host_bus='bus_view' in value,
-                                          network_client=value.get('network_client',False))
+                                          network_client=value.get('network_client',False),stock_clients=value.get('stock_clients',False))
             scope = cls(journal, dns, manager, peer)
             if not gone and value["pending"] is None:scope.verify_consumers()
             journal.known.add(record["token"])

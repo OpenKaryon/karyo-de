@@ -54,6 +54,7 @@ class JournalNetworkService:
     def __init__(self, journal, dns, scope):
         self.journal, self.dns, self.scope = journal, dns, scope
         self.token = dns.token
+        self.stock = None
 
     def update(self, **values):
         before = self.journal.record(self.token)
@@ -138,6 +139,49 @@ class JournalNetworkService:
             scope.release_handles()
             raise
 
+    def stock_service(self):
+        if self.stock is None and 'stock' in self.journal.record(self.token)['network_service']:
+            from .stock_services import StockService
+            self.stock = StockService.restore(self)
+        return self.stock
+
+    def ensure_stock(self):
+        self.verify()
+        current = self.stock_service()
+        if current is None:
+            from .stock_services import StockService
+            self.stock = StockService.start(self)
+        else:
+            current.resume()
+        return self.stock
+
+    def stock_pids(self):
+        current = self.stock_service()
+        if current is None or current.scope.unit.closed:return set()
+        current.verify()
+        return set(current.scope.unit.consumer_pids())
+
+    def stock_roots(self):
+        current = self.stock_service()
+        if current is None or current.scope.unit.closed:return ()
+        current.verify()
+        return (current.scope.unit.identity.cgroup,)
+
+    def stock_failed(self):
+        # Discovery during the monitor's quick scan must not restore a
+        # retained unit outside its bounded per-workspace recovery handler.
+        current = self.stock
+        if current is None:return 'stock' in self.journal.record(self.token)['network_service']
+        unit = current.scope.unit
+        return (unit.closed or unit.pidfd is None or unit.process.exited(unit.pidfd)
+                or current.record()['pending'] is not None)
+
+    def refresh_stock(self):
+        if not self.stock_failed():return
+        if self.stock is not None:self.stock.scope.release_handles();self.stock = None
+        current = self.stock_service()
+        if current is not None:current.resume()
+
     def verify(self):
         value = self.journal.record(self.token)['network_service']
         if (value['pending'] is not None or self.scope.unit.closed
@@ -149,7 +193,7 @@ class JournalNetworkService:
 
     def consumer_pids(self):
         self.verify()
-        return self.scope.unit.consumer_pids()
+        return set(self.scope.unit.consumer_pids()) | self.stock_pids()
 
     def restart(self):
         """Replace only a fully retired captured worker, retaining its context.
@@ -193,6 +237,10 @@ class JournalNetworkService:
         before = self.journal.record(self.token)
         if {'session', 'main_login', 'provider'} & before.keys():
             raise JournalRetained('Graphical and optional VPN consumers must close before network services')
+        current = self.stock_service()
+        if current is not None:
+            current.close();self.stock = None
+        before = self.journal.record(self.token)
         value = before['network_service']
         if value['pending'] not in {None, 'uplink-prepare', 'service-stop', 'config-remove'} | RESTART_PHASES:
             raise JournalRetained('Unacknowledged network worker creation cannot be retired')
@@ -216,6 +264,8 @@ class JournalNetworkService:
         self.release_handles()
 
     def release_handles(self):
+        if self.stock is not None:
+            self.stock.scope.release_handles();self.stock = None
         self.scope.release_handles()
 
 
