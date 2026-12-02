@@ -66,16 +66,20 @@
     {
       "path": "../patches/debian/win32-desktop-icons.patch",
       "sha256": "14e11059dab287bccb7958ce8bc8c3e60168b929708a863407d5f28021b247d4"
+    },
+    {
+      "path": "../patches/debian/temporary-desktops.patch",
+      "sha256": "19c2bb75a936e666d177e3ef24711700698a1f63b14dc82c35cfa314d285f68b"
     }
   ],
   "build": {
-    "revision": "karyo12",
+    "revision": "karyo13",
     "distribution": "trixie",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
-    "message": "Resolve fresh Windows desktop icons and publish registered application identities.",
+    "message": "Own temporary window desktops through captured client surfaces and preserve occupied groups.",
     "binaries": [
       "labwc"
     ],
-    "source_date_epoch": 1795215210
+    "source_date_epoch": 1796169600
   }
 }

@@ -40,7 +40,9 @@ int main(int argc, char **argv) {
         const auto entries = spaces.entries();
         if (!spaces.available()) return;
         if (reopen) {
+            if (stage) return;
             if (entries.size() != 2 || entries[1].name != QLatin1String("Native second")) { app.exit(12); return; }
+            stage = 1;
             QTextStream(stdout) << "{\"status\":\"passed\",\"reopened_desktops\":2}\n";
             app.quit(); return;
         }

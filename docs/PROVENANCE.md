@@ -866,3 +866,9 @@ client uses the standard activation protocol. Where stock labwc does not
 advertise creation, it updates only the current session configuration and asks
 that compositor to reload. No network, account or credential operations are
 added to the protocol.
+
+The independent temporary-desktop protocol and Qt controller do not import a
+prototype implementation. The protocol XML is MIT-licensed. Qt integration,
+preference filtering and functional fixtures are GPL-3.0-or-later. The matching
+labwc workspace changes retain upstream GPL-2.0-only licensing and notices;
+they apply to each distribution's native source and existing patch series.

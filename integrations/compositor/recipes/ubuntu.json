@@ -58,16 +58,20 @@
     {
       "path": "../patches/ubuntu/win32-desktop-icons.patch",
       "sha256": "49b5ea444e928af9e1286dc6779b5712afae924f8a23f682b7110f5935d6ca56"
+    },
+    {
+      "path": "../patches/ubuntu/temporary-desktops.patch",
+      "sha256": "f7929af8869b6f36ed01c2f05831007254e5ef3ea535c9b3bc02f3829199fc11"
     }
   ],
   "build": {
-    "revision": "karyo9",
+    "revision": "karyo10",
     "distribution": "resolute",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
-    "message": "Resolve fresh Windows desktop icons and publish registered application identities.",
+    "message": "Own temporary window desktops through captured client surfaces and preserve occupied groups.",
     "binaries": [
       "labwc"
     ],
-    "source_date_epoch": 1795215210
+    "source_date_epoch": 1796169600
   }
 }

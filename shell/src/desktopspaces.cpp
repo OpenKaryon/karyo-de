@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "desktopspaces.h"
 #include "wayland-ext-workspace-v1-client-protocol.h"
+#include "wayland-karyo-temporary-desktop-v1-client-protocol.h"
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
@@ -19,6 +20,13 @@
 struct DesktopSpaceListeners {
     static void global(void *data, wl_registry *registry, uint32_t name, const char *interface, uint32_t) {
         auto *self = static_cast<DesktopSpaces *>(data);
+        if (!qstrcmp(interface, karyo_temporary_desktop_manager_v1_interface.name)
+                && !self->m_temporaryManager) {
+            self->m_temporaryManager = static_cast<karyo_temporary_desktop_manager_v1 *>(
+                wl_registry_bind(registry, name, &karyo_temporary_desktop_manager_v1_interface, 1));
+            karyo_temporary_desktop_manager_v1_add_listener(self->m_temporaryManager, &temporary, self);
+            return;
+        }
         if (qstrcmp(interface, ext_workspace_manager_v1_interface.name) || self->m_manager)
             return;
         self->m_manager = static_cast<ext_workspace_manager_v1 *>(wl_registry_bind(registry, name, &ext_workspace_manager_v1_interface, 1));
@@ -56,7 +64,23 @@ struct DesktopSpaceListeners {
         if (self->m_group == group) self->m_group = nullptr;
         ext_workspace_group_handle_v1_destroy(group);
     }
-    static void id(void *, ext_workspace_handle_v1 *, const char *) {}
+    static void id(void *data, ext_workspace_handle_v1 *workspace, const char *id) {
+        static_cast<DesktopSpaces *>(data)->m_items[workspace].id = QString::fromUtf8(id);
+    }
+    static void snapshotBegin(void *data, karyo_temporary_desktop_manager_v1 *) {
+        static_cast<DesktopSpaces *>(data)->m_pendingTemporary.clear();
+    }
+    static void snapshotWorkspace(void *data, karyo_temporary_desktop_manager_v1 *,
+                                  const char *id, uint32_t temporary) {
+        static_cast<DesktopSpaces *>(data)->m_pendingTemporary.insert(QString::fromUtf8(id), temporary != 0);
+    }
+    static void snapshotDone(void *data, karyo_temporary_desktop_manager_v1 *) {
+        auto *self = static_cast<DesktopSpaces *>(data);
+        self->m_temporary = self->m_pendingTemporary;
+        self->m_metadataReady = true;
+        self->updatePreferences();
+        Q_EMIT self->changed();
+    }
     static void name(void *data, ext_workspace_handle_v1 *workspace, const char *name) {
         static_cast<DesktopSpaces *>(data)->m_items[workspace].name = QString::fromUtf8(name);
     }
@@ -78,11 +102,14 @@ struct DesktopSpaceListeners {
     static const ext_workspace_manager_v1_listener manager;
     static const ext_workspace_group_handle_v1_listener groups;
     static const ext_workspace_handle_v1_listener workspaces;
+    static const karyo_temporary_desktop_manager_v1_listener temporary;
 };
 const wl_registry_listener DesktopSpaceListeners::registry = {global, globalRemoved};
 const ext_workspace_manager_v1_listener DesktopSpaceListeners::manager = {group, workspace, done, finished};
 const ext_workspace_group_handle_v1_listener DesktopSpaceListeners::groups = {groupCapabilities, output, output, membership, membership, groupRemoved};
 const ext_workspace_handle_v1_listener DesktopSpaceListeners::workspaces = {id, name, coordinates, state, capabilities, removed};
+const karyo_temporary_desktop_manager_v1_listener DesktopSpaceListeners::temporary = {
+    snapshotBegin, snapshotWorkspace, snapshotDone};
 
 DesktopSpaces::DesktopSpaces(QObject *parent, const QString &configurationHelper) : QObject(parent),
     m_configurationHelper(configurationHelper.isEmpty() ? QStringLiteral(KARYO_SESSION_DESKTOPS) : configurationHelper) {
@@ -99,6 +126,7 @@ DesktopSpaces::DesktopSpaces(QObject *parent, const QString &configurationHelper
     wl_registry_add_listener(m_registry, &DesktopSpaceListeners::registry, this);
 }
 DesktopSpaces::~DesktopSpaces() {
+    if (m_temporaryManager) karyo_temporary_desktop_manager_v1_destroy(m_temporaryManager);
     for (auto *workspace : m_items.keys()) ext_workspace_handle_v1_destroy(workspace);
     for (auto *group : m_groups.keys()) ext_workspace_group_handle_v1_destroy(group);
     if (m_manager) { ext_workspace_manager_v1_stop(m_manager); wl_proxy_destroy(reinterpret_cast<wl_proxy *>(m_manager)); }
@@ -110,7 +138,8 @@ QList<DesktopSpaces::Entry> DesktopSpaces::entries() const {
         return a.coordinate == b.coordinate ? a.token < b.token : a.coordinate < b.coordinate;
     });
     QList<Entry> result;
-    for (const auto &item : items) result.append({item.token, item.name, bool(item.state & 1), bool(item.capabilities & 1)});
+    for (const auto &item : items) result.append({item.token, item.name, bool(item.state & 1),
+        bool(item.capabilities & 1), item.id, m_temporary.value(item.id)});
     return result;
 }
 bool DesktopSpaces::canCreate() const { return available() && ((m_group && (m_groups.value(m_group) & 1)) || m_localConfiguration) && !m_pending && m_items.size() < 32; }
@@ -180,12 +209,24 @@ void DesktopSpaces::saveNames(const QStringList &names) {
     m_savedNames = names;
     m_error.clear();
 }
-void DesktopSpaces::done() {
+void DesktopSpaces::updatePreferences() {
+    if (!m_ready) return;
     QStringList names;
-    for (const auto &entry : entries()) names.append(entry.name);
-    if (!m_ready) m_savedNames = names; // Do not rewrite preferences on initial observation.
-    else if (names != m_savedNames) saveNames(names);
+    for (const auto &entry : entries()) {
+        // Metadata and ext-workspace batches can arrive in either order.
+        // Persist only after the compositor identifies every entry's lifetime.
+        if (m_temporaryManager && (!m_metadataReady || entry.id.isEmpty()
+                                  || !m_temporary.contains(entry.id))) return;
+        if (!entry.temporary) names.append(entry.name);
+    }
+    if (!m_namesObserved) {
+        m_savedNames = names; // Initial observation must not rewrite preferences.
+        m_namesObserved = true;
+    } else if (names != m_savedNames) saveNames(names);
+}
+void DesktopSpaces::done() {
     if (m_pending && m_items.size() > m_pendingCount) m_pending = false;
     m_ready = true;
+    updatePreferences();
     Q_EMIT changed();
 }

@@ -27,7 +27,8 @@ for reopen in (False,True):
     startup.write_text('#!/bin/sh\nexit 0\n');startup.chmod(0o700)
     log=run/('compositor-reopen.log' if reopen else 'compositor-create.log')
     with log.open('wb') as stream:
-        process=subprocess.Popen(['labwc','-C',configuration,'-s','/bin/true'],env=env,stdout=stream,stderr=subprocess.STDOUT)
+        compositor=os.environ.get('KARYO_TEST_COMPOSITOR', 'labwc')
+        process=subprocess.Popen([compositor,'-C',configuration,'-s','/bin/true'],env=env,stdout=stream,stderr=subprocess.STDOUT)
         try:
             deadline=time.monotonic()+10
             while not (runtime/env['WAYLAND_DISPLAY']).exists():

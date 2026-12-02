@@ -3,6 +3,7 @@ if(NOT KARYO_BUILD_SESSION)
 endif()
 include(${CMAKE_CURRENT_LIST_DIR}/DesktopAccounts.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/Toplevels.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/DesktopSpaces.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/Wifi.cmake)
 if(NOT TARGET Qt6::WaylandClientPrivate)
     find_package(Qt6 REQUIRED COMPONENTS WaylandClientPrivate)
@@ -18,17 +19,14 @@ add_library(karyo-shell-core STATIC
     ${shell_dir}/networkstatus.cpp ${shell_dir}/networkstatus.h
     ${shell_dir}/sessionlocker.cpp ${shell_dir}/sessionlocker.h
     ${shell_dir}/keyboardlayout.cpp ${shell_dir}/keyboardlayout.h
-    ${shell_dir}/desktopspaces.cpp ${shell_dir}/desktopspaces.h
     ${shell_dir}/launcherbadges.cpp ${shell_dir}/launcherbadges.h
 )
-target_compile_definitions(karyo-shell-core PRIVATE KARYO_SESSION_DESKTOPS="${CMAKE_INSTALL_FULL_LIBEXECDIR}/karyo/session-desktops")
-
 target_include_directories(karyo-shell-core PUBLIC ${shell_dir} ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(karyo-shell-core PUBLIC karyo-desktop-accounts Karyo::Style karyo-file-presentation karyo-file-operations karyo-toplevels karyo-wifi Qt6::DBus Qt6::WaylandClient LayerShellQt::Interface)
 target_link_libraries(karyo-shell-core PRIVATE Qt6::WaylandClientPrivate)
+target_link_libraries(karyo-shell-core PUBLIC karyo-desktop-spaces)
 qt6_generate_wayland_protocol_client_sources(karyo-shell-core FILES
-    ${PROJECT_SOURCE_DIR}/shell/protocols/openkaryon-keyboard-layout-v1.xml
-    ${PROJECT_SOURCE_DIR}/shell/protocols/ext-workspace-v1.xml)
+    ${PROJECT_SOURCE_DIR}/shell/protocols/openkaryon-keyboard-layout-v1.xml)
 
 add_library(karyo-shell-tray STATIC
     ${shell_dir}/tray/dbusmenu.cpp ${shell_dir}/tray/dbusmenu.h
@@ -123,11 +121,24 @@ install(FILES shell/data/karyo-shell.desktop
 
 if(BUILD_TESTING)
     add_executable(karyo-desktop-spaces-probe ${PROJECT_SOURCE_DIR}/tests/desktopspacesprobe.cpp)
-    target_link_libraries(karyo-desktop-spaces-probe PRIVATE karyo-shell-core)
+    target_link_libraries(karyo-desktop-spaces-probe PRIVATE karyo-desktop-spaces)
     add_test(NAME desktops-native-window-groups COMMAND ${Python3_EXECUTABLE}
         ${PROJECT_SOURCE_DIR}/tests/native_desktop_spaces.py $<TARGET_FILE:karyo-desktop-spaces-probe>
         ${CMAKE_CURRENT_BINARY_DIR}/desktop-spaces-native-proof)
     set_tests_properties(desktops-native-window-groups PROPERTIES TIMEOUT 60)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(karyo-temporary-desktop-test ${PROJECT_SOURCE_DIR}/tests/temporarydesktoptest.cpp)
+    target_link_libraries(karyo-temporary-desktop-test PRIVATE
+        karyo-desktop-spaces Qt6::Test)
+    option(KARYO_TEST_TEMPORARY_DESKTOPS "Test the compositor temporary-desktop protocol" OFF)
+    if(KARYO_TEST_TEMPORARY_DESKTOPS)
+        add_test(NAME desktops-native-temporary COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/native_temporary_desktop.py $<TARGET_FILE:karyo-temporary-desktop-test>
+            ${CMAKE_CURRENT_BINARY_DIR}/temporary-desktop-proof)
+        set_tests_properties(desktops-native-temporary PROPERTIES TIMEOUT 90)
+    endif()
 endif()
 
 if(BUILD_TESTING)

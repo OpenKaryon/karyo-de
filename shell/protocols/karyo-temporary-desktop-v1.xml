@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="karyo_temporary_desktop_v1">
+  <copyright>Copyright 2026 OpenKaryon Developers. SPDX-License-Identifier: MIT</copyright>
+  <interface name="karyo_temporary_desktop_manager_v1" version="1">
+    <description summary="temporary window desktops inside one compositor session">
+      A client can move its own mapped toplevel to a temporary desktop and return
+      it without destroying the surface or its application connection. Desktops
+      belong to this compositor session, not to an isolated user workspace.
+      The compositor checks actual occupancy before deleting a temporary desktop.
+      Other windows are never moved as a consequence of that deletion.
+
+      Snapshot events annotate the stable IDs also published by ext-workspace-v1.
+      Shells must exclude temporary entries from persistent desktop preferences.
+      Sandboxed clients must not be offered this privileged desktop interface.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <request name="acquire">
+      <description summary="bind a controller to the requesting client's surface">
+        The surface must belong to this Wayland client and have a mapped toplevel
+        when enter is requested. The controller does not close the application.
+        No desktop is created until enter succeeds. Only one controller can be
+        bound to a surface at a time.
+      </description>
+      <arg name="id" type="new_id" interface="karyo_temporary_desktop_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="name" type="string"/>
+    </request>
+    <event name="snapshot_begin"/>
+    <event name="workspace">
+      <arg name="id" type="string"/>
+      <arg name="temporary" type="uint"/>
+    </event>
+    <event name="snapshot_done"/>
+  </interface>
+  <interface name="karyo_temporary_desktop_v1" version="1">
+    <description summary="one local toplevel's temporary desktop controller">
+      Enter captures the original existing desktop and moves only this client's
+      toplevel. Leave returns the same toplevel to that desktop, or an existing
+      ordinary desktop if the original disappeared. Fullscreen is controlled by
+      the normal xdg-toplevel requests, independently of this interface.
+
+      Destroy or client loss releases ownership. An empty temporary desktop is
+      removed. An occupied one remains available until its remaining windows
+      leave or close, and is excluded from session persistence. Client loss must
+      not focus a different desktop while the user is working elsewhere.
+      Configuration reload preserves temporary desktops and their controllers.
+    </description>
+    <enum name="failure">
+      <entry name="unavailable" value="0" summary="surface or ordinary desktop unavailable"/>
+      <entry name="locked" value="1" summary="session is locked"/>
+      <entry name="limit" value="2" summary="desktop limit reached"/>
+      <entry name="invalid" value="3" summary="invalid label or duplicate surface controller"/>
+    </enum>
+    <request name="destroy" type="destructor"/>
+    <request name="enter"/>
+    <request name="leave"/>
+    <event name="entered">
+      <arg name="id" type="string"/>
+      <arg name="origin" type="string"/>
+    </event>
+    <event name="left">
+      <arg name="destination" type="string"/>
+      <arg name="retained" type="uint" summary="temporary desktop still contains other windows"/>
+    </event>
+    <event name="failed">
+      <arg name="reason" type="uint" enum="failure"/>
+    </event>
+  </interface>
+</protocol>

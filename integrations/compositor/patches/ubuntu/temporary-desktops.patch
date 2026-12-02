@@ -1,0 +1,646 @@
+Description: Own temporary desktops through exact client surfaces and preserve occupied groups
+Origin: other, independent desktop integration
+Forwarded: not-needed (desktop-specific lifecycle protocol)
+Last-Update: 2026-12-02
+
+--- a/include/workspaces.h
++++ b/include/workspaces.h
+@@ -19,6 +19,8 @@
+ 	struct server *server;
+ 
+ 	char *name;
++	char control_id[48];
++	bool temporary;
+ 	struct wlr_scene_tree *tree;
+ 
+ 	struct lab_cosmic_workspace *cosmic_workspace;
+--- a/include/labwc.h
++++ b/include/labwc.h
+@@ -252,6 +252,7 @@
+ 		struct {
+ 			struct wl_listener layout_output_added;
+ 		} on;
++		struct workspace_control *control;
+ 	} workspaces;
+ 
+ 	struct wl_list outputs;
+--- a/src/workspaces.c
++++ b/src/workspaces.c
+@@ -1,10 +1,16 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #define _POSIX_C_SOURCE 200809L
+ #include "workspaces.h"
++#include "session-lock.h"
++#include "karyo-temporary-desktop-v1-protocol.h"
+ #include <assert.h>
+ #include <cairo.h>
+ #include <pango/pangocairo.h>
+ #include <errno.h>
++#include <glib.h>
++#include <inttypes.h>
++#include <stdio.h>
++#include <wlr/types/wlr_compositor.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <strings.h>
+@@ -26,6 +32,10 @@
+ 
+ #define COSMIC_WORKSPACES_VERSION 1
+ #define EXT_WORKSPACES_VERSION 1
++
++static void workspace_snapshot(struct server *server);
++static void workspace_control_init(struct server *server);
++static void workspace_control_finish(struct server *server);
+ 
+ /* Internal helpers */
+ static size_t
+@@ -201,12 +211,16 @@
+ }
+ 
+ /* Internal API */
+-static void
+-add_workspace(struct server *server, const char *name)
++static struct workspace *
++add_workspace(struct server *server, const char *name, bool temporary)
+ {
+ 	struct workspace *workspace = znew(*workspace);
+ 	workspace->server = server;
+ 	workspace->name = xstrdup(name);
++	workspace->temporary = temporary;
++	static uint64_t next_id;
++	snprintf(workspace->control_id, sizeof(workspace->control_id),
++		"karyo-%" PRIu64, ++next_id);
+ 	workspace->tree = wlr_scene_tree_create(server->view_tree);
+ 	wl_list_append(&server->workspaces.all, &workspace->link);
+ 	if (!server->workspaces.current) {
+@@ -228,7 +242,7 @@
+ 
+ 	/* ext */
+ 	workspace->ext_workspace = lab_ext_workspace_create(
+-		server->workspaces.ext_manager, /*id*/ NULL);
++		server->workspaces.ext_manager, workspace->control_id);
+ 	lab_ext_workspace_assign_to_group(workspace->ext_workspace, server->workspaces.ext_group);
+ 	lab_ext_workspace_set_name(workspace->ext_workspace, name);
+ 	lab_ext_workspace_set_active(workspace->ext_workspace, active);
+@@ -236,6 +250,8 @@
+ 	workspace->on_ext.activate.notify = handle_ext_workspace_activate;
+ 	wl_signal_add(&workspace->ext_workspace->events.activate,
+ 		&workspace->on_ext.activate);
++	workspace_snapshot(server);
++	return workspace;
+ }
+ 
+ static struct workspace *
+@@ -396,8 +412,9 @@
+ 
+ 	struct workspace *conf;
+ 	wl_list_for_each(conf, &rc.workspace_config.workspaces, link) {
+-		add_workspace(server, conf->name);
+-	}
++		add_workspace(server, conf->name, false);
++	}
++	workspace_control_init(server);
+ }
+ 
+ /*
+@@ -570,6 +587,13 @@
+ 	struct workspace *configured_workspace;
+ 	wl_list_for_each(configured_workspace,
+ 			&rc.workspace_config.workspaces, link) {
++		while (actual_workspace_link != &server->workspaces.all) {
++			struct workspace *candidate = wl_container_of(actual_workspace_link, candidate, link);
++			if (!candidate->temporary) {
++				break;
++			}
++			actual_workspace_link = actual_workspace_link->next;
++		}
+ 		struct workspace *actual_workspace = wl_container_of(
+ 			actual_workspace_link, actual_workspace, link);
+ 
+@@ -577,7 +601,7 @@
+ 			/* # of configured workspaces increased */
+ 			wlr_log(WLR_DEBUG, "Adding workspace \"%s\"",
+ 				configured_workspace->name);
+-			add_workspace(server, configured_workspace->name);
++			add_workspace(server, configured_workspace->name, false);
+ 			continue;
+ 		}
+ 		if (strcmp(actual_workspace->name, configured_workspace->name)) {
+@@ -593,6 +617,7 @@
+ 		}
+ 		actual_workspace_link = actual_workspace_link->next;
+ 	}
++	workspace_snapshot(server);
+ 
+ 	if (actual_workspace_link == &server->workspaces.all) {
+ 		return;
+@@ -607,6 +632,10 @@
+ 		struct workspace *actual_workspace = wl_container_of(
+ 			actual_workspace_link, actual_workspace, link);
+ 
++		if (actual_workspace->temporary) {
++			actual_workspace_link = actual_workspace_link->next;
++			continue;
++		}
+ 		wlr_log(WLR_DEBUG, "Destroying workspace \"%s\"",
+ 			actual_workspace->name);
+ 
+@@ -628,14 +657,406 @@
+ 		actual_workspace_link = actual_workspace_link->next;
+ 		destroy_workspace(actual_workspace);
+ 	}
++	workspace_snapshot(server);
+ }
+ 
+ void
+ workspaces_destroy(struct server *server)
+ {
++	workspace_control_finish(server);
+ 	struct workspace *workspace, *tmp;
+ 	wl_list_for_each_safe(workspace, tmp, &server->workspaces.all, link) {
+ 		destroy_workspace(workspace);
+ 	}
+ 	assert(wl_list_empty(&server->workspaces.all));
+ }
++
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Included in workspaces.c to reuse its native workspace lifetime operations. */
++struct workspace_control {
++	struct server *server;
++	struct wl_global *global;
++	struct wl_list bindings;
++	struct wl_list controllers;
++	struct wl_event_source *reaper;
++	bool closing;
++};
++
++struct workspace_binding {
++	struct wl_resource *resource;
++	struct workspace_control *control;
++	struct wl_list link;
++};
++
++struct temporary_desktop {
++	struct wl_resource *resource;
++	struct workspace_control *control;
++	struct wl_list link;
++	struct wlr_surface *surface;
++	struct wl_listener surface_destroy;
++	struct workspace *workspace;
++	char origin[48];
++	char *name;
++	bool valid;
++	bool entered;
++};
++
++static void
++workspace_snapshot_one(struct workspace_binding *binding)
++{
++	karyo_temporary_desktop_manager_v1_send_snapshot_begin(binding->resource);
++	struct workspace *workspace;
++	wl_list_for_each(workspace, &binding->control->server->workspaces.all, link) {
++		karyo_temporary_desktop_manager_v1_send_workspace(binding->resource,
++			workspace->control_id, workspace->temporary);
++	}
++	karyo_temporary_desktop_manager_v1_send_snapshot_done(binding->resource);
++}
++
++static void
++workspace_snapshot(struct server *server)
++{
++	struct workspace_control *control = server->workspaces.control;
++	if (!control || control->closing) {
++		return;
++	}
++	struct workspace_binding *binding;
++	wl_list_for_each(binding, &control->bindings, link) {
++		workspace_snapshot_one(binding);
++	}
++}
++
++static struct workspace *
++ordinary_workspace(struct server *server, const char *id)
++{
++	struct workspace *workspace, *fallback = NULL;
++	wl_list_for_each(workspace, &server->workspaces.all, link) {
++		if (workspace->temporary) {
++			continue;
++		}
++		if (!fallback) {
++			fallback = workspace;
++		}
++		if (!strcmp(workspace->control_id, id)) {
++			return workspace;
++		}
++	}
++	return fallback;
++}
++
++static bool
++workspace_occupied(struct workspace *workspace)
++{
++	struct view *view;
++	/* Minimized and temporarily unmapped views count as occupants too. */
++	wl_list_for_each(view, &workspace->server->views, link) {
++		if (view->workspace == workspace) {
++			return true;
++		}
++	}
++	return false;
++}
++
++static bool
++retire_temporary(struct workspace *workspace)
++{
++	if (!workspace || !workspace->temporary || workspace_occupied(workspace)) {
++		return false;
++	}
++	struct server *server = workspace->server;
++	struct workspace *fallback = ordinary_workspace(server, "");
++	if (!fallback) {
++		return false;
++	}
++	if (server->workspaces.current == workspace) {
++		workspaces_switch_to(fallback, true);
++	}
++	if (server->workspaces.last == workspace) {
++		server->workspaces.last = fallback;
++	}
++	struct temporary_desktop *controller;
++	wl_list_for_each(controller, &server->workspaces.control->controllers, link) {
++		if (controller->workspace == workspace) {
++			controller->workspace = NULL;
++		}
++	}
++	destroy_workspace(workspace);
++	workspace_snapshot(server);
++	return true;
++}
++
++static struct view *
++controlled_view(struct temporary_desktop *controller)
++{
++	if (!controller->valid || !controller->surface) {
++		return NULL;
++	}
++	struct view *view = view_from_wlr_surface(controller->surface);
++	return view && view->server == controller->control->server
++		&& view->mapped ? view : NULL;
++}
++
++static bool
++temporary_leave(struct temporary_desktop *controller, bool focus)
++{
++	struct server *server = controller->control->server;
++	struct workspace *target = ordinary_workspace(server, controller->origin);
++	struct view *view = controlled_view(controller);
++	if (!target) {
++		return false;
++	}
++	if (controller->entered && view && (focus || view->workspace == controller->workspace)) {
++		view_move_to_workspace(view, target);
++		if (focus || server->workspaces.current == controller->workspace) {
++			workspaces_switch_to(target, true);
++		}
++	}
++	controller->entered = false;
++	retire_temporary(controller->workspace);
++	if (focus) {
++		karyo_temporary_desktop_v1_send_left(controller->resource,
++			target->control_id, controller->workspace != NULL);
++	}
++	return true;
++}
++
++static void
++temporary_enter_request(struct wl_client *client, struct wl_resource *resource)
++{
++	struct temporary_desktop *controller = wl_resource_get_user_data(resource);
++	struct server *server = controller->control->server;
++	struct view *view = controlled_view(controller);
++	if (server->session_lock_manager->locked) {
++		karyo_temporary_desktop_v1_send_failed(resource,
++			KARYO_TEMPORARY_DESKTOP_V1_FAILURE_LOCKED);
++		return;
++	}
++	if (!view || view->visible_on_all_workspaces || !controller->valid) {
++		karyo_temporary_desktop_v1_send_failed(resource,
++			KARYO_TEMPORARY_DESKTOP_V1_FAILURE_UNAVAILABLE);
++		return;
++	}
++	if (!controller->entered) {
++		struct workspace *origin = view->workspace;
++		if (origin->temporary) {
++			origin = ordinary_workspace(server, controller->origin);
++		}
++		if (!origin) {
++			karyo_temporary_desktop_v1_send_failed(resource,
++				KARYO_TEMPORARY_DESKTOP_V1_FAILURE_UNAVAILABLE);
++			return;
++		}
++		snprintf(controller->origin, sizeof(controller->origin), "%s", origin->control_id);
++	}
++	if (!controller->workspace) {
++		if (wl_list_length(&server->workspaces.all) >= 32) {
++			karyo_temporary_desktop_v1_send_failed(resource,
++				KARYO_TEMPORARY_DESKTOP_V1_FAILURE_LIMIT);
++			return;
++		}
++		controller->workspace = add_workspace(server, controller->name, true);
++	}
++	controller->entered = true;
++	view_move_to_workspace(view, controller->workspace);
++	workspaces_switch_to(controller->workspace, true);
++	karyo_temporary_desktop_v1_send_entered(resource,
++		controller->workspace->control_id, controller->origin);
++}
++
++static void
++temporary_leave_request(struct wl_client *client, struct wl_resource *resource)
++{
++	struct temporary_desktop *controller = wl_resource_get_user_data(resource);
++	if (controller->control->server->session_lock_manager->locked) {
++		karyo_temporary_desktop_v1_send_failed(resource,
++			KARYO_TEMPORARY_DESKTOP_V1_FAILURE_LOCKED);
++	} else if (!temporary_leave(controller, true)) {
++		karyo_temporary_desktop_v1_send_failed(resource,
++			KARYO_TEMPORARY_DESKTOP_V1_FAILURE_UNAVAILABLE);
++	}
++}
++
++static void
++temporary_destroy_request(struct wl_client *client, struct wl_resource *resource)
++{
++	wl_resource_destroy(resource);
++}
++
++static const struct karyo_temporary_desktop_v1_interface temporary_impl = {
++	.destroy = temporary_destroy_request,
++	.enter = temporary_enter_request,
++	.leave = temporary_leave_request,
++};
++
++static void
++temporary_destroy_resource(struct wl_resource *resource)
++{
++	struct temporary_desktop *controller = wl_resource_get_user_data(resource);
++	if (!controller->control->closing) {
++		temporary_leave(controller, false);
++	}
++	if (controller->surface) {
++		wl_list_remove(&controller->surface_destroy.link);
++	}
++	wl_list_remove(&controller->link);
++	free(controller->name);
++	free(controller);
++}
++
++static void
++temporary_surface_destroyed(struct wl_listener *listener, void *data)
++{
++	struct temporary_desktop *controller = wl_container_of(listener,
++		controller, surface_destroy);
++	wl_list_remove(&controller->surface_destroy.link);
++	controller->surface = NULL;
++	controller->entered = false;
++	/* The normal view-destroy listeners may not have run yet. Reap later. */
++}
++
++static bool
++temporary_name_valid(const char *name)
++{
++	if (!name || strlen(name) > 320 || !g_utf8_validate(name, -1, NULL)
++			|| g_utf8_strlen(name, -1) > 80) {
++		return false;
++	}
++	bool content = false;
++	for (const char *p = name; *p; p = g_utf8_next_char(p)) {
++		gunichar c = g_utf8_get_char(p);
++		if (!g_unichar_isprint(c)) {
++			return false;
++		}
++		content |= !g_unichar_isspace(c);
++	}
++	return content;
++}
++
++static void
++temporary_acquire(struct wl_client *client, struct wl_resource *resource,
++		uint32_t id, struct wl_resource *surface_resource, const char *name)
++{
++	struct workspace_binding *binding = wl_resource_get_user_data(resource);
++	struct temporary_desktop *controller = znew(*controller);
++	controller->control = binding->control;
++	controller->name = xstrdup(name);
++	controller->resource = wl_resource_create(client,
++		&karyo_temporary_desktop_v1_interface, 1, id);
++	if (!controller->resource) {
++		free(controller->name);
++		free(controller);
++		wl_client_post_no_memory(client);
++		return;
++	}
++	controller->valid = temporary_name_valid(name)
++		&& wl_resource_get_client(surface_resource) == client;
++	struct wlr_surface *surface = wlr_surface_from_resource(surface_resource);
++	struct temporary_desktop *other;
++	wl_list_for_each(other, &binding->control->controllers, link) {
++		if (other->surface == surface) {
++			controller->valid = false;
++		}
++	}
++	wl_list_append(&binding->control->controllers, &controller->link);
++	wl_resource_set_implementation(controller->resource, &temporary_impl,
++		controller, temporary_destroy_resource);
++	if (controller->valid) {
++		controller->surface = surface;
++		controller->surface_destroy.notify = temporary_surface_destroyed;
++		wl_signal_add(&surface->events.destroy, &controller->surface_destroy);
++	} else {
++		karyo_temporary_desktop_v1_send_failed(controller->resource,
++			KARYO_TEMPORARY_DESKTOP_V1_FAILURE_INVALID);
++	}
++}
++
++static const struct karyo_temporary_desktop_manager_v1_interface temporary_manager_impl = {
++	.destroy = temporary_destroy_request,
++	.acquire = temporary_acquire,
++};
++
++static void
++temporary_binding_destroy(struct wl_resource *resource)
++{
++	struct workspace_binding *binding = wl_resource_get_user_data(resource);
++	wl_list_remove(&binding->link);
++	free(binding);
++}
++
++static void
++temporary_bind(struct wl_client *client, void *data, uint32_t version, uint32_t id)
++{
++	struct workspace_control *control = data;
++	struct workspace_binding *binding = znew(*binding);
++	binding->control = control;
++	binding->resource = wl_resource_create(client,
++		&karyo_temporary_desktop_manager_v1_interface, 1, id);
++	if (!binding->resource) {
++		free(binding);
++		wl_client_post_no_memory(client);
++		return;
++	}
++	wl_list_append(&control->bindings, &binding->link);
++	wl_resource_set_implementation(binding->resource, &temporary_manager_impl,
++		binding, temporary_binding_destroy);
++	workspace_snapshot_one(binding);
++}
++
++static int
++temporary_reap(void *data)
++{
++	struct workspace_control *control = data;
++	struct workspace *workspace, *next;
++	wl_list_for_each_safe(workspace, next, &control->server->workspaces.all, link) {
++		if (workspace->temporary) {
++			retire_temporary(workspace);
++		}
++	}
++	wl_event_source_timer_update(control->reaper, 500);
++	return 0;
++}
++
++static void
++workspace_control_init(struct server *server)
++{
++	struct workspace_control *control = znew(*control);
++	control->server = server;
++	wl_list_init(&control->bindings);
++	wl_list_init(&control->controllers);
++	server->workspaces.control = control;
++	control->global = wl_global_create(server->wl_display,
++		&karyo_temporary_desktop_manager_v1_interface, 1, control, temporary_bind);
++	control->reaper = wl_event_loop_add_timer(server->wl_event_loop,
++		temporary_reap, control);
++	if (!control->global || !control->reaper) {
++		wlr_log(WLR_ERROR, "Unable to create temporary desktop control");
++		return;
++	}
++	wl_event_source_timer_update(control->reaper, 500);
++}
++
++static void
++workspace_control_finish(struct server *server)
++{
++	struct workspace_control *control = server->workspaces.control;
++	if (!control) {
++		return;
++	}
++	control->closing = true;
++	if (control->reaper) {
++		wl_event_source_remove(control->reaper);
++	}
++	if (control->global) {
++		wl_global_destroy(control->global);
++	}
++	struct temporary_desktop *controller, *next;
++	wl_list_for_each_safe(controller, next, &control->controllers, link) {
++		wl_resource_destroy(controller->resource);
++	}
++	struct workspace_binding *binding, *next_binding;
++	wl_list_for_each_safe(binding, next_binding, &control->bindings, link) {
++		wl_resource_destroy(binding->resource);
++	}
++	server->workspaces.control = NULL;
++	free(control);
++}
+--- a/src/server.c
++++ b/src/server.c
+@@ -218,6 +218,7 @@
+ 		"zwlr_virtual_pointer_manager_v1",
+ 		"zwp_virtual_keyboard_manager_v1",
+ 		"openkaryon_keyboard_layout_v1",
++		"karyo_temporary_desktop_manager_v1",
+ 		"openkaryon_window_snapshot_v1",
+ 		"zwlr_export_dmabuf_manager_v1",
+ 		"zwlr_screencopy_manager_v1",
+--- a/protocols/meson.build
++++ b/protocols/meson.build
+@@ -14,6 +14,7 @@
+ )
+ 
+ server_protocols = [
++	'karyo-temporary-desktop-v1.xml',
+ 	'openkaryon-window-snapshot-v1.xml',
+ 	'openkaryon-keyboard-layout-v1.xml',
+ 	wl_protocol_dir / 'stable/xdg-shell/xdg-shell.xml',
+--- /dev/null
++++ b/protocols/karyo-temporary-desktop-v1.xml
+@@ -0,0 +1,69 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="karyo_temporary_desktop_v1">
++  <copyright>Copyright 2026 OpenKaryon Developers. SPDX-License-Identifier: MIT</copyright>
++  <interface name="karyo_temporary_desktop_manager_v1" version="1">
++    <description summary="temporary window desktops inside one compositor session">
++      A client can move its own mapped toplevel to a temporary desktop and return
++      it without destroying the surface or its application connection. Desktops
++      belong to this compositor session, not to an isolated user workspace.
++      The compositor checks actual occupancy before deleting a temporary desktop.
++      Other windows are never moved as a consequence of that deletion.
++
++      Snapshot events annotate the stable IDs also published by ext-workspace-v1.
++      Shells must exclude temporary entries from persistent desktop preferences.
++      Sandboxed clients must not be offered this privileged desktop interface.
++    </description>
++    <request name="destroy" type="destructor"/>
++    <request name="acquire">
++      <description summary="bind a controller to the requesting client's surface">
++        The surface must belong to this Wayland client and have a mapped toplevel
++        when enter is requested. The controller does not close the application.
++        No desktop is created until enter succeeds. Only one controller can be
++        bound to a surface at a time.
++      </description>
++      <arg name="id" type="new_id" interface="karyo_temporary_desktop_v1"/>
++      <arg name="surface" type="object" interface="wl_surface"/>
++      <arg name="name" type="string"/>
++    </request>
++    <event name="snapshot_begin"/>
++    <event name="workspace">
++      <arg name="id" type="string"/>
++      <arg name="temporary" type="uint"/>
++    </event>
++    <event name="snapshot_done"/>
++  </interface>
++  <interface name="karyo_temporary_desktop_v1" version="1">
++    <description summary="one local toplevel's temporary desktop controller">
++      Enter captures the original existing desktop and moves only this client's
++      toplevel. Leave returns the same toplevel to that desktop, or an existing
++      ordinary desktop if the original disappeared. Fullscreen is controlled by
++      the normal xdg-toplevel requests, independently of this interface.
++
++      Destroy or client loss releases ownership. An empty temporary desktop is
++      removed. An occupied one remains available until its remaining windows
++      leave or close, and is excluded from session persistence. Client loss must
++      not focus a different desktop while the user is working elsewhere.
++      Configuration reload preserves temporary desktops and their controllers.
++    </description>
++    <enum name="failure">
++      <entry name="unavailable" value="0" summary="surface or ordinary desktop unavailable"/>
++      <entry name="locked" value="1" summary="session is locked"/>
++      <entry name="limit" value="2" summary="desktop limit reached"/>
++      <entry name="invalid" value="3" summary="invalid label or duplicate surface controller"/>
++    </enum>
++    <request name="destroy" type="destructor"/>
++    <request name="enter"/>
++    <request name="leave"/>
++    <event name="entered">
++      <arg name="id" type="string"/>
++      <arg name="origin" type="string"/>
++    </event>
++    <event name="left">
++      <arg name="destination" type="string"/>
++      <arg name="retained" type="uint" summary="temporary desktop still contains other windows"/>
++    </event>
++    <event name="failed">
++      <arg name="reason" type="uint" enum="failure"/>
++    </event>
++  </interface>
++</protocol>
