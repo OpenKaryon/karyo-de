@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pamcheck.h"
+#include "desktopsettings.h"
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <pwd.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <QCoreApplication>
 #include <QPointer>
@@ -56,6 +62,45 @@ bool authenticate(const QByteArray &service, const QByteArray &user, QByteArray 
         pam_setcred(handle, PAM_REFRESH_CRED);
     if (handle)
         pam_end(handle, status);
+    // pam_fscrypt's login/password stack maintains the login protector, but
+    // its session hook is not usable in every unprivileged screen locker.
+    // Unlock as this actual account with the maintained CLI, without opening
+    // another logind session or giving the locker additional privileges.
+    const auto policy = Karyo::Accounts::DesktopSettings::load(QString::fromLocal8Bit(user));
+    if (status == PAM_SUCCESS && !policy.valid())
+        status = PAM_SERVICE_ERR;
+    if (status == PAM_SUCCESS && policy.homeEncryption() == QLatin1String("fscrypt")) {
+        const passwd *account = getpwuid(getuid());
+        struct stat binary {};
+        if (!account || user != account->pw_name || lstat("/usr/bin/fscrypt", &binary) != 0
+            || !S_ISREG(binary.st_mode) || binary.st_uid != 0 || (binary.st_mode & 0022)) {
+            status = PAM_SERVICE_ERR;
+        } else {
+            QProcess unlock;
+            QProcessEnvironment environment;
+            environment.insert(QStringLiteral("PATH"), QStringLiteral("/usr/sbin:/usr/bin:/sbin:/bin"));
+            environment.insert(QStringLiteral("LANG"), QStringLiteral("C.UTF-8"));
+            unlock.setProcessEnvironment(environment);
+            unlock.setStandardOutputFile(QProcess::nullDevice());
+            unlock.setStandardErrorFile(QProcess::nullDevice());
+            unlock.start(QStringLiteral("/usr/bin/fscrypt"), {QStringLiteral("unlock"),
+                QString::fromLocal8Bit(account->pw_dir), QStringLiteral("--quiet")});
+            if (unlock.waitForStarted(3000)) {
+                unlock.write(password);
+                unlock.write("\n");
+                unlock.closeWriteChannel();
+                if (!unlock.waitForFinished(30000)) {
+                    unlock.kill();
+                    unlock.waitForFinished(3000);
+                    status = PAM_SERVICE_ERR;
+                } else if (unlock.exitStatus() != QProcess::NormalExit || unlock.exitCode() != 0) {
+                    status = PAM_SERVICE_ERR;
+                }
+            } else {
+                status = PAM_SERVICE_ERR;
+            }
+        }
+    }
     explicit_bzero(password.data(), size_t(password.size()));
     return status == PAM_SUCCESS;
 }

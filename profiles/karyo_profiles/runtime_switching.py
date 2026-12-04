@@ -16,6 +16,8 @@ from .model import account_name
 from .networks import NetworkCommand
 from .runtime_policy import enabled, forwarding_ready
 from .switching import DesktopStopped, ExistingSwitcher
+from .graphical import GraphicalPending
+from .user_manager import ManagerPending
 from .underlay import discover_underlay
 from .services import program_identity
 
@@ -28,10 +30,32 @@ class RuntimeSwitcher(ExistingSwitcher):
         self.registry = registry
 
     def switch(self, caller, target, *, reauthorize=None):
+        leaving = None
+        with self.store.locked():
+            if self.accounts.by_uid(caller.uid) != caller:
+                raise PermissionError("The workspace caller changed")
+            policy = self.store.settings(caller.name)
+            if target != caller.name and policy.on_leave == "close":
+                owned = [scope for scope in self.registry.profiles.values()
+                         if scope.manager.account == caller and not scope.closed]
+                if len(owned) != 1:
+                    raise SessionError("Close-on-leave requires the captured child workspace session")
+                leaving = owned[0]
+                leaving.verify_consumers()
         try:
-            return super().switch(caller, target, reauthorize=reauthorize)
+            result = super().switch(caller, target, reauthorize=reauthorize)
         except DesktopStopped:
-            return self.start(caller, target, reauthorize=reauthorize)
+            result = self.start(caller, target, reauthorize=reauthorize)
+        if leaving is not None and result["changed"]:
+            with self.store.locked():
+                # Activate the destination first; never abandon the active seat.
+                # Journal close intent before terminating only the captured login.
+                leaving.update(pending="login-close")
+                try:
+                    leaving.close()
+                except (GraphicalPending, ManagerPending):
+                    pass  # The existing host poll completes verified retirement.
+        return result
 
     def start(self, caller, target, *, reauthorize=None):
         account_name(target)

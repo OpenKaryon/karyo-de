@@ -61,6 +61,20 @@ class OwnershipTest(unittest.TestCase):
 
 
 class SettingsTest(unittest.TestCase):
+    def test_existing_default_serialization_remains_stable(self):
+        self.assertEqual(DesktopSettings().serialize(), "PASSWORD=none\nVPN=none\nWORKSTATION=no\n")
+
+    def test_encrypted_home_shares_separate_entry_password(self):
+        for leave in ("keep", "close"):
+            value = DesktopSettings(password="separate", home_encryption="fscrypt", on_leave=leave)
+            self.assertEqual(DesktopSettings.parse(value.serialize()), value)
+        for password in ("none", "home"):
+            with self.assertRaises(ValueError):
+                DesktopSettings(password=password, home_encryption="fscrypt")
+        for bad in ("unmount", "", [], None):
+            with self.assertRaises(ValueError):
+                DesktopSettings(on_leave=bad)
+
 
 
     def test_labels_preserve_unicode_but_reject_record_and_display_controls(self):

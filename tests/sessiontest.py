@@ -197,6 +197,15 @@ printf '%s\\n' "$@" > "$PROBE"
         self.assertEqual(self.run_launcher().returncode, 0)
         self.assertEqual((self.root / "probe").read_text().splitlines()[0], "--startup-lock")
 
+    def test_encrypted_entry_uses_runtime_log_before_home_unlock(self):
+        self.program("karyo-lock", "#!/bin/sh\nexit 4\n")
+        self.env['XDG_STATE_HOME'] = '/proc/karyo-unwritable-encrypted-home'
+        self.program("labwc", "#!/bin/sh\nif [ \"$1\" = --help ]; then echo --startup-lock; exit 0; fi\nprintf '%s' \"$1\" > \"$PROBE\"\n")
+        result = self.run_launcher()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / 'probe').read_text(), '--startup-lock')
+        self.assertTrue((self.root / 'karyo-encrypted-entry/session.log').exists())
+
     def test_invalid_protection_does_not_start_compositor(self):
         self.program("karyo-lock", "#!/bin/sh\nexit 1\n")
         result = self.run_launcher()

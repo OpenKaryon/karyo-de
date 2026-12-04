@@ -132,6 +132,9 @@ bool ProfileCommand::validResponse() const
         const auto name = object.value(QStringLiteral("user")).toString();
         if (!m_response.isObject() || !accountName(name))
             return false;
+        if (m_operation == Options)
+            return name == m_arguments.value(1)
+                && object.value(QStringLiteral("on_leave")).toString() == m_arguments.value(2).mid(11);
         if (m_operation == Rename)
             return name == m_arguments.value(1)
                 && object.value(QStringLiteral("label")).toString() == m_arguments.value(2).mid(8);
@@ -240,10 +243,15 @@ ProfileCommand *ProfileControl::switchTo(const QString &user)
     return run(ProfileCommand::Switch, { QStringLiteral("switch"), user });
 }
 
-ProfileCommand *ProfileControl::add(const QString &label, const QString &protection, QByteArray password, const QString &homeName)
+ProfileCommand *ProfileControl::add(const QString &label, const QString &protection, QByteArray password, const QString &homeName,
+                                    const QString &homeEncryption, const QString &onLeave)
 {
     QStringList args { QStringLiteral("add"), QStringLiteral("--label=") + label,
         QStringLiteral("--protection=") + protection };
+    if (homeEncryption != QLatin1String("none"))
+        args.append(QStringLiteral("--home-encryption=") + homeEncryption);
+    if (onLeave != QLatin1String("keep"))
+        args.append(QStringLiteral("--on-leave=") + onLeave);
     if (!homeName.isEmpty())
         args.insert(1, homeName);
     if (protection == QLatin1String("separate"))
@@ -254,6 +262,11 @@ ProfileCommand *ProfileControl::add(const QString &label, const QString &protect
     else
         password.clear();
     return run(ProfileCommand::Add, args, std::move(password));
+}
+
+ProfileCommand *ProfileControl::options(const QString &user, const QString &onLeave)
+{
+    return run(ProfileCommand::Options, {QStringLiteral("options"), user, QStringLiteral("--on-leave=") + onLeave});
 }
 
 ProfileCommand *ProfileControl::rename(const QString &user, const QString &label)

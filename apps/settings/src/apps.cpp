@@ -181,8 +181,35 @@ public:
                 [](bool on) { Config::shell().setValue(QStringLiteral("Desktops/lockOnLeave"), on); });
         column()->addWidget(lock);
 
-        column()->addWidget(sectionHeading(tr("Other users")));
         auto *control = new ProfileControl(this);
+        auto *leave = new SettingRow(QStringLiteral("log-out"), tr("When leaving this workspace"),
+            tr("Keeping applications running also keeps encrypted files unlocked."), this);
+        auto *leaveMode = new QComboBox(this);
+        leaveMode->addItem(tr("Keep applications and VPN running"), QStringLiteral("keep"));
+        leaveMode->addItem(tr("Close applications, VPN and encrypted storage"), QStringLiteral("close"));
+        const int initialLeave = protection.onLeave() == QLatin1String("close") ? 1 : 0;
+        leaveMode->setCurrentIndex(initialLeave);
+        leaveMode->setEnabled(child && protection.valid() && control->available());
+        const QString workspaceLogin = pw ? QString::fromLocal8Bit(pw->pw_name) : QString();
+        connect(leaveMode, &QComboBox::activated, this, [=](int index) {
+            leaveMode->setEnabled(false);
+            auto *job = control->options(workspaceLogin, leaveMode->itemData(index).toString());
+            connect(job, &ProfileCommand::finished, this, [=](ProfileCommand::Result result) {
+                if (result != ProfileCommand::Success) {
+                    const auto current = Karyo::Accounts::DesktopSettings::load(workspaceLogin);
+                    leaveMode->setCurrentIndex(current.onLeave() == QLatin1String("close") ? 1 : 0);
+                    QMessageBox::warning(this, tr("Workspace options"), job->message());
+                }
+                leaveMode->setEnabled(true);
+            });
+        });
+        leave->setControl(leaveMode);
+        column()->addWidget(leave);
+        if (protection.homeEncryption() == QLatin1String("fscrypt"))
+            column()->addWidget(note(tr("The workspace password also unlocks its encrypted home. "
+                "Change it using passwd; no separate recovery password is configured."), this));
+
+        column()->addWidget(sectionHeading(tr("Other users")));
         auto *addUser = new QPushButton(tr("Add user…"), this);
         addUser->setObjectName(QStringLiteral("addIndependentUser"));
         addUser->setEnabled(control->available());

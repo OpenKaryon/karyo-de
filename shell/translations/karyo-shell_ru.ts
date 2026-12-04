@@ -1295,6 +1295,26 @@
     <message><source>Desktop %1</source><translation>Рабочий стол %1</translation></message>
     <message><source>Could not add desktop</source><translation>Не удалось добавить рабочий стол</translation></message>
     <message><source>Enter a name of at most 80 printable characters.</source><translation>Введите название длиной до 80 печатных символов.</translation></message>
+    <message>
+        <source>Encrypt home with the workspace password</source>
+        <translation>Шифровать домашнюю папку паролем рабочего пространства</translation>
+    </message>
+    <message>
+        <source>Keep applications and VPN running</source>
+        <translation>Оставлять приложения и VPN работающими</translation>
+    </message>
+    <message>
+        <source>Close applications, VPN and encrypted storage</source>
+        <translation>Закрывать приложения, VPN и зашифрованное хранилище</translation>
+    </message>
+    <message>
+        <source>When leaving this workspace</source>
+        <translation>При выходе из рабочего пространства</translation>
+    </message>
+    <message>
+        <source>Keeping applications running also keeps encrypted files unlocked. The same password opens the workspace and its files; there is no separate recovery password.</source>
+        <translation>Пока приложения работают, зашифрованные файлы остаются открытыми. Для входа и доступа к файлам используется один пароль; отдельного пароля восстановления нет.</translation>
+    </message>
 </context>
 <context>
     <name>TrayFlyout</name>

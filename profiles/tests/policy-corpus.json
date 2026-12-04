@@ -73,6 +73,9 @@
     {"text": "PASSWORD", "valid": false},
     {"text": "PASSWORD=\"home", "valid": false},
     {"text": "PASSWORD=home\n#\u0000", "valid": false},
-    {"text": "\ufeffPASSWORD=home", "valid": false}
+    {"text": "\ufeffPASSWORD=home", "valid": false},
+    {"text": "PASSWORD=separate\nHOME_ENCRYPTION=fscrypt\nON_LEAVE=close\n", "valid": true, "password": "separate", "vpn": "none", "workstation": false, "home_encryption": "fscrypt", "on_leave": "close"},
+    {"text": "HOME_ENCRYPTION=fscrypt\n", "valid": false},
+    {"text": "ON_LEAVE=unknown\n", "valid": false}
   ]
 }

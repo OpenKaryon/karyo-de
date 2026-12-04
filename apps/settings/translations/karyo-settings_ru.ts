@@ -191,6 +191,30 @@
     <message><source>Workspace account configuration is unavailable.</source><translation>Не удалось прочитать настройки воркспейса.</translation></message>
     <message><source>Ctrl+Alt+Left/Right and the taskbar switch workspaces</source><translation>Ctrl+Alt+Влево/Вправо и панель переключают воркспейсы</translation></message>
     <message><source>Password protection was enabled for this workspace</source><translation>Для этого воркспейса включён пароль</translation></message>
+    <message>
+        <source>Keep applications and VPN running</source>
+        <translation>Оставлять приложения и VPN работающими</translation>
+    </message>
+    <message>
+        <source>Close applications, VPN and encrypted storage</source>
+        <translation>Закрывать приложения, VPN и зашифрованное хранилище</translation>
+    </message>
+    <message>
+        <source>When leaving this workspace</source>
+        <translation>При выходе из рабочего пространства</translation>
+    </message>
+    <message>
+        <source>Keeping applications running also keeps encrypted files unlocked.</source>
+        <translation>Пока приложения работают, зашифрованные файлы остаются открытыми.</translation>
+    </message>
+    <message>
+        <source>Workspace options</source>
+        <translation>Параметры рабочего пространства</translation>
+    </message>
+    <message>
+        <source>The workspace password also unlocks its encrypted home. Change it using passwd; no separate recovery password is configured.</source>
+        <translation>Пароль рабочего пространства также открывает его зашифрованную домашнюю папку. Меняйте его командой passwd; отдельного пароля восстановления нет.</translation>
+    </message>
 </context>
     <context>
         <name>AppsPage</name>

@@ -19,7 +19,7 @@ int main(int argc, char **argv)
     if (argc == 2 && std::strcmp(argv[1], "--help") == 0)
     {
         std::puts("Usage: karyo-lock [--on-start|--entry-check]\n"
-                  "--entry-check: 0 unprotected, 3 protected, 1 invalid system policy");
+                  "--entry-check: 0 unprotected, 3 protected, 4 encrypted, 1 invalid system policy");
         return 0;
     }
     if (argc != 1 && !startup && !entryCheck)
@@ -38,7 +38,7 @@ int main(int argc, char **argv)
             return 1;
         }
         if (entryCheck)
-            return policy.protectedEntry() ? 3 : 0;
+            return policy.homeEncryption() == QLatin1String("fscrypt") ? 4 : policy.protectedEntry() ? 3 : 0;
         if (!policy.protectedEntry())
             return 0;
     }

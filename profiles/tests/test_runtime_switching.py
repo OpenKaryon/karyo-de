@@ -47,6 +47,35 @@ class RuntimeSwitchTest(unittest.TestCase):
                 return _result
             self.patches.enter_context(patch.object(runtime, name)).start.side_effect = start
 
+    def test_close_policy_does_not_close_source_until_destination_is_active(self):
+        from dataclasses import replace
+        from karyo_profiles.logind import Session
+        self.setup()
+        self.store.policies['home'] = replace(self.store.policies['home'], on_leave='close')
+        owned = Mock(closed=False)
+        owned.manager.account = HOME
+        self.registry.profiles['source'] = owned
+        self.sessions.rows['w2'] = Session('w2', 'work', 1001, 8, False)
+        def close():
+            self.assertTrue(self.sessions.rows['w2'].active)
+        owned.close.side_effect = close
+        self.assertTrue(self.switcher.switch(HOME, 'work')['changed'])
+        owned.close.assert_called_once_with()
+
+    def test_failed_destination_activation_keeps_source_applications(self):
+        from dataclasses import replace
+        from karyo_profiles.logind import Session
+        self.setup()
+        self.store.policies['home'] = replace(self.store.policies['home'], on_leave='close')
+        owned = Mock(closed=False)
+        owned.manager.account = HOME
+        self.registry.profiles['source'] = owned
+        self.sessions.rows['w2'] = Session('w2', 'work', 1001, 8, False)
+        self.sessions.activation_error = SessionError('unavailable')
+        with self.assertRaises(SessionError):
+            self.switcher.switch(HOME, 'work')
+        owned.close.assert_not_called()
+
     def test_public_switch_allocates_in_order_and_registers_before_enter(self):
         self.setup()
         def enter(caller, **options):

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """User creation and cosmetic workspace names, independent of runtime identities."""
 import os
+from dataclasses import replace
 
 from .credentials import LocalAccounts
 from .model import DesktopSettings, Ownership, account_name, label
@@ -21,6 +22,21 @@ class WorkspaceNames:
             self.accounts.account(name)
             self.store.save_workspace_name(name, caption)
         return {"user": name, "label": caption}
+
+
+    def options(self, caller_uid, name, on_leave):
+        name = account_name(name)
+        with self.store.locked():
+            caller = self.accounts.by_uid(caller_uid)
+            ownership = self.store.ownership()
+            if name not in ownership.family(caller.name):
+                raise PermissionError("Only your own workspace options can be changed")
+            if on_leave == "close" and not ownership.is_child(name):
+                raise ValueError("The main workspace must be signed out through the login manager")
+            self.accounts.account(name)
+            value = replace(self.store.settings(name), on_leave=on_leave)
+            self.store.save_settings(name, value)
+        return {"user": name, "on_leave": value.on_leave}
 
 
 class UserProvisioner:

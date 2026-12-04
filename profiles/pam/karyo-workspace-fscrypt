@@ -1,0 +1,6 @@
+Name: Karyo encrypted workspace password changes
+Default: no
+Priority: 101
+Password-Type: Additional
+Password-Final:
+	optional	pam_fscrypt.so

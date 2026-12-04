@@ -22,6 +22,7 @@ public:
         Switch,
         Add,
         Rename,
+        Options,
         AddUser
     };
     enum Result
@@ -75,7 +76,9 @@ public:
     ProfileCommand *list();
     ProfileCommand *switchTo(const QString &user);
     ProfileCommand *add(const QString &label, const QString &protection, QByteArray password,
-                        const QString &homeName = {});
+                        const QString &homeName = {}, const QString &homeEncryption = QStringLiteral("none"),
+                        const QString &onLeave = QStringLiteral("keep"));
+    ProfileCommand *options(const QString &user, const QString &onLeave);
     ProfileCommand *rename(const QString &user, const QString &label);
     ProfileCommand *addUser(const QString &login, const QString &displayName, QByteArray password,
                            bool administrator);

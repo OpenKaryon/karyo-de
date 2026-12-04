@@ -124,7 +124,10 @@ class NativeFamilyMetadataTest(unittest.TestCase):
             families=broker.Families(ConfigStore(config,root/'absent'),LocalAccounts(passwd))
             epoch,family=families.resolve(1001)
             self.assertEqual(families.resolve(1002),(epoch,family));self.assertIsNone(families.resolve(1003)[1])
+            before = passwd.stat()
             passwd.write_text(data+'alias:x:1002:1002:Alias:/home/alias:/bin/sh\n')
+            # ext4 can coalesce in-place write timestamps within one clock tick.
+            os.utime(passwd, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
             self.assertIsNone(families.resolve(1002)[1]);self.assertNotEqual(families.resolve(1001)[0],epoch)
             passwd.write_text(data);(config/'desktops.conf').chmod(0o666)
             with self.assertRaises(ValueError):families.resolve(1001)

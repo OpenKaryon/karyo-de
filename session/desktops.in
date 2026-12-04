@@ -40,10 +40,11 @@ if sys.argv[1:]:
     # Stock labwc advertises activation but not protocol workspace creation.
     # Update only this session's generated preferences, then request reload.
     import signal
-    if len(sys.argv) != 3 or sys.argv[1] != '--append':
+    reload_only = sys.argv[1:] == ['--reload']
+    if not reload_only and (len(sys.argv) != 3 or sys.argv[1] != '--append'):
         raise ValueError('Unsupported desktop operation')
-    name = sys.argv[2]
-    if not name.strip() or len(name) > 80 or not name.isprintable():
+    name = '' if reload_only else sys.argv[2]
+    if not reload_only and (not name.strip() or len(name) > 80 or not name.isprintable()):
         raise ValueError('Invalid desktop name')
     runtime = Path(os.environ['XDG_RUNTIME_DIR'])
     target = Path(os.environ['KARYO_LABWC_CONFIG'])
@@ -65,8 +66,13 @@ if sys.argv[1:]:
     finally:os.close(descriptor)
     desktops=root.getroot().find('desktops')
     entries=desktops.find('names') if desktops is not None else None
-    if entries is None or not 1<=len(entries)<32:raise ValueError('Invalid session desktops')
-    ET.SubElement(entries,'name').text=name
+    if entries is None or not 1<=len(entries)<=32:raise ValueError('Invalid session desktops')
+    if reload_only:
+        for entry in list(entries):entries.remove(entry)
+        for name in names:ET.SubElement(entries,'name').text=name
+    else:
+        if len(entries)>=32:raise ValueError('Desktop limit reached')
+        ET.SubElement(entries,'name').text=name
     desktops.set('number',str(len(entries)))
     fd,temporary=tempfile.mkstemp(prefix='.desktop-',dir=target)
     try:

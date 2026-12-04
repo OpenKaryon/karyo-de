@@ -62,19 +62,22 @@ class LocalBackend:
             raise ValueError("Ambiguous inherited group names")
         return tuple(groups)
 
-    def create(self, name, caption, groups):
+    def create(self, name, caption, groups, *, encrypted=False):
         caption = label(caption)
         if self.home_exists(name) or name in self.names():
             raise ValueError("Existing account, group or home cannot become a new desktop")
         if any(group not in SHARED_GROUPS for group in groups):
             raise ValueError("Unexpected inherited desktop group")
         home = self.homes / name
-        arguments = ["--create-home", "--user-group", "--home-dir", str(home), "--shell", "/bin/bash",
+        arguments = ["--no-create-home" if encrypted else "--create-home", "--user-group", "--home-dir", str(home), "--shell", "/bin/bash",
                      "--password", "!", "--expiredate", "1970-01-02", "--comment", caption]
         # Explicit empty membership also overrides administrator useradd defaults.
         arguments.extend(("--groups", ",".join(groups)))
         self.commands.run("useradd", *arguments, "--", name)
         account = self.accounts.account(name)
+        if encrypted:
+            os.mkdir(home, 0o700)
+            os.chown(home, account.uid, account.gid)
         info = home.lstat()
         initial = self.accounts.password_hash(name)
         if (account.home != str(home) or not stat.S_ISDIR(info.st_mode) or info.st_uid != account.uid
@@ -121,6 +124,13 @@ class LocalBackend:
         # Never force removal; userdel also refuses a user with running processes.
         self.commands.run("userdel", "--remove", "--", pending.account.name)
 
+    def encrypt_home(self, pending, password, *, prepare_home=None):
+        from .encrypted_home import EncryptedHomes
+        # Set the password while account expiry still prevents every login.
+        self.commands.run("chpasswd", "--crypt-method", "YESCRYPT",
+                          input=pending.account.name + ":" + password + "\n")
+        return EncryptedHomes().initialize(pending.account, password, before_lock=prepare_home)
+
     def activate(self, pending, settings, password, owner_hash):
         name = pending.account.name
         if settings.password == "separate":
@@ -137,9 +147,12 @@ class LocalBackend:
 
 
 class AccountProvisioner:
-    def __init__(self, store, backend=None):
+    def __init__(self, store, backend=None, *, prepare_home=None):
+        if prepare_home is not None and not callable(prepare_home):
+            raise ValueError("An installed provisioning callback must be callable")
         self.store = store
         self.backend = backend if backend is not None else LocalBackend()
+        self.prepare_home = prepare_home
 
     def choose_name(self, caption, explicit, mapping):
         taken = self.backend.names() | {name for family in mapping.families for name in family}
@@ -157,19 +170,23 @@ class AccountProvisioner:
                 return name
         raise ValueError("The desktop name, group, metadata or home directory is already in use")
 
-    def add(self, caller_uid, caption, *, name="", protection="none", password=None):
+    def add(self, caller_uid, caption, *, name="", protection="none", password=None,
+            home_encryption="none", on_leave="keep"):
         if os.geteuid() != 0:
             raise PermissionError("Only the privileged desktop helper creates users")
         caption = label(caption)
         if not isinstance(name, str):
             raise ValueError("Desktop login must be text")
-        settings = DesktopSettings(password=protection)
+        settings = DesktopSettings(password=protection, home_encryption=home_encryption, on_leave=on_leave)
         if settings.password == "separate":
             if (not isinstance(password, str) or not 1 <= len(password.encode("utf-8")) <= 1024
                     or any(c in password for c in "\0\r\n")):
                 raise ValueError("A separate password must be one nonempty bounded line")
         elif password is not None:
             raise ValueError("A shared desktop must not receive a separate password")
+        if settings.home_encryption == "fscrypt":
+            from .encrypted_home import EncryptedHomes
+            EncryptedHomes.preflight()
         with self.store.locked():
             caller = self.backend.accounts.by_uid(caller_uid)
             before = self.store.ownership()
@@ -180,11 +197,25 @@ class AccountProvisioner:
             owner_hash = self.backend.accounts.password_hash(owner.name)
             groups = self.backend.inherited_groups(owner)
             pending = None
+            encryption_started = False
             try:
-                pending = self.backend.create(child, caption, groups)
+                if settings.home_encryption == "fscrypt":
+                    pending = self.backend.create(child, caption, groups, encrypted=True)
+                else:
+                    pending = self.backend.create(child, caption, groups)
                 DesktopAddress.for_uid(pending.account.uid)
                 if self.backend.has_processes(pending.account.uid):
                     raise RuntimeError("The allocated user ID already has processes")
+                if settings.home_encryption == "fscrypt":
+                    # If creation is interrupted after setting a policy, retain
+                    # the locked account and its protector for administrator recovery.
+                    encryption_started = True
+                    if self.prepare_home is None:
+                        self.backend.encrypt_home(pending, password)
+                    else:
+                        self.backend.encrypt_home(pending, password, prepare_home=self.prepare_home)
+                elif self.prepare_home is not None:
+                    self.prepare_home(pending.account)
                 self.store.save_settings(child, settings)
                 self.store.save_ownership(after)
                 # No fallible publication follows this activation. Future session
@@ -201,6 +232,8 @@ class AccountProvisioner:
                         retained = True
                     raise CreationError(child, retained=retained) from None
                 try:
+                    if encryption_started:
+                        raise RuntimeError("An encrypted home requires captured administrator recovery")
                     if not self.backend.can_rollback(pending):
                         raise RuntimeError("New account may already be usable or changed")
                     current = self.store.ownership()

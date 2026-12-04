@@ -45,11 +45,15 @@ def add(arguments, *, environment, store, authorize=authorized_caller, provision
     parser.add_argument("name", nargs="?", default="")
     parser.add_argument("--label", default="")
     parser.add_argument("--protection", choices=("none", "home", "separate"), default="none")
+    parser.add_argument("--home-encryption", choices=("none", "fscrypt"), default="none")
+    parser.add_argument("--on-leave", choices=("keep", "close"), default="keep")
     args = parser.parse_args(arguments)
     caller = authorize(environment)
     password = password_input() if args.protection == "separate" else None
     account = provision(store).add(caller.uid, args.label or args.name, name=args.name,
-                                   protection=args.protection, password=password)
+                                   protection=args.protection, password=password,
+                                   **({"home_encryption": args.home_encryption, "on_leave": args.on_leave}
+                                      if args.home_encryption != "none" or args.on_leave != "keep" else {}))
     return {"user": account.name}
 
 
@@ -94,6 +98,15 @@ def rename(arguments, *, environment, store, authorize=authorized_caller):
     return WorkspaceNames(store).rename(caller.uid, args.name, args.label)
 
 
+def options(arguments, *, environment, store, authorize=authorized_caller):
+    parser = argparse.ArgumentParser(prog='karyo-workspace-options', allow_abbrev=False)
+    parser.add_argument('name', type=account_name)
+    parser.add_argument('--on-leave', choices=('keep', 'close'), required=True)
+    args = parser.parse_args(arguments)
+    caller = authorize(environment)
+    return WorkspaceNames(store).options(caller.uid, args.name, args.on_leave)
+
+
 def add_user(arguments, *, environment, store, authorize=authorized_caller,
              provision=UserProvisioner, password_input=read_password):
     parser = argparse.ArgumentParser(prog='karyo-user-add', allow_abbrev=False)
@@ -110,6 +123,8 @@ def add_user(arguments, *, environment, store, authorize=authorized_caller,
 def execute(operation, arguments, *, environment=None, store=None):
     environment = os.environ if environment is None else environment
     store = ConfigStore() if store is None else store
+    if operation == 'options':
+        return options(arguments, environment=environment, store=store)
     if operation == 'rename':
         return rename(arguments, environment=environment, store=store)
     if operation == 'user-add':

@@ -32,7 +32,7 @@ install(FILES LICENSE docs/PROVENANCE.md
 if(BUILD_TESTING)
     add_executable(karyo-pam-test tests/pamtest.cpp lock/lock/pamcheck.cpp lock/lock/pamcheck.h)
     target_include_directories(karyo-pam-test PRIVATE lock/lock)
-    target_link_libraries(karyo-pam-test PRIVATE Qt6::Test)
+    target_link_libraries(karyo-pam-test PRIVATE karyo-desktop-accounts Qt6::Test)
     add_test(NAME lock-pam-policy COMMAND karyo-pam-test)
 endif()
 
@@ -46,3 +46,12 @@ karyo_add_translation(karyo-lock "${PROJECT_SOURCE_DIR}/lock/translations/karyo-
 # Qt 6.10's portal registry resolves service identities through desktop files.
 install(FILES lock/data/karyo-lock.desktop
     DESTINATION ${CMAKE_INSTALL_DATADIR}/applications COMPONENT lock-runtime)
+
+if(BUILD_TESTING)
+    add_executable(karyo-encrypted-home-pam-probe
+        ${PROJECT_SOURCE_DIR}/tests/encryptedhomepamprobe.cpp
+        ${PROJECT_SOURCE_DIR}/lock/lock/pamcheck.cpp
+        ${PROJECT_SOURCE_DIR}/lock/lock/pamcheck.h)
+    target_include_directories(karyo-encrypted-home-pam-probe PRIVATE ${PROJECT_SOURCE_DIR}/lock/lock)
+    target_link_libraries(karyo-encrypted-home-pam-probe PRIVATE karyo-desktop-accounts Qt6::Core ${PAM_LIBRARY})
+endif()

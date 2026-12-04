@@ -19,10 +19,15 @@ def command(arguments, helper_directory):
     adding.add_argument("name", nargs="?", type=account_name, default=None)
     adding.add_argument("--label", default="")
     adding.add_argument("--protection", choices=("none", "home", "separate"), default="none")
+    adding.add_argument("--home-encryption", choices=("none", "fscrypt"), default="none")
+    adding.add_argument("--on-leave", choices=("keep", "close"), default="keep")
     adding.add_argument("--password-stdin", action="store_true", help="read a separate password from stdin only")
     renaming = operations.add_parser('rename', allow_abbrev=False, help='rename a workspace without moving its home')
     renaming.add_argument('name', type=account_name)
     renaming.add_argument('--label', required=True)
+    options = operations.add_parser('options', allow_abbrev=False, help='set workspace leave behavior')
+    options.add_argument('name', type=account_name)
+    options.add_argument('--on-leave', choices=('keep', 'close'), required=True)
     user = operations.add_parser('user-add', allow_abbrev=False, help='create an independent user with administrator authorization')
     user.add_argument('name', type=account_name)
     user.add_argument('--label', required=True)
@@ -33,6 +38,8 @@ def command(arguments, helper_directory):
         parameters = []
     elif args.operation == "switch":
         parameters = [args.name]
+    elif args.operation == 'options':
+        parameters = [args.name, '--on-leave=' + args.on_leave]
     elif args.operation == 'rename':
         parameters = [args.name, '--label=' + args.label]
     elif args.operation == 'user-add':
@@ -43,6 +50,10 @@ def command(arguments, helper_directory):
         if args.password_stdin != (args.protection == "separate"):
             parser.error("--password-stdin is required only for separate password protection")
         parameters = ([args.name] if args.name else []) + ["--label=" + args.label, "--protection=" + args.protection]
+        if args.home_encryption != "none":
+            parameters.append("--home-encryption=" + args.home_encryption)
+        if args.on_leave != "keep":
+            parameters.append("--on-leave=" + args.on_leave)
     # This directory is a literal configured at package build time, not a CLI,
     # environment, home directory or current-working-directory preference.
     directory = PurePosixPath(helper_directory)

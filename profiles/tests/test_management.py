@@ -37,6 +37,17 @@ class ManagementTest(unittest.TestCase):
             self.store.save_ownership(Ownership.parse('main work\nother\n'))
         self.backend = IndependentBackend(self.store)
 
+    def test_leave_policy_changes_only_an_owned_workspace(self):
+        names = WorkspaceNames(self.store, self.backend.accounts)
+        result = names.options(1000, 'work', 'close')
+        self.assertEqual(result, {'user': 'work', 'on_leave': 'close'})
+        self.assertEqual(self.store.settings('work').on_leave, 'close')
+        self.assertEqual(names.options(1000, 'work', 'keep')['on_leave'], 'keep')
+        with self.assertRaises(PermissionError):
+            names.options(1000, 'other', 'close')
+        with self.assertRaises(ValueError):
+            names.options(1000, 'main', 'close')
+
     def test_workspace_rename_preserves_account_and_family(self):
         before = self.store.ownership()
         account = self.backend.accounts.account('work')

@@ -425,6 +425,12 @@ class SessionRegistry:
                     retire_network_service(self.journal, scope.dns, observer)
                 except (GraphicalPending,ManagerPending,NetworkServicePending,HostBusPending,WorkerPending):continue
                 scope.dns.close()
+                if self.store.settings(scope.manager.account.name).home_encryption == "fscrypt":
+                    from .encrypted_home import EncryptedHomes, HomeBusy
+                    try:
+                        EncryptedHomes().close(scope.manager.account)
+                    except HomeBusy:
+                        continue  # Keep the captured journal; do not report closed.
                 if scope.forwarding is None and "forwarding" in self.journal.record(scope.token):
                     from .journal_forwarding import JournalForwarding
                     scope.forwarding = JournalForwarding.restore(self.journal, scope.network)

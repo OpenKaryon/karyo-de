@@ -97,7 +97,7 @@ entry_status=0
 karyo-lock --entry-check || entry_status=$?
 case "$entry_status" in
     0) startup_lock= ;;
-    3)
+    3|4)
         case "$(labwc --help 2>/dev/null)" in
             *--startup-lock*) startup_lock=--startup-lock ;;
             *) echo "karyo-session: protected startup requires labwc --startup-lock" >&2; exit 1 ;;
@@ -106,6 +106,16 @@ case "$entry_status" in
     *) echo "karyo-session: desktop protection policy is unavailable" >&2; exit 1 ;;
 esac
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/karyo"
+# The protected compositor and lock must start before an encrypted home is
+# opened. Their temporary log belongs in the session runtime, never on disk.
+KARYO_ENCRYPTED_ENTRY=0
+if [ "$entry_status" = 4 ]; then
+    KARYO_ENCRYPTED_ENTRY=1
+    state_dir="$XDG_RUNTIME_DIR/karyo-encrypted-entry"
+fi
+export KARYO_ENCRYPTED_ENTRY
+KARYO_SESSION_DESKTOPS='@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/session-desktops'
+export KARYO_SESSION_DESKTOPS
 mkdir -p "$state_dir"
 configuration=$('@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/session-desktops')
 export KARYO_LABWC_CONFIG="$configuration"

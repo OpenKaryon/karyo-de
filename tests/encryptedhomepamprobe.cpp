@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Explicit native QA helper; never installed or run by ordinary ctest.
+#include "pamcheck.h"
+#include <QCoreApplication>
+#include <QTimer>
+#include <cstdio>
+#include <pwd.h>
+#include <unistd.h>
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    const passwd *account = getpwuid(getuid());
+    if (argc != 1 || getuid() < 1000 || getuid() != geteuid() || !account)
+        return 2;
+    QByteArray input;
+    for (int c; (c = std::getchar()) != EOF && c != '\n';) {
+        if (input.size() >= 1024 || c == 0 || c == '\r')
+            return 2;
+        input.append(char(c));
+    }
+    if (input.isEmpty())
+        return 2;
+    PamCheck check(QStringLiteral("karyo-lock"));
+    QObject::connect(&check, &PamCheck::finished, &app, [](bool ok) {
+        std::puts(ok ? "ENCRYPTED_HOME_PAM_UNLOCKED" : "ENCRYPTED_HOME_PAM_FAILED");
+        QCoreApplication::exit(ok ? 0 : 1);
+    });
+    QTimer::singleShot(45000, &app, [] { QCoreApplication::exit(3); });
+    check.check(QString::fromLocal8Bit(account->pw_name), QString::fromUtf8(input));
+    input.fill('\0');
+    return app.exec();
+}

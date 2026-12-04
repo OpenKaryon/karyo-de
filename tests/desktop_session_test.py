@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -34,6 +35,26 @@ class DesktopSessionTest(unittest.TestCase):
                 self.assertEqual(bindings['W-Tab']['name'],'GoToDesktop')
                 self.assertEqual(bindings['C-A-Right']['command'],'karyo-workspace-cycle next')
             self.assertEqual((config/'desktops.json').read_text(),original)
+
+    def test_preferences_unavailable_before_unlock_are_loaded_afterwards(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);runtime=root/'run';runtime.mkdir(mode=0o700)
+            data=root/'share/karyo';data.mkdir(parents=True);(data/'session').symlink_to(SOURCE/'session')
+            config=root/'config/karyo';config.mkdir(parents=True)
+            helper=root/'prepare';helper.write_text((SOURCE/'session/desktops.in').read_text().replace('@CMAKE_INSTALL_FULL_DATADIR@',str(root/'share')));helper.chmod(0o755)
+            env=dict(os.environ,XDG_RUNTIME_DIR=str(runtime),XDG_CONFIG_HOME=str(root/'config'))
+            result=subprocess.run([str(helper)],env=env,capture_output=True,text=True,check=True)
+            generated=Path(result.stdout.strip())
+            names=['Research','Build']
+            (config/'desktops.json').write_text(json.dumps(names))
+            compositor=subprocess.Popen([sys.executable,'-c',
+                "import signal,time; signal.signal(signal.SIGHUP,lambda *a:None); print('ready',flush=True); time.sleep(60)"],stdout=subprocess.PIPE,text=True)
+            try:
+                self.assertEqual(compositor.stdout.readline().strip(),'ready')
+                subprocess.run([str(helper),'--reload'],env=dict(env,KARYO_LABWC_CONFIG=str(generated),LABWC_PID=str(compositor.pid)),capture_output=True,text=True,check=True)
+                self.assertEqual([x.text for x in ET.parse(generated/'rc.xml').findall('desktops/names/name')],names)
+            finally:
+                compositor.terminate();compositor.wait(timeout=5);compositor.stdout.close()
 
     def test_broken_preferences_do_not_block_login_or_delete_the_file(self):
         with tempfile.TemporaryDirectory() as temporary:

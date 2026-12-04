@@ -8,7 +8,7 @@ if(KARYO_BUILD_PROFILE_LOGIN)
     enable_language(CXX)
     add_subdirectory("${profile_source}/pam" "${CMAKE_CURRENT_BINARY_DIR}/profile-login")
 endif()
-foreach(operation IN ITEMS add list switch rename user-add network-info tailscale-start sync password-changed)
+foreach(operation IN ITEMS add list switch rename options user-add network-info tailscale-start sync password-changed)
     set(KARYO_PROFILE_OPERATION "${operation}")
     configure_file("${profile_source}/entrypoint.in" "${CMAKE_CURRENT_BINARY_DIR}/desktop-${operation}" @ONLY)
     install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/desktop-${operation}"
@@ -255,3 +255,11 @@ install(FILES "${profile_source}/karyo_profiles/owner_sudo.py"
     DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/karyo/profiles/karyo_profiles COMPONENT profile-owner-sudo-runtime)
 install(FILES "${profile_source}/../LICENSE" "${profile_source}/../docs/USER_WORKSPACES_DESKTOPS.md"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/karyo-profile-owner-sudo COMPONENT profile-owner-sudo-runtime)
+
+# Optional distribution-managed integration: installation is inactive. An
+# explicit administrator/image step selects the maintained password-only PAM
+# profile so generic PAM session close cannot race the journal's key retirement.
+install(FILES "${profile_source}/pam/karyo-workspace-fscrypt"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/pam-configs COMPONENT profile-encryption-runtime)
+install(FILES "${profile_source}/../docs/ENCRYPTED_WORKSPACES.md" "${profile_source}/../LICENSE"
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/karyo-profile-encryption COMPONENT profile-encryption-runtime)

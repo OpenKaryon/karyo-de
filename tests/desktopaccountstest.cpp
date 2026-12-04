@@ -54,6 +54,10 @@ void corpus()
             check(value.passwordMode() == test.value("password").toString(), "identical password mode");
             check(value.vpn() == test.value("vpn").toString(), "identical VPN mode");
             check(value.workstation() == test.value("workstation").toBool(), "identical workstation mode");
+            check(value.homeEncryption() == test.value("home_encryption").toString(QStringLiteral("none")),
+                "identical home encryption mode");
+            check(value.onLeave() == test.value("on_leave").toString(QStringLiteral("keep")),
+                "identical workspace leave mode");
         }
         else
             check(value.protectedEntry(), "invalid policy never suggests password-free entry");

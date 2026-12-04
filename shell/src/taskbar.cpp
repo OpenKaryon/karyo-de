@@ -660,6 +660,24 @@ void Taskbar::showAddDesktop()
     mode->addItem(tr("Use the owner password"), QStringLiteral("home"));
     mode->addItem(tr("Use a separate password"), QStringLiteral("separate"));
     form->addRow(tr("Password source"), mode);
+    auto *encrypt = new QCheckBox(tr("Encrypt home with the workspace password"), dialog);
+    form->addRow(encrypt);
+    auto *leave = new QComboBox(dialog);
+    leave->addItem(tr("Keep applications and VPN running"), QStringLiteral("keep"));
+    leave->addItem(tr("Close applications, VPN and encrypted storage"), QStringLiteral("close"));
+    form->addRow(tr("When leaving this workspace"), leave);
+    auto *storageNote = new QLabel(tr("Keeping applications running also keeps encrypted files unlocked. "
+        "The same password opens the workspace and its files; there is no separate recovery password."), dialog);
+    storageNote->setWordWrap(true);
+    form->addRow(storageNote);
+    connect(encrypt, &QCheckBox::toggled, dialog, [=](bool enabled) {
+        if (enabled) {
+            protect->setChecked(true);
+            mode->setCurrentIndex(1);
+        }
+        protect->setEnabled(!enabled);
+        mode->setEnabled(!enabled);
+    });
     auto passwordRow = [dialog, form](const QString &label) {
         auto *row = new QWidget(dialog);
         auto *layout = new QHBoxLayout(row);
@@ -727,7 +745,9 @@ void Taskbar::showAddDesktop()
         }
         const QString protection = protect->isChecked() ? mode->currentData().toString()
                                                         : QStringLiteral("none");
-        auto *job = m_profiles->add(label, protection, separate() ? password->text().toUtf8() : QByteArray(), homeName->text());
+        auto *job = m_profiles->add(label, protection, separate() ? password->text().toUtf8() : QByteArray(),
+                                    homeName->text(), encrypt->isChecked() ? QStringLiteral("fscrypt") : QStringLiteral("none"),
+                                    leave->currentData().toString());
         password->clear();
         confirm->clear();
         setCreating(true);

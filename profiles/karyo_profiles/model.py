@@ -129,18 +129,24 @@ class DesktopSettings:
     password: str = "none"
     vpn: str = "none"
     workstation: bool = False
+    home_encryption: str = "none"
+    on_leave: str = "keep"
 
     def __post_init__(self):
         if (not isinstance(self.password, str) or self.password not in {"none", "home", "separate"}
                 or not isinstance(self.vpn, str) or self.vpn not in {"none"}
-                or type(self.workstation) is not bool):
+                or type(self.workstation) is not bool
+                or not isinstance(self.home_encryption, str) or self.home_encryption not in {"none", "fscrypt"}
+                or not isinstance(self.on_leave, str) or self.on_leave not in {"keep", "close"}
+                or (self.home_encryption != "none" and self.password != "separate")):
             raise ValueError("Invalid desktop protection, VPN or workstation policy")
 
     @classmethod
     def parse(cls, text):
         values = {}
         allowed = {"PASSWORD": {"none", "home", "separate"}, "VPN": {"none"},
-                   "WORKSTATION": {"yes", "no"}}
+                   "WORKSTATION": {"yes", "no"},
+                   "HOME_ENCRYPTION": {"none", "fscrypt"}, "ON_LEAVE": {"keep", "close"}}
         for line in bounded_text(text).splitlines():
             line = line.partition("#")[0].strip()
             if not line:
@@ -153,7 +159,8 @@ class DesktopSettings:
                 raise ValueError("Invalid, duplicate or unsupported desktop setting")
             values[key] = value
         return cls(values.get("PASSWORD", "none"), values.get("VPN", "none"),
-                   values.get("WORKSTATION", "no") == "yes")
+                   values.get("WORKSTATION", "no") == "yes",
+                   values.get("HOME_ENCRYPTION", "none"), values.get("ON_LEAVE", "keep"))
 
     @property
     def protected(self):
@@ -163,6 +170,11 @@ class DesktopSettings:
         # Parse validates dataclass instances before they become privileged data.
         text = (f"PASSWORD={self.password}\nVPN={self.vpn}\n"
                 f"WORKSTATION={'yes' if self.workstation else 'no'}\n")
+        # Keep the byte representation of existing default policies stable.
+        if self.home_encryption != "none":
+            text += f"HOME_ENCRYPTION={self.home_encryption}\n"
+        if self.on_leave != "keep":
+            text += f"ON_LEAVE={self.on_leave}\n"
         if type(self.workstation) is not bool:
             raise ValueError("Workstation marker must be boolean")
         self.parse(text)

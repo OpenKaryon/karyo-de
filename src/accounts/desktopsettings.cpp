@@ -42,7 +42,9 @@ DesktopSettings DesktopSettings::parse(const QString &text)
         { QStringLiteral("PASSWORD"),
             { QStringLiteral("none"), QStringLiteral("home"), QStringLiteral("separate") } },
         { QStringLiteral("VPN"), { QStringLiteral("none") } },
-        { QStringLiteral("WORKSTATION"), { QStringLiteral("yes"), QStringLiteral("no") } }
+        { QStringLiteral("WORKSTATION"), { QStringLiteral("yes"), QStringLiteral("no") } },
+        { QStringLiteral("HOME_ENCRYPTION"), { QStringLiteral("none"), QStringLiteral("fscrypt") } },
+        { QStringLiteral("ON_LEAVE"), { QStringLiteral("keep"), QStringLiteral("close") } }
     };
     QHash<QString, QString> values;
     for (const auto &line : text.split(Internal::lineBreaks()))
@@ -66,6 +68,10 @@ DesktopSettings DesktopSettings::parse(const QString &text)
     result.m_password = values.value(QStringLiteral("PASSWORD"), QStringLiteral("none"));
     result.m_vpn = values.value(QStringLiteral("VPN"), QStringLiteral("none"));
     result.m_workstation = values.value(QStringLiteral("WORKSTATION")) == QLatin1String("yes");
+    result.m_homeEncryption = values.value(QStringLiteral("HOME_ENCRYPTION"), QStringLiteral("none"));
+    result.m_onLeave = values.value(QStringLiteral("ON_LEAVE"), QStringLiteral("keep"));
+    if (result.m_homeEncryption != QLatin1String("none") && result.m_password != QLatin1String("separate"))
+        result.m_valid = false;
     return result;
 }
 } // namespace Karyo::Accounts

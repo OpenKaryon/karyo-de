@@ -97,6 +97,14 @@ class ProvisionTest(unittest.TestCase):
         self.provision = AccountProvisioner(self.store, self.backend)
         self.before = self.store.ownership()
 
+    def test_encryption_requires_preflight_before_creating_account(self):
+        from karyo_profiles.encrypted_home import HomeEncryptionError
+        with patch('karyo_profiles.encrypted_home.EncryptedHomes.preflight', side_effect=HomeEncryptionError('not enabled')):
+            with self.assertRaises(HomeEncryptionError):
+                AccountProvisioner(self.store, self.backend).add(1000, 'Lab', name='lab',
+                    protection='separate', password='test-only-password', home_encryption='fscrypt')
+        self.assertNotIn('lab', self.backend.accounts.users)
+
     def test_child_creates_a_sibling_and_inherits_only_main_policy(self):
         result = self.provision.add(1001, "Тестовая среда", name="labqa", protection="home")
         self.assertEqual(result.name, "labqa")

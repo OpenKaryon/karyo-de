@@ -243,6 +243,20 @@ def recover_profiles(journal,store,*,accounts=None,sessions=None,command=None,ex
                              state_root=state_root)
     records=[r for r in journal.snapshot()["profiles"] if r["token"] not in exclude]
     for record in records:
+        # Session records can already have been removed before a controller
+        # restart. Finish encrypted-home retirement while the network receipt
+        # still retains the captured account; never retire it on a busy key.
+        with store.locked():
+            account = accounts.by_uid(record["account"]["uid"])
+            if store.settings(account.name).home_encryption == "fscrypt":
+                if asdict(account) != record["account"]:
+                    raise JournalRetained("The encrypted workspace account changed")
+                offline(account, accounts, sessions)
+                from .encrypted_home import EncryptedHomes, HomeBusy
+                try:
+                    EncryptedHomes().close(account)
+                except HomeBusy:
+                    raise JournalRetained("Encrypted workspace storage remains busy; retain its receipt") from None
         if "dns" not in record:continue
         with store.locked():
             offline(accounts.by_uid(record["account"]["uid"]),accounts,sessions)

@@ -87,4 +87,11 @@
     <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin</allow_active></defaults>
     <annotate key="org.freedesktop.policykit.exec.path">@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/desktop-user-add</annotate>
   </action>
+  <action id="org.karyo.desktops.options">
+    <description>Change workspace leave behavior</description>
+    <message>Authorization is required to change your workspace options</message>
+    <icon_name>system-users</icon_name>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/desktop-options</annotate>
+  </action>
 </policyconfig>

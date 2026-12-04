@@ -8,6 +8,24 @@ if ! karyo-lock --on-start; then
     labwc --exit
     exit 1
 fi
+# Home-backed preferences are available only after the actual unlock. Restore
+# the workspace's saved desktop names before its shell and clients start.
+if [ "${KARYO_ENCRYPTED_ENTRY:-0}" = 1 ]; then
+    profile="${XDG_CONFIG_HOME:-$HOME/.config}/karyo/session.env"
+    if [ ! -r "$profile" ]; then
+        profile="${XDG_CONFIG_HOME:-$HOME/.config}/openkaryon/session.env"
+    fi
+    if [ -r "$profile" ]; then
+        set -a
+        . "$profile"
+        set +a
+    fi
+    "$KARYO_SESSION_DESKTOPS" --reload || {
+        echo "karyo-session: could not reload unlocked workspace preferences" >&2
+        labwc --exit
+        exit 1
+    }
+fi
 # Standard directories belong to this authenticated user and their locale.
 # The native updater preserves configured/custom or disabled paths. Run it
 # before Files and ordinary clients inspect their initial directory locations.
