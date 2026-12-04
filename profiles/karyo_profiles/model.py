@@ -31,6 +31,12 @@ def label(value):
     return value
 
 
+def application_role(value):
+    if not isinstance(value, str) or re.fullmatch(r"[a-z][a-z0-9_]{0,31}", value) is None:
+        raise ValueError("An application role must be a bounded lowercase identifier")
+    return value
+
+
 def bounded_text(value):
     if not isinstance(value, str) or len(value.encode("utf-8")) > MAX_CONFIG_BYTES:
         raise ValueError("Desktop configuration is too large")
@@ -131,6 +137,7 @@ class DesktopSettings:
     workstation: bool = False
     home_encryption: str = "none"
     on_leave: str = "keep"
+    application_role: str = ""
 
     def __post_init__(self):
         if (not isinstance(self.password, str) or self.password not in {"none", "home", "separate"}
@@ -140,6 +147,10 @@ class DesktopSettings:
                 or not isinstance(self.on_leave, str) or self.on_leave not in {"keep", "close"}
                 or (self.home_encryption != "none" and self.password != "separate")):
             raise ValueError("Invalid desktop protection, VPN or workstation policy")
+        if self.application_role:
+            application_role(self.application_role)
+        elif self.application_role != "":
+            raise ValueError("Invalid application role")
 
     @classmethod
     def parse(cls, text):
@@ -155,12 +166,16 @@ class DesktopSettings:
             key, value = key.strip(), value.strip()
             if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
                 value = value[1:-1]
+            if key == "APPLICATION_ROLE" and separator and key not in values:
+                values[key] = application_role(value)
+                continue
             if not separator or key in values or key not in allowed or value not in allowed[key]:
                 raise ValueError("Invalid, duplicate or unsupported desktop setting")
             values[key] = value
         return cls(values.get("PASSWORD", "none"), values.get("VPN", "none"),
                    values.get("WORKSTATION", "no") == "yes",
-                   values.get("HOME_ENCRYPTION", "none"), values.get("ON_LEAVE", "keep"))
+                   values.get("HOME_ENCRYPTION", "none"), values.get("ON_LEAVE", "keep"),
+                   values.get("APPLICATION_ROLE", ""))
 
     @property
     def protected(self):
@@ -175,6 +190,8 @@ class DesktopSettings:
             text += f"HOME_ENCRYPTION={self.home_encryption}\n"
         if self.on_leave != "keep":
             text += f"ON_LEAVE={self.on_leave}\n"
+        if self.application_role:
+            text += f"APPLICATION_ROLE={self.application_role}\n"
         if type(self.workstation) is not bool:
             raise ValueError("Workstation marker must be boolean")
         self.parse(text)

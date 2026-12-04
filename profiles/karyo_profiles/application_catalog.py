@@ -13,7 +13,7 @@ import stat
 import sys
 import tempfile
 
-from .model import account_name, root_file
+from .model import account_name, application_role, root_file
 from .storage import ConfigStore, trusted_directory
 
 POLICY = Path("/etc/karyo/application-roles.json")
@@ -48,9 +48,12 @@ def parse(text):
             raise ValueError("Too many application-role entries")
         for name, roles in entries.items():
             desktop_id(name)
-            if (not isinstance(roles, list) or any(not isinstance(v, str) or v not in ROLES for v in roles)
-                    or len(set(roles)) != len(roles)):
-                raise ValueError("Application roles must select home and/or work")
+            if not isinstance(roles, list) or len(roles) > 32:
+                raise ValueError("Application roles must be a bounded list")
+            for role in roles:
+                application_role(role)
+            if len(set(roles)) != len(roles):
+                raise ValueError("Application roles must not contain duplicates")
     return value
 
 
@@ -68,15 +71,17 @@ def load(path=POLICY):
 
 def role_for(store, login):
     account_name(login)
-    if store.settings(login).workstation:
+    settings = store.settings(login)
+    if settings.application_role:
+        return application_role(settings.application_role)
+    if settings.workstation:
         return "work"
     family = store.ownership().family(login)
     return "home" if any(store.settings(name).workstation for name in family) else None
 
 
 def view(policy, role):
-    if role not in ROLES:
-        raise ValueError("Unknown application role")
+    application_role(role)
     return {"role": role, **{key: sorted(name for name, roles in policy[key].items() if role not in roles)
                              for key in ("applications", "autostart")}}
 
@@ -123,10 +128,11 @@ def check_cache(path, plan):
 
 
 def publish(runtime, plan):
-    if (set(plan) != {"role", "applications", "autostart"} or plan["role"] not in ROLES
+    if (set(plan) != {"role", "applications", "autostart"}
             or any(not isinstance(plan[key], list) or len(plan[key]) > 256
                    for key in ("applications", "autostart"))):
         raise ValueError("Invalid application catalog view")
+    application_role(plan['role'])
     for key in ("applications", "autostart"):
         for name in plan[key]:
             desktop_id(name)

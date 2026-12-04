@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QSet>
 #include <QStringList>
+#include <QRegularExpression>
 #include <pwd.h>
 #include <unistd.h>
 namespace Karyo::Accounts
@@ -58,6 +59,11 @@ DesktopSettings DesktopSettings::parse(const QString &text)
         if (value.size() >= 2 && value.front() == value.back()
             && (value.front() == QLatin1Char('"') || value.front() == QLatin1Char('\'')))
             value = value.mid(1, value.size() - 2);
+        if (key == QLatin1String("APPLICATION_ROLE") && separator >= 0 && !values.contains(key)
+            && QRegularExpression(QStringLiteral("\\A[a-z][a-z0-9_]{0,31}\\z")).match(value).hasMatch()) {
+            values.insert(key, value);
+            continue;
+        }
         if (separator < 0 || values.contains(key) || !allowed.value(key).contains(value))
         {
             result.m_valid = false;
@@ -68,6 +74,7 @@ DesktopSettings DesktopSettings::parse(const QString &text)
     result.m_password = values.value(QStringLiteral("PASSWORD"), QStringLiteral("none"));
     result.m_vpn = values.value(QStringLiteral("VPN"), QStringLiteral("none"));
     result.m_workstation = values.value(QStringLiteral("WORKSTATION")) == QLatin1String("yes");
+    result.m_applicationRole = values.value(QStringLiteral("APPLICATION_ROLE"));
     result.m_homeEncryption = values.value(QStringLiteral("HOME_ENCRYPTION"), QStringLiteral("none"));
     result.m_onLeave = values.value(QStringLiteral("ON_LEAVE"), QStringLiteral("keep"));
     if (result.m_homeEncryption != QLatin1String("none") && result.m_password != QLatin1String("separate"))

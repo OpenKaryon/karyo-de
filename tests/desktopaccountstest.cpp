@@ -54,6 +54,7 @@ void corpus()
             check(value.passwordMode() == test.value("password").toString(), "identical password mode");
             check(value.vpn() == test.value("vpn").toString(), "identical VPN mode");
             check(value.workstation() == test.value("workstation").toBool(), "identical workstation mode");
+            check(value.applicationRole() == test.value("application_role").toString(), "identical application role");
             check(value.homeEncryption() == test.value("home_encryption").toString(QStringLiteral("none")),
                 "identical home encryption mode");
             check(value.onLeave() == test.value("on_leave").toString(QStringLiteral("keep")),

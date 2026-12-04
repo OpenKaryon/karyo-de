@@ -40,6 +40,18 @@ class RolePolicyTest(unittest.TestCase):
         self.assertIsNone(catalog.role_for(store, "other"))
         self.assertIsNone(catalog.role_for(Store(False), "main"))
 
+    def test_additional_workspace_has_an_explicit_independent_catalog(self):
+        from unittest.mock import patch
+        store = Store()
+        selected = DesktopSettings(password='separate', application_role='lab')
+        with patch.object(store, 'settings', return_value=selected):
+            self.assertEqual(catalog.role_for(store, 'labqa'), 'lab')
+        self.assertFalse(selected.workstation)
+        policy = catalog.parse(json.dumps(dict(SAMPLE, applications={**SAMPLE['applications'], 'lab.desktop':['lab']})))
+        self.assertIn('work.desktop', catalog.view(policy, 'lab')['applications'])
+        self.assertIn('home.desktop', catalog.view(policy, 'lab')['applications'])
+        self.assertNotIn('lab.desktop', catalog.view(policy, 'lab')['applications'])
+
     def test_common_apps_and_role_autostart_have_independent_policy(self):
         policy = catalog.parse(json.dumps(SAMPLE))
         self.assertEqual(catalog.view(policy, "home"),
@@ -50,7 +62,7 @@ class RolePolicyTest(unittest.TestCase):
     def test_invalid_or_command_like_policy_never_becomes_a_view(self):
         for change in ({"version": True}, {"version": 2}, {"extra": "command"},
                        {"applications": {"../escape.desktop": ["home"]}},
-                       {"applications": {"bad.desktop": ["admin"]}},
+                       {"applications": {"bad.desktop": ["invalid role"]}},
                        {"applications": {"bad.desktop": ["home", "home"]}},
                        {"applications": {"bad.desktop": [["home"]]}},
                        {"applications": {"bad.desktop": "home"}},

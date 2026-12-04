@@ -212,3 +212,13 @@ lost its QtTest slot marker; that empty run is not acceptance evidence. The
 corrected harness requires all expected slots and records ten passing Qt cases
 with no skips on each base. Full current CTest has 31 entries; installed-package
 and real graphical VM checks remain to be completed.
+
+## Additional workspace catalogs
+
+An administrator can set `APPLICATION_ROLE=lab` in one workspace policy and list
+`lab` among an application's visibility roles. Role identifiers use lowercase
+letters, digits and underscores, up to 32 characters. An explicit role overrides
+the legacy Home/Work visibility selection without setting the workstation marker
+or granting any network, service or account privilege. This is a per-session
+application catalog, not a package-per-user database or an execution permission
+boundary. Without an explicit role, existing Home/Work behavior remains unchanged.

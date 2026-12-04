@@ -76,6 +76,9 @@
     {"text": "\ufeffPASSWORD=home", "valid": false},
     {"text": "PASSWORD=separate\nHOME_ENCRYPTION=fscrypt\nON_LEAVE=close\n", "valid": true, "password": "separate", "vpn": "none", "workstation": false, "home_encryption": "fscrypt", "on_leave": "close"},
     {"text": "HOME_ENCRYPTION=fscrypt\n", "valid": false},
-    {"text": "ON_LEAVE=unknown\n", "valid": false}
+    {"text": "ON_LEAVE=unknown\n", "valid": false},
+    {"text": "PASSWORD=separate\nAPPLICATION_ROLE=lab", "valid": true, "password": "separate", "vpn": "none", "workstation": false, "application_role": "lab"},
+    {"text": "APPLICATION_ROLE=invalid role", "valid": false},
+    {"text": "APPLICATION_ROLE=lab\nAPPLICATION_ROLE=home", "valid": false}
   ]
 }

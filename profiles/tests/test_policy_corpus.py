@@ -27,5 +27,6 @@ class PolicyCorpusTest(unittest.TestCase):
                                      (case["password"],case["vpn"],case["workstation"]))
                     self.assertEqual(value.home_encryption, case.get("home_encryption", "none"))
                     self.assertEqual(value.on_leave, case.get("on_leave", "keep"))
+                    self.assertEqual(value.application_role, case.get("application_role", ""))
 
 if __name__ == "__main__": unittest.main()

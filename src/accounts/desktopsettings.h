@@ -17,6 +17,7 @@ public:
     bool protectedEntry() const { return !m_valid || m_password != QLatin1String("none"); }
     QString passwordMode() const { return m_password; }
     QString vpn() const { return m_vpn; }
+    QString applicationRole() const { return m_applicationRole; }
     QString homeEncryption() const { return m_homeEncryption; }
     QString onLeave() const { return m_onLeave; }
     bool workstation() const { return m_workstation; }
@@ -28,5 +29,6 @@ private:
     bool m_workstation = false;
     QString m_homeEncryption = QStringLiteral("none");
     QString m_onLeave = QStringLiteral("keep");
+    QString m_applicationRole;
 };
 } // namespace Karyo::Accounts
