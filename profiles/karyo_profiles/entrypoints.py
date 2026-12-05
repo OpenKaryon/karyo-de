@@ -135,6 +135,14 @@ def execute(operation, arguments, *, environment=None, store=None):
         return list_desktops(arguments, environment=environment, store=store)
     if operation == "switch":
         return switch_existing(arguments, environment=environment, store=store)
+    if operation == 'service-start':
+        from .service_declaration import identifier
+        parser = argparse.ArgumentParser(prog='karyo-workspace-service-start', allow_abbrev=False)
+        parser.add_argument('id', type=identifier)
+        args = parser.parse_args(arguments)
+        authorized_caller(environment)
+        if not runtime_enabled():raise DesktopStopped('The desktop network owner is not enabled')
+        return host_request({'version': 1, 'operation': 'service-start', 'id': args.id})
     if operation in {'network-info', 'tailscale-start'}:
         if operation == 'network-info':return network_info(arguments, environment=environment)
         if arguments:raise ValueError('The stock service helper accepts no arguments')

@@ -7,7 +7,7 @@ from .network_info import namespace, resolver
 from .services import host_controller
 
 
-def activate(peer, registry, store, accounts):
+def activate(peer, registry, store, accounts, *, identifier=None):
     host_controller()
     if registry.store is not store or not store._locked:
         raise PermissionError('Stock service activation requires the owner lock')
@@ -18,6 +18,12 @@ def activate(peer, registry, store, accounts):
     if len(matches) != 1 or accounts.by_uid(account.uid) != account:
         raise PermissionError('No unique managed workspace belongs to this caller')
     scope = matches[0]
+    definition = None
+    if identifier is not None:
+        from .service_declaration import load
+        definition = load(identifier)
+        if definition.workstation_only and not store.settings(account.name).workstation:
+            raise PermissionError('This installed service is restricted to the configured workstation workspace')
     login = scope.login() if getattr(scope, 'is_main', False) else scope.graph.identity.login
     current = scope.manager.sessions.get(login.id)
     if (current is None or current.locked or not current.active
@@ -34,10 +40,16 @@ def activate(peer, registry, store, accounts):
         raise PermissionError('The service caller has another resolver view')
     with namespace(path='/proc/' + str(peer.identity.pid) + '/ns/net', expected=scope.network.network.identity):
         scope.verify_consumers()
-        stock = scope.network_service.ensure_stock()
+        stock = (scope.network_service.ensure_stock(definition) if definition is not None
+                 else scope.network_service.ensure_stock())
         scope.verify_consumers()
         if peer.verify() != account:raise PermissionError('The stock service caller changed')
         unit = stock.scope.unit.identity
-        return {'version': 1, 'socket': str(stock.scope.socket),
-                'node': list(stock.scope.socket_identity), 'pid': unit.pid,
-                'gid': stock.scope.files.plan.gid}
+        result = {'version': 1, 'socket': str(stock.scope.socket),
+                  'node': list(stock.scope.socket_identity), 'pid': unit.pid,
+                  'gid': stock.scope.files.plan.gid}
+        if definition is not None:
+            from .service_declaration import load
+            load(identifier, expected=definition.digest)
+            result['service'] = definition.identifier
+        return result

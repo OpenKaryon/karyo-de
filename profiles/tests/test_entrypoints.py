@@ -172,7 +172,7 @@ class DesktopControlEntrypointTest(unittest.TestCase):
                          {'allow_any':'no','allow_inactive':'no','allow_active':'auth_self_keep'})
         actions=[action for action in actions if action not in workers]
         self.assertEqual({value.attrib["id"] for value in actions},
-                         {"org.karyo.desktops." + role for role in ("add", "list", "switch", "network-info", "rename", "options", "user-add", "tailscale-start")})
+                         {"org.karyo.desktops." + role for role in ("add", "list", "switch", "network-info", "rename", "options", "user-add", "tailscale-start", "service-start")})
         for action in actions:
             role = action.attrib["id"].rsplit(".", 1)[1]
             paths = [item.text for item in action.findall("annotate")

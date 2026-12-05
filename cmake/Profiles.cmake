@@ -8,7 +8,7 @@ if(KARYO_BUILD_PROFILE_LOGIN)
     enable_language(CXX)
     add_subdirectory("${profile_source}/pam" "${CMAKE_CURRENT_BINARY_DIR}/profile-login")
 endif()
-foreach(operation IN ITEMS add list switch rename options user-add network-info tailscale-start sync password-changed)
+foreach(operation IN ITEMS add list switch rename options user-add network-info tailscale-start service-start sync password-changed)
     set(KARYO_PROFILE_OPERATION "${operation}")
     configure_file("${profile_source}/entrypoint.in" "${CMAKE_CURRENT_BINARY_DIR}/desktop-${operation}" @ONLY)
     install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/desktop-${operation}"
@@ -263,3 +263,7 @@ install(FILES "${profile_source}/pam/karyo-workspace-fscrypt"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/pam-configs COMPONENT profile-encryption-runtime)
 install(FILES "${profile_source}/../docs/ENCRYPTED_WORKSPACES.md" "${profile_source}/../LICENSE"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/karyo-profile-encryption COMPONENT profile-encryption-runtime)
+
+configure_file("${profile_source}/service-client.in" "${CMAKE_CURRENT_BINARY_DIR}/karyo-workspace-service" @ONLY)
+install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-workspace-service"
+    DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT profile-runtime)

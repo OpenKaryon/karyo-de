@@ -13,11 +13,20 @@ PHASES = {'state-prepare', 'service-start', 'operator-prepare', 'service-stop'}
 
 
 def validate_stock(value):
-    if not isinstance(value, dict) or set(value) != {'tailscale'}:
+    if not isinstance(value, dict) or set(value) not in ({'tailscale'}, {'registered'}):
         raise ValueError('Unsupported stock service collection')
-    record = value['tailscale']
-    if not isinstance(record, dict) or set(record) != {'pending', 'state', 'unit', 'socket'}:
+    kind = next(iter(value))
+    record = value[kind]
+    fields = {'pending', 'state', 'unit', 'socket'}
+    if kind == 'registered':fields |= {'declaration', 'digest'}
+    if not isinstance(record, dict) or set(record) != fields:
         raise ValueError('Invalid stock service receipt')
+    if kind == 'registered':
+        from .service_declaration import identifier
+        identifier(record['declaration'])
+        import re
+        if not isinstance(record['digest'], str) or re.fullmatch('[a-f0-9]{64}', record['digest']) is None:
+            raise ValueError('Invalid registered service digest')
     pending, state, unit, endpoint = (record[key] for key in ('pending', 'state', 'unit', 'socket'))
     if pending is not None and (not isinstance(pending, str) or pending not in PHASES):
         raise ValueError('Invalid stock service transition')
@@ -42,25 +51,43 @@ def receipt(scope):
 
 
 class StockService:
-    def __init__(self, owner):
+    def __init__(self, owner, definition=None):
         self.owner = owner
-        self.scope = TailscaleScope(owner.dns, state_root=owner.scope.state.path.parent.parent)
+        if definition is None:
+            existing = owner.journal.record(owner.token)['network_service'].get('stock', {})
+            if 'registered' in existing:
+                from .service_declaration import load
+                value = existing['registered']
+                definition = load(value['declaration'], expected=value['digest'])
+        self.definition = definition
+        self.kind = 'tailscale' if definition is None else 'registered'
+        self.scope = self.new_scope()
+
+    def new_scope(self):
+        root = self.owner.scope.state.path.parent.parent
+        if self.definition is None:
+            return TailscaleScope(self.owner.dns, state_root=root)
+        from .registered_service import RegisteredScope
+        return RegisteredScope(self.owner.dns, self.definition, state_root=root)
 
     def record(self):
-        return self.owner.journal.record(self.owner.token)['network_service']['stock']['tailscale']
+        return self.owner.journal.record(self.owner.token)['network_service']['stock'][self.kind]
 
     def update(self, **changes):
-        self.owner.update(stock={'tailscale': dict(self.record(), **changes)})
+        self.owner.update(stock={self.kind: dict(self.record(), **changes)})
 
     @classmethod
-    def start(cls, owner):
+    def start(cls, owner, definition=None):
         owner.verify()
         value = owner.journal.record(owner.token)
         if 'stock' in value['network_service'] or 'provider' in value or value.get('workers'):
             raise JournalRetained('Another VPN worker already owns this workspace')
-        result = cls(owner)
+        result = cls(owner, definition)
         result.scope.preflight()
-        owner.update(stock={'tailscale': {'pending': 'state-prepare', 'state': None, 'unit': None, 'socket': None}})
+        value = {'pending': 'state-prepare', 'state': None, 'unit': None, 'socket': None}
+        if definition is not None:
+            value.update(declaration=definition.identifier, digest=definition.digest)
+        owner.update(stock={result.kind: value})
         try:
             result.scope.prepare_state()
             result.update(pending='service-start', state=state_receipt(result.scope.state))
@@ -82,7 +109,7 @@ class StockService:
         result = cls(owner)
         try:
             value = result.record()
-            validate_stock({'tailscale': value})
+            validate_stock({result.kind: value})
             if value['pending'] == 'state-prepare':
                 raise JournalRetained('Unacknowledged stock state preparation requires review')
             scope, unit = result.scope, result.scope.unit
@@ -146,7 +173,7 @@ class StockService:
             self.scope.preflight()
             self.update(pending='service-start', unit=None, socket=None)
             self.scope.release_handles()
-            self.scope = TailscaleScope(self.owner.dns, state_root=self.owner.scope.state.path.parent.parent)
+            self.scope = self.new_scope()
             restore_state(self.scope.state, self.record()['state'])
             self.launch()
         elif value['pending'] == 'operator-prepare':
@@ -168,4 +195,5 @@ class StockService:
         value.pop('stock')
         before = self.owner.journal.record(self.owner.token)
         self.owner.journal.change(before, dict(before, network_service=value))
+        if self.owner.stock is self:self.owner.stock = None
         self.scope.release_handles()

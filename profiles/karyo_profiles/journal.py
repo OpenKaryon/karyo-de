@@ -275,13 +275,15 @@ class RuntimeJournal:
 
     def validate(self, data):
         if (not isinstance(data, dict) or set(data) != {"schema", "boot", "lock", "profiles"}
-                or type(data["schema"]) is not int or not 1 <= data["schema"] <= 22 or data["boot"] != self.boot
+                or type(data["schema"]) is not int or not 1 <= data["schema"] <= 23 or data["boot"] != self.boot
                 or data["lock"] != list(self.lock_identity)
                 or not isinstance(data["profiles"], list) or len(data["profiles"]) > 64):
             raise JournalRetained("Unsupported or foreign-boot host journal requires review")
         names, uids, tokens = set(), set(), set()
         for record in data["profiles"]:
             validate_record(record)
+            if 'registered' in record.get('network_service', {}).get('stock', {}) and data['schema'] < 23:
+                raise ValueError('Declared workspace services require journal schema 23')
             if 'stock' in record.get('network_service', {}) and data['schema'] < 22:
                 raise ValueError('Stock workspace services require journal schema 22')
             if any(login.get('stock_clients') for login in (record.get('session', {}), record.get('main_login', {}))) and data['schema'] < 22:
@@ -454,6 +456,7 @@ class RuntimeJournal:
         if replacement is not None and 'network_service' in replacement:
             data['schema'] = max(data['schema'],13)
             if 'stock' in replacement['network_service']:data['schema'] = max(data['schema'],22)
+            if 'registered' in replacement['network_service'].get('stock', {}):data['schema'] = max(data['schema'],23)
             if 'clients' in replacement['network_service']:data['schema'] = max(data['schema'],18)
             from .journal_network_service_record import RESTART_PHASES
             if replacement['network_service']['pending'] in RESTART_PHASES:data['schema'] = max(data['schema'],19)

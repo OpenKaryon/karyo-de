@@ -70,6 +70,9 @@ def operation(packet):
         raise ValueError("Unsupported desktop protocol version")
     if packet.get("operation") in ("list", "network-info", "tailscale-start") and set(packet) == {"version", "operation"}:
         return packet['operation'], None
+    if packet.get("operation") == "service-start" and set(packet) == {"version", "operation", "id"}:
+        from .service_declaration import identifier
+        return 'service-start', identifier(packet['id'])
     if packet.get("operation") == "switch" and set(packet) == {"version", "operation", "name"}:
         return "switch", account_name(packet["name"])
     raise ValueError("Unsupported desktop operation or fields")
@@ -99,9 +102,10 @@ class HostDispatcher:
             if name == "list":
                 with self.store.locked():
                     result = listing(caller.verify(), self.store, self.accounts, self.sessions)
-            elif name == 'tailscale-start':
+            elif name in ('tailscale-start', 'service-start'):
                 if self.stock_start is None:raise DesktopStopped('The desktop network owner is unavailable')
-                with self.store.locked():result = self.stock_start(caller)
+                with self.store.locked():
+                    result = self.stock_start(caller) if name == 'tailscale-start' else self.stock_start(caller, target)
             elif name == 'network-info':
                 if self.network_info is None:
                     raise DesktopStopped('The desktop network owner is unavailable')
@@ -235,7 +239,7 @@ def main():
             from .network_info import describe
             dispatcher.network_info=lambda peer: describe(peer,registry,dispatcher.store,dispatcher.accounts)
             from .stock_activation import activate
-            dispatcher.stock_start=lambda peer: activate(peer,registry,dispatcher.store,dispatcher.accounts)
+            dispatcher.stock_start=lambda peer, identifier=None: activate(peer,registry,dispatcher.store,dispatcher.accounts,identifier=identifier)
             dispatcher.switcher = lambda store, **options: RuntimeSwitcher(store, registry=registry, **options)
             workers = None
             try:

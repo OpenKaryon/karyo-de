@@ -145,13 +145,17 @@ class JournalNetworkService:
             self.stock = StockService.restore(self)
         return self.stock
 
-    def ensure_stock(self):
+    def ensure_stock(self, definition=None):
         self.verify()
         current = self.stock_service()
         if current is None:
             from .stock_services import StockService
-            self.stock = StockService.start(self)
+            self.stock = StockService.start(self, definition) if definition is not None else StockService.start(self)
         else:
+            wanted = None if definition is None else (definition.identifier, definition.digest)
+            actual = None if current.definition is None else (current.definition.identifier, current.definition.digest)
+            if wanted != actual:
+                raise JournalRetained('Another VPN service already owns this workspace')
             current.resume()
         return self.stock
 

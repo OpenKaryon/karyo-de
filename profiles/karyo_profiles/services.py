@@ -80,6 +80,7 @@ PROGRAMS = {"dns-bus": "/usr/bin/dbus-daemon",
             "dns-resolver": "/usr/lib/systemd/systemd-resolved",
             "network-manager": "/usr/sbin/NetworkManager",
             "tailscale": "/usr/sbin/tailscaled",
+            "registered-service": None,
             "host-bus": "/usr/bin/xdg-dbus-proxy"}
 PROPERTIES = frozenset(("User", "Group", "RuntimeDirectory", "RuntimeDirectoryMode",
     "NoNewPrivileges", "PrivateTmp", "NetworkNamespacePath", "Environment",
@@ -106,7 +107,7 @@ def program_identity(program):
 
 class OwnedUnit:
     def __init__(self, store, spec, role, uid, command=None, *, network=None,
-                 process=None, host_guard=host_controller):
+                 process=None, host_guard=host_controller, declared_program=None):
         if not isinstance(spec, NetworkSpec) or role not in PROGRAMS:
             raise ValueError("Invalid private service identity")
         if type(uid) is not int:raise ValueError('Invalid private service account')
@@ -120,7 +121,15 @@ class OwnedUnit:
             raise ValueError("Invalid private service namespace identity")
         self.store, self.spec, self.role, self.uid = store, spec, role, uid
         self.name = "karyo-" + role + "-" + spec.token + ".service"
-        self.program = PROGRAMS[role]
+        if role == 'registered-service':
+            if not isinstance(declared_program, str):
+                raise ValueError('A registered service requires its fixed installed executable')
+            program_identity(declared_program)
+            self.program = declared_program
+        else:
+            if declared_program is not None:
+                raise ValueError('A fixed built-in service cannot override its executable')
+            self.program = PROGRAMS[role]
         self.command = NetworkCommand() if command is None else command
         self.process = NativeProcess() if process is None else process
         self.host_guard, self.network = host_guard, network

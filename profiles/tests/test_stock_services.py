@@ -79,6 +79,20 @@ class StockJournal(WorkerRecoveryTest):
         stock['unit']=proof()
         with self.assertRaises(ValueError):validate_stock({'tailscale':stock})
 
+    def test_closed_stock_is_removed_from_the_live_owner_cache(self):
+        owner = self.owner(); owner.update(stock={'tailscale': self.stock_receipt()})
+        stock = object.__new__(StockService); stock.owner = owner; stock.kind = 'tailscale'
+        stock.scope = Mock(); stock.scope.unit.closed = True
+        stock.scope.unit.info.return_value = {'LoadState': 'not-found'}
+        stock.scope.directory = Path('/nonexistent-karyo-stock-fixture')
+        owner.stock = stock
+        with patch('karyo_profiles.stock_services.state_receipt', return_value=stock.record()['state']):
+            stock.close()
+        self.assertIsNone(owner.stock)
+        self.assertIsNone(owner.stock_service())
+        self.assertNotIn('stock', self.journal.record(self.token)['network_service'])
+        stock.scope.release_handles.assert_called_once()
+
     def test_stock_retirement_precedes_the_base_worker(self):
         owner = self.owner();owner.update(stock={'tailscale':self.stock_receipt()})
         before=self.journal.record(self.token);after=deepcopy(before);after.pop('main_login');self.journal.change(before,after)

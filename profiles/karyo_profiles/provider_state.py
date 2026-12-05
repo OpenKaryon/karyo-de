@@ -3,6 +3,7 @@
 from dataclasses import asdict
 import json
 import os
+import re
 from pathlib import Path
 import stat
 
@@ -15,7 +16,8 @@ STATE_ROOT = Path("/var/lib/karyo/profile-vpn")
 
 class ProviderState:
     def __init__(self, files, kind, root=STATE_ROOT):
-        if kind not in {"network-manager", "tailscale"}:
+        if kind not in {"network-manager", "tailscale"} and (not isinstance(kind, str)
+                or re.fullmatch(r'service_[0-9a-f]{24}', kind) is None):
             raise ValueError("Unsupported managed network service state")
         self.files = files
         self.account = files.accounts.by_uid(files.network.spec.uid)
