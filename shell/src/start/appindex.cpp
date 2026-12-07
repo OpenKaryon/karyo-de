@@ -27,7 +27,7 @@ namespace {
 
 // Start's pinned grid in KaryonStart.dc.html; apps that are not installed are skipped.
 const QStringList DefaultPinned = {
-    QStringLiteral("openkaryon-files.desktop"),     QStringLiteral("chromium.desktop"),
+    QStringLiteral("karyo-files.desktop"),          QStringLiteral("chromium.desktop"),
     QStringLiteral("karyo-terminal.desktop"),
     QStringLiteral("openkaryon-terminal.desktop"),  QStringLiteral("karyo-editor.desktop"), QStringLiteral("openkaryon-editor.desktop"),
     QStringLiteral("openkaryon-appcenter.desktop"), QStringLiteral("karyo-monitor.desktop"), QStringLiteral("openkaryon-monitor.desktop"),
