@@ -18,3 +18,4 @@ endif()
 
 add_subdirectory("${vmware_source}/shared-folders" "${CMAKE_CURRENT_BINARY_DIR}/vmware-shared-folders")
 add_subdirectory("${vmware_source}/vmblock" "${CMAKE_CURRENT_BINARY_DIR}/vmware-shutdown")
+add_subdirectory("${vmware_source}/control" "${CMAKE_CURRENT_BINARY_DIR}/vmware-control")

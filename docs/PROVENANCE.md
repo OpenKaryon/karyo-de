@@ -883,3 +883,12 @@ distribution's unmodified LibVNCClient; test servers link LibVNCServer. These
 upstream libraries retain their own licenses and notices and are not vendored.
 The native pointer fixture reuses the repository's existing generic Wayland
 test helper and MIT protocol definition. It is not part of the installed viewer.
+
+## Explicit VMware exchange control
+
+The CLI, session capture, pidfd process control and recovery tests are original
+GPL-3.0-or-later code. Strict vmblock mount selection and pinned FUSE abort follow
+this repository's existing shutdown guard contract. Vendor tools remain
+distribution packages and are not modified or vendored by this component.
+Upstream notification-read behavior is referenced in the control README as
+diagnostic context, not copied implementation or an established incident cause.

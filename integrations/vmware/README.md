@@ -127,3 +127,12 @@ The adapted source checks pass sixteen ordinary cases on Debian and Ubuntu,
 including coordinator ownership behavior, diagnostics and shutdown selection.
 Both native CMake installations and systemd unit verification pass. Actual
 blocked-request shutdown and package lifecycle have separate acceptance records.
+
+## Explicit exchange recovery
+
+The independent [control component](control/README.md) provides `karyo-vmware`
+status, doctor, start, stop and restart commands. It supports the native Karyo
+coordinator without replacing vendor tools.
+Recovery requires sudo and captures the original unlocked graphical identity;
+it does not relaunch the desktop or make the ordinary coordinator privileged.
+Reports deliberately exclude clipboard payload and file names.

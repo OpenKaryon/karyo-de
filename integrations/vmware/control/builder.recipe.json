@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "source": {"path": "../../.."},
+  "package": {
+    "name": "karyo-vmware-control",
+    "version": "0.1.0-1",
+    "architecture": "amd64",
+    "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
+    "description": "Explicit Karyo VMware clipboard and file-transfer recovery",
+    "section": "admin",
+    "depends": ["python3 (>= 3.9)", "open-vm-tools-desktop", "systemd", "util-linux", "sudo"]
+  },
+  "build": {
+    "directory": "integrations/vmware/control",
+    "component": "vmware-control-runtime"
+  }
+}
