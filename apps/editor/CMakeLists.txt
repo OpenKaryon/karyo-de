@@ -1,3 +1,5 @@
+include(GNUInstallDirs)
+
 add_library(karyo-editor-buffer STATIC src/buffer.cpp src/buffer.h)
 target_link_libraries(karyo-editor-buffer PUBLIC Qt6::Widgets)
 target_include_directories(karyo-editor-buffer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
