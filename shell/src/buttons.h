@@ -62,10 +62,13 @@ class DockButton : public ShellButton
     Q_OBJECT
 public:
     enum class State { Idle, Running, Focused };
+    enum class FileDropState { None, Accept, Reject };
 
     explicit DockButton(const AppStyle &style, QWidget *parent = nullptr);
     void setState(State state);
     State state() const { return m_state; }
+    void setFileDropState(FileDropState state);
+    FileDropState fileDropState() const { return m_fileDropState; }
     void setBadge(int count, bool attention = false);
     int badgeCount() const { return m_badgeCount; }
     QString badgeText() const { return m_badgeCount > 0 ? QString::number(m_badgeCount) : QString(); }
@@ -81,6 +84,7 @@ protected:
 
 private:
     void endFileDrag();
+    FileDropState m_fileDropState = FileDropState::None;
     bool m_fileDragOver = false;
     QTimer m_fileDragTimer;
     QPointer<QWindow> m_fileDragWindow;

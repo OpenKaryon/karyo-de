@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 
-def run_native(binary, output, prefix='temporary-desktop-', session_bus=False):
+def run_native(binary, output, prefix='temporary-desktop-', session_bus=False, arguments=()):
     binary, output = Path(binary).resolve(), Path(output).resolve()
     source = Path(__file__).resolve().parents[1]
     output.mkdir(parents=True, exist_ok=True)
@@ -47,6 +47,7 @@ def run_native(binary, output, prefix='temporary-desktop-', session_bus=False):
                 time.sleep(.05)
             env.update(LABWC_PID=str(process.pid), KARYO_LABWC_CONFIG=configuration)
             command = ['dbus-run-session', '--', str(binary)] if session_bus else [str(binary)]
+            command.extend(arguments)
             result = subprocess.run(command, env=env, capture_output=True, timeout=60)
             (run / 'probe.log').write_bytes(result.stdout + result.stderr)
             assert result.returncode == 0, 'Native temporary desktop probe failed: ' + str(run)

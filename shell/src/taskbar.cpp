@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "integrations.h"
 #include "taskbar.h"
+#include "taskbarfiledrop.h"
 #include <QRegularExpression>
 #include <QInputDialog>
 
@@ -122,13 +123,38 @@ Taskbar::Taskbar(QScreen *screen, ToplevelManager *toplevels, TrayHost *tray,
 {
     setAttribute(Qt::WA_TranslucentBackground);
     setWindowTitle(QStringLiteral("karyo-taskbar"));
-    // Register the window for drag events, while leaving its drop handlers
-    // rejecting data. App buttons observe native hover without claiming a drop.
+    // Native hover and copy-only Open With share the window drag stream.
     setAcceptDrops(true);
     LayerSurface::configure(this, screen, LayerSurface::LayerTop,
                             LayerSurface::AnchorBottom | LayerSurface::AnchorLeft
                                 | LayerSurface::AnchorRight,
                             BarHeight);
+    auto *fileDrop = new TaskbarFileDrop(this, [this](QPoint position) -> std::optional<DesktopEntry> {
+        for (const auto &slot : m_slots) {
+            if (slot.button && slot.button->isVisible() && slot.button->isEnabled()
+                && slot.button->geometry().contains(position)) return slot.entry;
+        }
+        return std::nullopt;
+    });
+    connect(fileDrop, &TaskbarFileDrop::feedbackChanged, this, [this](QPoint position, bool accepts) {
+        for (const auto &slot : m_slots) {
+            if (!slot.button) continue;
+            const bool over = slot.button->isVisible() && slot.button->isEnabled()
+                && slot.button->geometry().contains(position);
+            slot.button->setFileDropState(!over ? DockButton::FileDropState::None
+                : accepts ? DockButton::FileDropState::Accept : DockButton::FileDropState::Reject);
+        }
+    });
+    connect(fileDrop, &TaskbarFileDrop::feedbackCleared, this, [this] {
+        for (const auto &slot : m_slots)
+            if (slot.button) slot.button->setFileDropState(DockButton::FileDropState::None);
+    });
+    connect(fileDrop, &TaskbarFileDrop::dispatchFailed, this, [this](const QString &name) {
+        auto *message = new QMessageBox(QMessageBox::Warning, tr("Open file"),
+            tr("Could not start %1 to open the dropped files.").arg(name), QMessageBox::Ok, this);
+        message->setAttribute(Qt::WA_DeleteOnClose);
+        message->open();
+    });
     setFixedHeight(BarHeight);
     resize(screen->size().width(), BarHeight);
 
@@ -234,6 +260,8 @@ Taskbar::Taskbar(QScreen *screen, ToplevelManager *toplevels, TrayHost *tray,
 
 Taskbar::~Taskbar()
 {
+    // Stop native feedback before QWidget tears down the window and our slots.
+    delete findChild<TaskbarFileDrop *>();
     // These layer-shell toplevels have no QWidget parent. Shared service/model
     // objects belong to the application and deliberately survive this panel.
     delete m_startMenu.data();

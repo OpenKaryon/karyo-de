@@ -15,6 +15,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/ProfileControl.cmake)
 set(shell_dir "${PROJECT_SOURCE_DIR}/shell/src")
 add_library(karyo-shell-core STATIC
     ${shell_dir}/buttons.cpp ${shell_dir}/buttons.h
+    ${shell_dir}/taskbarfiledrop.cpp ${shell_dir}/taskbarfiledrop.h
     ${shell_dir}/flyout.cpp ${shell_dir}/flyout.h
     ${shell_dir}/layersurface.cpp ${shell_dir}/layersurface.h
     ${shell_dir}/networkstatus.cpp ${shell_dir}/networkstatus.h
@@ -25,6 +26,14 @@ add_library(karyo-shell-core STATIC
 target_include_directories(karyo-shell-core PUBLIC ${shell_dir} ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(karyo-shell-core PUBLIC karyo-desktop-accounts Karyo::Style karyo-file-presentation karyo-file-operations karyo-toplevels karyo-wifi Qt6::DBus Qt6::WaylandClient LayerShellQt::Interface)
 target_link_libraries(karyo-shell-core PRIVATE Qt6::WaylandClientPrivate)
+# Qt 6.8 data-device headers include their private global header by basename.
+get_target_property(wayland_includes Qt6::WaylandClient INTERFACE_INCLUDE_DIRECTORIES)
+get_target_property(wayland_version Qt6::WaylandClientPrivate _qt_package_version)
+find_path(wayland_private_leaf qtwaylandclientglobal_p.h
+    HINTS ${wayland_includes}
+    PATH_SUFFIXES "${wayland_version}/QtWaylandClient/private" REQUIRED)
+target_include_directories(karyo-shell-core PRIVATE "${wayland_private_leaf}")
+
 target_link_libraries(karyo-shell-core PUBLIC karyo-desktop-spaces karyo-temporary-desktop-menu)
 qt6_generate_wayland_protocol_client_sources(karyo-shell-core FILES
     ${PROJECT_SOURCE_DIR}/shell/protocols/openkaryon-keyboard-layout-v1.xml)

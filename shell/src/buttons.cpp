@@ -139,8 +139,10 @@ void DockButton::setState(State state)
 
 bool DockButton::event(QEvent *event)
 {
-    if (event->type() == QEvent::Hide || (event->type() == QEvent::EnabledChange && !isEnabled()))
+    if (event->type() == QEvent::Hide || (event->type() == QEvent::EnabledChange && !isEnabled())) {
         endFileDrag();
+        setFileDropState(FileDropState::None);
+    }
     if (event->type() == QEvent::Show) {
         QWindow *native = window()->windowHandle();
         if (native != m_fileDragWindow) {
@@ -193,6 +195,13 @@ void DockButton::endFileDrag()
     m_fileDragOver = false;
 }
 
+void DockButton::setFileDropState(FileDropState state)
+{
+    if (m_fileDropState == state) return;
+    m_fileDropState = state;
+    update();
+}
+
 void DockButton::setBadge(int count, bool attention)
 {
     count = qBound(0, count, 99);
@@ -212,7 +221,30 @@ void DockButton::paintEvent(QPaintEvent *)
     painter.setRenderHint(QPainter::Antialiasing);
     paintBackground(painter, 6);
 
+    if (m_fileDropState != FileDropState::None) {
+        const QColor color = m_fileDropState == FileDropState::Accept ? t.accent : QColor(0xc8, 0x43, 0x43);
+        const QRectF target = QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5);
+        painter.setBrush(Ui::alpha(color, 18));
+        painter.setPen(QPen(color, 1.5));
+        painter.drawRoundedRect(target, 7, 7);
+    }
     m_style.paint(painter, QRectF(6, 5, 28, 28), devicePixelRatioF());
+    if (m_fileDropState != FileDropState::None) {
+        // Keep feedback below the unread badge and above the running indicator.
+        const QRectF badge(width() - 15, height() - 18, 12, 12);
+        const bool accepts = m_fileDropState == FileDropState::Accept;
+        painter.setBrush(accepts ? t.accent : QColor(0xc8, 0x43, 0x43));
+        painter.setPen(QPen(t.win, 1.5));
+        painter.drawEllipse(badge);
+        painter.setPen(QPen(Qt::white, 1.6, Qt::SolidLine, Qt::RoundCap));
+        const auto center = badge.center();
+        if (accepts) {
+            painter.drawLine(center + QPointF(-2.5, 0), center + QPointF(2.5, 0));
+            painter.drawLine(center + QPointF(0, -2.5), center + QPointF(0, 2.5));
+        } else {
+            painter.drawLine(center + QPointF(-2.5, 2.5), center + QPointF(2.5, -2.5));
+        }
+    }
 
     if (m_state != State::Idle) {
         const bool focused = m_state == State::Focused;
