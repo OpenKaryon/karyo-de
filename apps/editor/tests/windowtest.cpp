@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "editorwindow.h"
 #include "buffer.h"
+#include "codeeditor.h"
+#include "filedialog.h"
+#include <karyo/ui/style.h>
 #include <QApplication>
 #include <QAction>
 #include <QAbstractButton>
@@ -34,6 +37,53 @@ class WindowTest : public QObject
         return root.filePath("openkaryon/openkaryon-editor");
     }
 private Q_SLOTS:
+    void saveAsUsesCompactFilesPresentationAndKeepsCancellationSafe()
+    {
+        QTemporaryDir root;
+        dataDir(root);
+        EditorWindow window;
+        window.newUntitled();
+        window.show();
+        auto *buffer = window.findChild<Buffer *>();
+        QVERIFY(buffer);
+        QTextCursor(buffer->document()).insertText(QString::fromUtf8("Unsaved text — пример"));
+        QAction *saveAs = nullptr;
+        for (auto *action : window.findChildren<QAction *>()) {
+            if (action->shortcut() == QKeySequence(QStringLiteral("Ctrl+Shift+S")))
+                saveAs = action;
+        }
+        QVERIFY(saveAs);
+        bool seen = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            seen = true;
+            QCOMPARE(dialog->font().pixelSize(), 13);
+            QVERIFY(dialog->testOption(QFileDialog::DontUseNativeDialog));
+            QVERIFY(!dialog->testOption(QFileDialog::DontConfirmOverwrite));
+            QCOMPARE(dialog->viewMode(), QFileDialog::Detail);
+            QVERIFY(qobject_cast<Karyo::Ui::KaryoStyle *>(dialog->style()));
+            dialog->reject();
+        });
+        saveAs->trigger();
+        QVERIFY(seen);
+        QVERIFY(buffer->path().isEmpty());
+        QVERIFY(buffer->isModified());
+        const QString target = root.filePath(QString::fromUtf8("new notes пример.txt"));
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            dialog->selectFile(target);
+            QMetaObject::invokeMethod(dialog, "accept");
+        });
+        saveAs->trigger();
+        QCOMPARE(buffer->path(), target);
+        QVERIFY(!buffer->isModified());
+        QFile saved(target);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        QCOMPARE(QString::fromUtf8(saved.readAll()), buffer->text());
+        window.close();
+    }
     void legacyUnsavedTabsSurvivePublicIdentity()
     {
         QTemporaryDir root;

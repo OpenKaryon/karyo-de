@@ -3,6 +3,7 @@
 
 #include "buffer.h"
 #include "codeeditor.h"
+#include "filedialog.h"
 #include "highlighter.h"
 
 #include <karyo/ui/icons.h>
@@ -517,7 +518,9 @@ void EditorWindow::buildMenus()
         const QString dir = current() && !current()->buffer->path().isEmpty()
                                 ? QFileInfo(current()->buffer->path()).absolutePath()
                                 : QDir::homePath();
-        openFiles(QFileDialog::getOpenFileNames(this, tr("Open"), dir));
+        EditorFileDialog dialog(this, tr("Open"), dir, QFileDialog::AcceptOpen);
+        if (dialog.exec() == QDialog::Accepted)
+            openFiles(dialog.selectedFiles());
     });
     file->addSeparator();
     add(file, tr("Save"), QKeySequence::Save, [this] { save(current()); });
@@ -795,9 +798,10 @@ bool EditorWindow::saveAs(EditorPage *page)
     const QString suggested = page->buffer->path().isEmpty()
                                   ? QDir::homePath() + QLatin1Char('/') + page->buffer->title()
                                   : page->buffer->path();
-    const QString path = QFileDialog::getSaveFileName(this, tr("Save as"), suggested);
-    if (path.isEmpty())
+    EditorFileDialog dialog(this, tr("Save as"), suggested, QFileDialog::AcceptSave);
+    if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty())
         return false;
+    const QString path = dialog.selectedFiles().first();
     if (!prepareEncoding(page))
         return false;
     QString error;
