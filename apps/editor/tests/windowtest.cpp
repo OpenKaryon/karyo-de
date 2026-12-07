@@ -7,6 +7,8 @@
 #include <QApplication>
 #include <QAction>
 #include <QAbstractButton>
+#include <QAbstractItemView>
+#include <QComboBox>
 #include <QMessageBox>
 #include <QTimer>
 #include <QDBusConnection>
@@ -19,6 +21,7 @@
 #include <QTemporaryDir>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QToolButton>
 #include <QtTest>
 
 class WindowTest : public QObject
@@ -37,6 +40,29 @@ class WindowTest : public QObject
         return root.filePath("openkaryon/openkaryon-editor");
     }
 private Q_SLOTS:
+    void fileDialogAlsoThemesSidebarPathAndNavigation()
+    {
+        QTemporaryDir root;
+        EditorFileDialog dialog(nullptr, "Save as", root.filePath("notes.txt"), QFileDialog::AcceptSave);
+        dialog.show();
+        for (const char *name : {"backButton", "forwardButton", "toParentButton", "newFolderButton",
+                                 "listModeButton", "detailModeButton"}) {
+            auto *button = dialog.findChild<QToolButton *>(QString::fromLatin1(name));
+            QVERIFY2(button, name);
+            QVERIFY2(button->icon().name().startsWith(QStringLiteral("karyo:")), name);
+        }
+        auto *sidebar = dialog.findChild<QAbstractItemView *>(QStringLiteral("sidebar"));
+        QVERIFY(sidebar);
+        QTRY_VERIFY(sidebar->model()->rowCount() > 0);
+        for (int row = 0; row < sidebar->model()->rowCount(); ++row) {
+            const auto icon = qvariant_cast<QIcon>(sidebar->model()->index(row, 0).data(Qt::DecorationRole));
+            QTRY_VERIFY(icon.name().startsWith(QStringLiteral("karyo:")));
+        }
+        auto *location = dialog.findChild<QComboBox *>(QStringLiteral("lookInCombo"));
+        QVERIFY(location);
+        QTRY_VERIFY(qvariant_cast<QIcon>(location->currentData(Qt::DecorationRole)).name().startsWith(QStringLiteral("karyo:")));
+        dialog.close();
+    }
     void saveAsUsesCompactFilesPresentationAndKeepsCancellationSafe()
     {
         QTemporaryDir root;

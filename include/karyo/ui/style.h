@@ -20,6 +20,10 @@ public:
     KaryoStyle();
 
     QPalette standardPalette() const override;
+    QIcon standardIcon(StandardPixmap icon, const QStyleOption *option = nullptr,
+                       const QWidget *widget = nullptr) const override;
+    QPixmap standardPixmap(StandardPixmap icon, const QStyleOption *option = nullptr,
+                           const QWidget *widget = nullptr) const override;
     void polish(QApplication *app) override;
     void polish(QWidget *widget) override;
     void unpolish(QWidget *widget) override;

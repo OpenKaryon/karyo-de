@@ -9,14 +9,41 @@
 
 #include <QAbstractItemView>
 #include <QFileSystemModel>
+#include <QFileIconProvider>
 #include <QHash>
 #include <QPainter>
 #include <QStandardPaths>
 #include <QStyledItemDelegate>
+#include <QToolButton>
 
 namespace Ui = Karyo::Ui;
 
 namespace {
+class FileIcons : public QFileIconProvider
+{
+public:
+    QIcon icon(IconType type) const override
+    {
+        switch (type) {
+        case Computer:
+        case Desktop: return Ui::themedIcon(QStringLiteral("monitor"));
+        case Drive: return Ui::themedIcon(QStringLiteral("hard-drive"));
+        case Network: return Ui::themedIcon(QStringLiteral("network"));
+        case Folder: return Ui::themedIcon(QStringLiteral("folder"));
+        case Trashcan: return Ui::themedIcon(QStringLiteral("trash-2"));
+        default: return Ui::themedIcon(QStringLiteral("file-text"));
+        }
+    }
+    QIcon icon(const QFileInfo &info) const override
+    {
+        if (info.absoluteFilePath() == QDir::rootPath())
+            return icon(Drive);
+        if (info.absoluteFilePath() == QDir::homePath())
+            return Ui::themedIcon(QStringLiteral("house"));
+        return icon(info.isDir() ? Folder : File);
+    }
+};
+
 class FileDelegate : public QStyledItemDelegate
 {
 public:
@@ -70,9 +97,25 @@ EditorFileDialog::EditorFileDialog(QWidget *parent, const QString &title, const 
     auto *style = new Ui::KaryoStyle;
     style->setParent(this);
     setStyle(style);
+    // The provider outlives all dialog models. Its icons only create pixmaps
+    // when painted on the GUI thread; native platform folder art is bypassed.
+    static FileIcons icons;
+    setIconProvider(&icons);
     setItemDelegate(new FileDelegate(this));
     for (QWidget *child : findChildren<QWidget *>())
         child->setStyle(style);
+    // QFileDialog caches these icons during its base constructor, before a
+    // per-dialog style is installed. Refresh them even without an app override.
+    const QList<QPair<const char *, QStyle::StandardPixmap>> navigation{
+        {"backButton", QStyle::SP_ArrowBack}, {"forwardButton", QStyle::SP_ArrowForward},
+        {"toParentButton", QStyle::SP_FileDialogToParent}, {"newFolderButton", QStyle::SP_FileDialogNewFolder},
+        {"listModeButton", QStyle::SP_FileDialogListView}, {"detailModeButton", QStyle::SP_FileDialogDetailedView}};
+    for (const auto &entry : navigation) {
+        if (auto *button = findChild<QToolButton *>(QString::fromLatin1(entry.first))) {
+            button->setIcon(style->standardIcon(entry.second, nullptr, button));
+            button->setIconSize(QSize(18, 18));
+        }
+    }
     for (auto *view : findChildren<QAbstractItemView *>())
         view->setIconSize(QSize(26, 26));
     QList<QUrl> places{QUrl::fromLocalFile(QDir::homePath())};

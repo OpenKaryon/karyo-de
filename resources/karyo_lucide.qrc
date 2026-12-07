@@ -48,6 +48,7 @@
     <file alias="flask-conical.svg">lucide/flask-conical.svg</file>
     <file alias="folder-open.svg">lucide/folder-open.svg</file>
     <file alias="folder.svg">lucide/folder.svg</file>
+    <file alias="folder-plus.svg">lucide/folder-plus.svg</file>
     <file alias="gauge.svg">lucide/gauge.svg</file>
     <file alias="git-branch.svg">lucide/git-branch.svg</file>
     <file alias="git-merge.svg">lucide/git-merge.svg</file>

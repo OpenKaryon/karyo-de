@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "karyo/ui/icons.h"
+#include "karyo/ui/theme.h"
 
 #include <QFile>
 #include <QResource>
 #include <QHash>
+#include <QIconEngine>
 #include <QPainter>
 #include <QRegularExpression>
 #include <QSvgRenderer>
@@ -21,6 +23,34 @@ static void initializeResources()
 namespace Karyo::Ui {
 
 namespace {
+
+class ThemedGlyph : public QIconEngine
+{
+public:
+    explicit ThemedGlyph(const QString &name) : m_name(name) {}
+    QIconEngine *clone() const override { return new ThemedGlyph(m_name); }
+    QString key() const override { return QStringLiteral("KaryoGlyph"); }
+    QString iconName() override { return QStringLiteral("karyo:") + m_name; }
+    void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode, QIcon::State) override
+    {
+        const auto color = mode == QIcon::Disabled ? alpha(Theme::current().text, 45) : Theme::current().text;
+        const int size = qMin(rect.width(), rect.height());
+        const qreal dpr = painter->device() ? painter->device()->devicePixelRatioF() : 1;
+        painter->drawPixmap(rect.x() + (rect.width() - size) / 2, rect.y() + (rect.height() - size) / 2,
+                            icon(m_name, size, color, dpr));
+    }
+    QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override
+    {
+        QPixmap result(size);
+        result.fill(Qt::transparent);
+        QPainter painter(&result);
+        paint(&painter, QRect(QPoint(), size), mode, state);
+        return result;
+    }
+
+private:
+    QString m_name;
+};
 
 QString resourcePath(const QString &name)
 {
@@ -42,6 +72,8 @@ const QByteArray &source(const QString &name)
 } // namespace
 
 bool hasIcon(const QString &name) { return !source(name).isEmpty(); }
+
+QIcon themedIcon(const QString &name) { return QIcon(new ThemedGlyph(name)); }
 
 QPixmap icon(const QString &name, int size, const QColor &color, qreal devicePixelRatio,
              qreal strokeWidth)

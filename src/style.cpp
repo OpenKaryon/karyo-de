@@ -156,6 +156,58 @@ KaryoStyle::KaryoStyle()
 
 QPalette KaryoStyle::standardPalette() const { return palette(); }
 
+static const char *standardGlyph(QStyle::StandardPixmap standard, bool rtl)
+{
+    const char *glyph = nullptr;
+    switch (standard) {
+    case QStyle::SP_ArrowBack:
+    case QStyle::SP_FileDialogBack: glyph = rtl ? "arrow-right" : "arrow-left"; break;
+    case QStyle::SP_ArrowForward: glyph = rtl ? "arrow-left" : "arrow-right"; break;
+    case QStyle::SP_ArrowLeft: glyph = "arrow-left"; break;
+    case QStyle::SP_ArrowRight: glyph = "arrow-right"; break;
+    case QStyle::SP_ArrowUp:
+    case QStyle::SP_FileDialogToParent: glyph = "arrow-up"; break;
+    case QStyle::SP_ArrowDown: glyph = "chevron-down"; break;
+    case QStyle::SP_FileDialogNewFolder: glyph = "folder-plus"; break;
+    case QStyle::SP_FileDialogListView: glyph = "layout-grid"; break;
+    case QStyle::SP_FileDialogDetailedView:
+    case QStyle::SP_FileDialogInfoView:
+    case QStyle::SP_FileDialogContentsView: glyph = "layout-list"; break;
+    case QStyle::SP_DirHomeIcon: glyph = "house"; break;
+    case QStyle::SP_DirIcon:
+    case QStyle::SP_DirClosedIcon:
+    case QStyle::SP_DirLinkIcon: glyph = "folder"; break;
+    case QStyle::SP_DirOpenIcon:
+    case QStyle::SP_DirLinkOpenIcon: glyph = "folder-open"; break;
+    case QStyle::SP_FileIcon:
+    case QStyle::SP_FileLinkIcon: glyph = "file-text"; break;
+    case QStyle::SP_ComputerIcon:
+    case QStyle::SP_DesktopIcon: glyph = "monitor"; break;
+    case QStyle::SP_DriveHDIcon:
+    case QStyle::SP_DriveFDIcon:
+    case QStyle::SP_DriveCDIcon:
+    case QStyle::SP_DriveDVDIcon: glyph = "hard-drive"; break;
+    case QStyle::SP_DriveNetIcon: glyph = "network"; break;
+    case QStyle::SP_TrashIcon: glyph = "trash-2"; break;
+    default: return nullptr;
+    }
+    return glyph;
+}
+
+QIcon KaryoStyle::standardIcon(StandardPixmap standard, const QStyleOption *option, const QWidget *widget) const
+{
+    if (const char *glyph = standardGlyph(standard, option && option->direction == Qt::RightToLeft))
+        return themedIcon(QString::fromLatin1(glyph));
+    return QProxyStyle::standardIcon(standard, option, widget);
+}
+
+QPixmap KaryoStyle::standardPixmap(StandardPixmap standard, const QStyleOption *option, const QWidget *widget) const
+{
+    if (const char *glyph = standardGlyph(standard, option && option->direction == Qt::RightToLeft))
+        return themedIcon(QString::fromLatin1(glyph)).pixmap(pixelMetric(PM_SmallIconSize, option, widget));
+    return QProxyStyle::standardPixmap(standard, option, widget);
+}
+
 void KaryoStyle::polish(QApplication *app)
 {
     QProxyStyle::polish(app);

@@ -2,6 +2,7 @@
 #include <karyo/ui/style.h>
 #include <karyo/ui/theme.h>
 #include <karyo/ui/window.h>
+#include <karyo/ui/icons.h>
 #include <QDialog>
 #include <QLineEdit>
 #include <QMenu>
@@ -26,6 +27,29 @@ private slots:
     {
         QCOMPARE(qApp->style()->objectName().toLower(), QStringLiteral("karyo"));
         QCOMPARE(qApp->palette().color(QPalette::Window), Karyo::Ui::Theme::current().win);
+    }
+
+    void fileNavigationIconsFollowThemeAndScale()
+    {
+        Karyo::Ui::KaryoStyle style;
+        for (auto standard : {QStyle::SP_DirIcon, QStyle::SP_DirHomeIcon,
+                              QStyle::SP_FileDialogToParent, QStyle::SP_FileDialogNewFolder,
+                              QStyle::SP_FileDialogBack, QStyle::SP_FileDialogListView,
+                              QStyle::SP_FileDialogDetailedView}) {
+            const QIcon icon = style.standardIcon(standard);
+            QVERIFY(icon.name().startsWith(QStringLiteral("karyo:")));
+            QVERIFY(!icon.pixmap(24).isNull());
+        }
+        const QIcon retained = style.standardIcon(QStyle::SP_DirIcon);
+        Karyo::Ui::Theme::setScheme(Karyo::Ui::ColorScheme::Light);
+        const QImage light = retained.pixmap(24).toImage();
+        Karyo::Ui::Theme::setScheme(Karyo::Ui::ColorScheme::Dark);
+        QVERIFY(retained.pixmap(24).toImage() != light);
+        const QPixmap scaled = retained.pixmap(QSize(24, 24), 2);
+        QCOMPARE(scaled.size(), QSize(48, 48));
+        QCOMPARE(scaled.devicePixelRatio(), qreal(2));
+        QVERIFY(!style.standardPixmap(QStyle::SP_MessageBoxInformation).isNull());
+        Karyo::Ui::Theme::setScheme(Karyo::Ui::ColorScheme::Light);
     }
 
     void sliderHandleFitsItsBounds()

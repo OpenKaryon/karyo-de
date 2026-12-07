@@ -36,6 +36,8 @@ Lucide resources are imported separately and retain the license under
 resources/lucide/LICENSE. The foundation-only statement above describes
 the original slice; desktop integration and the runtime plugin now embed
 those attributed icons. No fonts or machine configuration are embedded.
+The folder-plus variation combines the retained Lucide folder outline with a
+plus mark in the same vector style and retains that resource license.
 
 Session keyboard/renderer behavior and labwc configuration are adapted from
 distro/distro/packages/openkaryon-shell. The public launcher adds explicit
