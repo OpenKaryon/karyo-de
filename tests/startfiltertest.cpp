@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QLineEdit>
+#include <QLocale>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -104,6 +105,47 @@ private Q_SLOTS:
         for (const auto &result : rows(results))
             QCOMPARE(result.kind, SearchResult::Setting);
     }
+    void builtinAliasesAcrossInterfaceLanguages()
+    {
+        const QString apps = QString::fromUtf8(KARYO_APPLICATION_SOURCE_DIR);
+        const QString destination = qEnvironmentVariable("XDG_DATA_HOME") + "/applications/";
+        const QStringList slugs = {"files", "editor", "photos", "terminal", "monitor", "settings",
+            "appcenter", "reader", "archive", "calculator", "clock", "snip", "camera", "player", "remote"};
+        for (const auto &slug : slugs) {
+            const QString name = "karyo-" + slug + ".desktop";
+            QVERIFY(QFile::copy(apps + "/" + slug + "/data/" + name, destination + name));
+        }
+        const QList<QPair<QString, QString>> queries = {
+            {"notepad", "editor"}, {QString::fromUtf8("блокнот"), "editor"},
+            {"image", "photos"}, {"photo", "photos"}, {QString::fromUtf8("фото"), "photos"},
+            {"explorer", "files"}, {QString::fromUtf8("проводник"), "files"},
+            {"cmd", "terminal"}, {"console", "terminal"}, {"taskmgr", "monitor"},
+            {"settings", "settings"}, {QString::fromUtf8("настройки"), "settings"},
+            {"apps", "appcenter"}, {"pdf", "reader"}, {"zip", "archive"},
+            {"calc", "calculator"}, {"timer", "clock"}, {"screenshot", "snip"},
+            {"webcam", "camera"}, {"music", "player"}, {"vnc", "remote"}
+        };
+        const QLocale previous;
+        for (const auto &language : {"en_US", "ru_RU"}) {
+            QLocale::setDefault(QLocale(QString::fromLatin1(language)));
+            AppIndex index;
+            StartMenu menu(&index, QApplication::primaryScreen(), {});
+            menu.setAttribute(Qt::WA_DeleteOnClose, false);
+            menu.show();
+            auto *edit = menu.findChild<QLineEdit *>();
+            auto *results = menu.findChild<ResultList *>();
+            QVERIFY(edit && results);
+            for (const auto &query : queries) {
+                edit->setText(query.first);
+                QTRY_VERIFY(!results->isEmpty());
+                const QString expected = "karyo-" + query.second + ".desktop";
+                QTRY_VERIFY2(results->current() && results->current()->app.entry.id == expected,
+                    qPrintable(QString::fromLatin1(language) + ": " + query.first + " -> " + expected));
+            }
+        }
+        QLocale::setDefault(previous);
+    }
+
 };
 
 int main(int argc, char **argv)

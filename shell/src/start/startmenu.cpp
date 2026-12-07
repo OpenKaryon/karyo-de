@@ -123,6 +123,18 @@ QScrollArea *scrollFor(QWidget *content, QWidget *parent)
 int score(const AppInfo &app, const QString &query)
 {
     const QString name = app.entry.name;
+    const QStringList command = app.entry.command();
+    const QString executable = command.isEmpty() ? QString() : QFileInfo(command.first()).fileName();
+    // Exact names, commands and aliases outrank partial words in other titles.
+    // Keep an alias equally useful when the displayed name is translated.
+    if (name.compare(query, Qt::CaseInsensitive) == 0)
+        return 130;
+    if (!executable.isEmpty() && executable.compare(query, Qt::CaseInsensitive) == 0)
+        return 120;
+    for (const QString &keyword : app.entry.keywords) {
+        if (keyword.compare(query, Qt::CaseInsensitive) == 0)
+            return 110;
+    }
     if (name.startsWith(query, Qt::CaseInsensitive))
         return 100;
     const QStringList words = name.split(QLatin1Char(' '), Qt::SkipEmptyParts);
@@ -138,8 +150,7 @@ int score(const AppInfo &app, const QString &query)
         if (keyword.startsWith(query, Qt::CaseInsensitive))
             return 40;
     }
-    const QStringList command = app.entry.command();
-    if (!command.isEmpty() && QFileInfo(command.first()).fileName().startsWith(query, Qt::CaseInsensitive))
+    if (!executable.isEmpty() && executable.startsWith(query, Qt::CaseInsensitive))
         return 40;
     return 0;
 }

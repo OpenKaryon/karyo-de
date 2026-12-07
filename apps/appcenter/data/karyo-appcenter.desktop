@@ -10,6 +10,5 @@ Exec=karyo-appcenter
 Icon=system-software-install
 Terminal=false
 Categories=System;PackageManager;
-Keywords=software;apps;packages;updates;environments;conda;flatpak;
-Keywords[ru]=программы;приложения;пакеты;обновления;окружения;
+Keywords=apps;software;store;packages;программы;приложения;пакеты;updates;environments;conda;flatpak;обновления;окружения;
 StartupWMClass=karyo-appcenter

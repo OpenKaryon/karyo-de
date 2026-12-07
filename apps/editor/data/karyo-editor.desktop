@@ -11,6 +11,5 @@ Icon=accessories-text-editor
 Terminal=false
 Categories=Utility;TextEditor;Development;
 MimeType=text/plain;text/markdown;text/csv;text/tab-separated-values;text/x-python;text/x-python3;text/x-script.python;application/x-shellscript;text/x-shellscript;text/x-r;text/x-r-source;application/json;application/x-yaml;application/yaml;text/x-makefile;text/x-log;application/x-desktop;
-Keywords=text;editor;notepad;code;snakemake;python;yaml;tsv;fasta;
-Keywords[ru]=текст;редактор;блокнот;код;snakemake;python;yaml;tsv;fasta;
+Keywords=notepad;editor;text;блокнот;редактор;текст;code;snakemake;python;yaml;tsv;fasta;код;
 StartupWMClass=karyo-editor

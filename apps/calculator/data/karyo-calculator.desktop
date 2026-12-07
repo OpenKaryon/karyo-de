@@ -10,8 +10,7 @@ Exec=karyo-calculator
 Icon=accessories-calculator
 Terminal=false
 Categories=Utility;Calculator;Science;
-Keywords=calculator;math;molarity;dilution;concentration;dna;rna;nanodrop;
-Keywords[ru]=калькулятор;математика;молярность;разведение;концентрация;днк;рнк;
+Keywords=calc;calculator;калькулятор;math;molarity;dilution;concentration;dna;rna;nanodrop;математика;молярность;разведение;концентрация;днк;рнк;
 StartupWMClass=karyo-calculator
 Actions=molarity;dilution;nucleic;
 

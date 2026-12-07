@@ -10,6 +10,5 @@ Exec=karyo-monitor
 Icon=utilities-system-monitor
 Terminal=false
 Categories=System;Monitor;
-Keywords=task;process;cpu;memory;kill;performance;
-Keywords[ru]=задачи;процессы;память;процессор;диспетчер;
+Keywords=taskmgr;task manager;monitor;processes;диспетчер;процессы;task;process;cpu;memory;kill;performance;задачи;память;процессор;
 StartupWMClass=karyo-monitor

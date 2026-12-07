@@ -11,6 +11,5 @@ Icon=application-pdf
 Terminal=false
 Categories=Office;Viewer;
 MimeType=application/pdf;
-Keywords=pdf;document;reader;viewer;paper;article;
-Keywords[ru]=pdf;документ;просмотр;статья;публикация;
+Keywords=pdf;reader;читалка;пдф;document;viewer;paper;article;документ;просмотр;статья;публикация;
 StartupWMClass=karyo-reader

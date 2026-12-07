@@ -11,7 +11,7 @@ Icon=karyo-archive
 Terminal=false
 Categories=Utility;Archiving;
 MimeType=application/zip;application/x-tar;application/gzip;application/x-bzip2;application/x-xz;application/zstd;application/x-7z-compressed;application/vnd.rar;application/x-rar;
-Keywords=archive;zip;tar;7z;rar;extract;compress;
+Keywords=archive;zip;7z;rar;архиватор;архив;tar;extract;compress;
 StartupWMClass=karyo-archive
 Actions=New;
 

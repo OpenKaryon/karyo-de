@@ -10,8 +10,7 @@ Exec=karyo-clock
 Icon=alarm-clock
 Terminal=false
 Categories=Utility;Clock;Science;
-Keywords=timer;stopwatch;clock;alarm;centrifuge;incubation;gel;
-Keywords[ru]=таймер;секундомер;часы;будильник;центрифуга;инкубация;гель;
+Keywords=clock;timer;alarm;часы;таймер;будильник;stopwatch;centrifuge;incubation;gel;секундомер;центрифуга;инкубация;гель;
 StartupWMClass=karyo-clock
 Actions=stopwatch;
 

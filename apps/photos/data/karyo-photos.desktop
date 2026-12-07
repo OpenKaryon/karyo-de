@@ -11,6 +11,5 @@ Icon=image-viewer
 Terminal=false
 Categories=Graphics;Viewer;Photography;
 MimeType=image/jpeg;image/png;image/gif;image/webp;image/bmp;image/tiff;image/svg+xml;image/x-portable-pixmap;image/vnd.microsoft.icon;
-Keywords=photo;picture;image;viewer;gallery;figure;
-Keywords[ru]=фото;фотография;картинка;изображение;галерея;рисунок;
+Keywords=image;photo;photos;picture;фото;изображения;картинки;viewer;gallery;figure;фотография;картинка;изображение;галерея;рисунок;
 StartupWMClass=karyo-photos

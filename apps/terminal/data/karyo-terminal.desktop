@@ -10,6 +10,5 @@ Exec=karyo-terminal
 Icon=utilities-terminal
 Terminal=false
 Categories=System;TerminalEmulator;
-Keywords=shell;prompt;command;commandline;bash;ssh;
-Keywords[ru]=оболочка;командная строка;консоль;bash;ssh;
+Keywords=terminal;console;cmd;терминал;консоль;shell;prompt;command;commandline;bash;ssh;оболочка;командная строка;
 StartupWMClass=karyo-terminal

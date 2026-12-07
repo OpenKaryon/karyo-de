@@ -65,6 +65,8 @@ target_sources(karyo-shell-start PRIVATE
 if(BUILD_TESTING)
     add_executable(karyo-start-test tests/startfiltertest.cpp)
     target_link_libraries(karyo-start-test PRIVATE karyo-shell-start Qt6::Test)
+    target_compile_definitions(karyo-start-test PRIVATE
+        KARYO_APPLICATION_SOURCE_DIR="${PROJECT_SOURCE_DIR}/apps")
     add_test(NAME start-search-filters COMMAND karyo-start-test)
     set_tests_properties(start-search-filters PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()

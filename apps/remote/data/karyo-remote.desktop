@@ -8,6 +8,5 @@ Exec=karyo-remote
 Icon=computer
 Terminal=false
 Categories=Network;RemoteAccess;
-Keywords=VNC;remote;desktop;
-Keywords[ru]=VNC;удалённый;рабочий стол;
+Keywords=vnc;remote;удалённый доступ;удалённый рабочий стол;desktop;удалённый;рабочий стол;
 StartupWMClass=karyo-remote

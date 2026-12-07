@@ -10,8 +10,7 @@ Exec=karyo-snip
 Icon=applets-screenshooter
 Terminal=false
 Categories=Utility;Graphics;
-Keywords=screenshot;snip;capture;print screen;screen;
-Keywords[ru]=снимок экрана;скриншот;ножницы;захват;
+Keywords=screenshot;snip;скриншот;ножницы;capture;print screen;screen;снимок экрана;захват;
 StartupWMClass=karyo-snip
 Actions=Region;RegionEdit;Screen;Window;
 

@@ -8,6 +8,5 @@ Exec=karyo-camera
 Icon=camera-photo
 Terminal=false
 Categories=AudioVideo;Video;Recorder;
-Keywords=camera;webcam;photo;video;microphone;
-Keywords[ru]=камера;веб-камера;фото;видео;микрофон;
+Keywords=camera;webcam;камера;вебкамера;веб-камера;microphone;микрофон;
 StartupWMClass=karyo-camera

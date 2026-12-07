@@ -11,6 +11,5 @@ Icon=system-file-manager
 Terminal=false
 Categories=System;FileTools;FileManager;Utility;Core;
 MimeType=inode/directory;
-Keywords=folder;explorer;browse;directory;
-Keywords[ru]=папка;проводник;каталог;
+Keywords=files;explorer;file;проводник;файлы;папки;folder;browse;directory;папка;каталог;
 StartupWMClass=karyo-files
