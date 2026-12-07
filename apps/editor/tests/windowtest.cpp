@@ -53,6 +53,10 @@ private Q_SLOTS:
         }
         auto *sidebar = dialog.findChild<QAbstractItemView *>(QStringLiteral("sidebar"));
         QVERIFY(sidebar);
+        QCOMPARE(sidebar->iconSize(), QSize(16, 16));
+        auto *files = dialog.findChild<QAbstractItemView *>(QStringLiteral("treeView"));
+        QVERIFY(files);
+        QCOMPARE(files->iconSize(), QSize(20, 20));
         QTRY_VERIFY(sidebar->model()->rowCount() > 0);
         for (int row = 0; row < sidebar->model()->rowCount(); ++row) {
             const auto icon = qvariant_cast<QIcon>(sidebar->model()->index(row, 0).data(Qt::DecorationRole));
@@ -84,7 +88,7 @@ private Q_SLOTS:
             auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
             if (!dialog) return;
             seen = true;
-            QCOMPARE(dialog->font().pixelSize(), 13);
+            QCOMPARE(dialog->font().pixelSize(), 12);
             QVERIFY(dialog->testOption(QFileDialog::DontUseNativeDialog));
             QVERIFY(!dialog->testOption(QFileDialog::DontConfirmOverwrite));
             QCOMPARE(dialog->viewMode(), QFileDialog::Detail);

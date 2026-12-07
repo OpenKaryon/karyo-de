@@ -11,6 +11,7 @@
 #include <QFileSystemModel>
 #include <QFileIconProvider>
 #include <QHash>
+#include <QHeaderView>
 #include <QPainter>
 #include <QStandardPaths>
 #include <QStyledItemDelegate>
@@ -44,10 +45,22 @@ public:
     }
 };
 
-class FileDelegate : public QStyledItemDelegate
+class CompactDelegate : public QStyledItemDelegate
 {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        QSize size = QStyledItemDelegate::sizeHint(option, index);
+        size.setHeight(30);
+        return size;
+    }
+};
+
+class FileDelegate : public CompactDelegate
+{
+public:
+    using CompactDelegate::CompactDelegate;
 
 protected:
     void initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const override
@@ -67,13 +80,13 @@ protected:
                 m_icons.clear();
             // Delegates paint on the GUI thread. QFileSystemModel's icon
             // provider also runs on its gatherer thread, so never paint there.
-            QPixmap tile(qRound(26 * dpr), qRound(26 * dpr));
+            QPixmap tile(qRound(20 * dpr), qRound(20 * dpr));
             tile.setDevicePixelRatio(dpr);
             tile.fill(Qt::transparent);
             QPainter painter(&tile);
             painter.setRenderHint(QPainter::Antialiasing);
-            Ui::fillRounded(painter, QRectF(0, 0, 26, 26), 6, type.tile);
-            painter.drawPixmap(5, 5, Ui::icon(type.glyph, 16, type.ink, dpr));
+            Ui::fillRounded(painter, QRectF(0, 0, 20, 20), 6, type.tile);
+            painter.drawPixmap(QPointF(3.5, 3.5), Ui::icon(type.glyph, 13, type.ink, dpr));
             painter.end();
             m_icons.insert(key, QIcon(tile));
         }
@@ -92,7 +105,7 @@ EditorFileDialog::EditorFileDialog(QWidget *parent, const QString &title, const 
     setAcceptMode(mode);
     setFileMode(mode == AcceptSave ? AnyFile : ExistingFiles);
     setViewMode(Detail);
-    setFont(Ui::bodyFont(13));
+    setFont(Ui::bodyFont(12));
     setPalette(Ui::palette());
     auto *style = new Ui::KaryoStyle;
     style->setParent(this);
@@ -113,11 +126,17 @@ EditorFileDialog::EditorFileDialog(QWidget *parent, const QString &title, const 
     for (const auto &entry : navigation) {
         if (auto *button = findChild<QToolButton *>(QString::fromLatin1(entry.first))) {
             button->setIcon(style->standardIcon(entry.second, nullptr, button));
-            button->setIconSize(QSize(18, 18));
+            button->setIconSize(QSize(16, 16));
         }
     }
     for (auto *view : findChildren<QAbstractItemView *>())
-        view->setIconSize(QSize(26, 26));
+        view->setIconSize(QSize(20, 20));
+    if (auto *sidebar = findChild<QAbstractItemView *>(QStringLiteral("sidebar"))) {
+        sidebar->setIconSize(QSize(16, 16));
+        sidebar->setItemDelegate(new CompactDelegate(sidebar));
+    }
+    for (auto *header : findChildren<QHeaderView *>())
+        header->setFont(Ui::bodyFont(12, QFont::DemiBold));
     QList<QUrl> places{QUrl::fromLocalFile(QDir::homePath())};
     for (auto location : {QStandardPaths::DesktopLocation, QStandardPaths::DocumentsLocation,
                           QStandardPaths::DownloadLocation}) {
