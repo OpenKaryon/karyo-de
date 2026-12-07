@@ -14,6 +14,7 @@
 #include <QHeaderView>
 #include <QPainter>
 #include <QStandardPaths>
+#include <QStandardItemModel>
 #include <QStyledItemDelegate>
 #include <QToolButton>
 
@@ -96,6 +97,22 @@ protected:
 private:
     mutable QHash<QString, QIcon> m_icons;
 };
+
+class SidebarDelegate : public CompactDelegate
+{
+public:
+    using CompactDelegate::CompactDelegate;
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        return CompactDelegate::sizeHint(option, index) + QSize(20, 0);
+    }
+    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        auto inset = option;
+        inset.rect.adjust(12, 0, -8, 0);
+        QStyledItemDelegate::paint(painter, inset, index);
+    }
+};
 }
 
 EditorFileDialog::EditorFileDialog(QWidget *parent, const QString &title, const QString &path, AcceptMode mode)
@@ -105,7 +122,7 @@ EditorFileDialog::EditorFileDialog(QWidget *parent, const QString &title, const 
     setAcceptMode(mode);
     setFileMode(mode == AcceptSave ? AnyFile : ExistingFiles);
     setViewMode(Detail);
-    setFont(Ui::bodyFont(12));
+    setFont(Ui::bodyFont(13));
     setPalette(Ui::palette());
     auto *style = new Ui::KaryoStyle;
     style->setParent(this);
@@ -133,10 +150,10 @@ EditorFileDialog::EditorFileDialog(QWidget *parent, const QString &title, const 
         view->setIconSize(QSize(20, 20));
     if (auto *sidebar = findChild<QAbstractItemView *>(QStringLiteral("sidebar"))) {
         sidebar->setIconSize(QSize(16, 16));
-        sidebar->setItemDelegate(new CompactDelegate(sidebar));
+        sidebar->setItemDelegate(new SidebarDelegate(sidebar));
     }
     for (auto *header : findChildren<QHeaderView *>())
-        header->setFont(Ui::bodyFont(12, QFont::DemiBold));
+        header->setFont(Ui::bodyFont(13, QFont::DemiBold));
     QList<QUrl> places{QUrl::fromLocalFile(QDir::homePath())};
     for (auto location : {QStandardPaths::DesktopLocation, QStandardPaths::DocumentsLocation,
                           QStandardPaths::DownloadLocation}) {
@@ -147,6 +164,24 @@ EditorFileDialog::EditorFileDialog(QWidget *parent, const QString &title, const 
     }
     places.append(QUrl::fromLocalFile(QStringLiteral("/")));
     setSidebarUrls(places);
+    if (auto *sidebar = findChild<QAbstractItemView *>(QStringLiteral("sidebar"))) {
+        // Only change the bookmark model's display text, never filesystem names.
+        if (auto *model = qobject_cast<QStandardItemModel *>(sidebar->model())) {
+            const auto labelHome = [this, model] {
+                const auto urls = sidebarUrls();
+                for (int row = 0; row < urls.size(); ++row) {
+                    const auto index = model->index(row, 0);
+                    if (urls.at(row).toLocalFile() == QDir::homePath()
+                        && index.data().toString() != QLatin1String("Home"))
+                        model->setData(index, QStringLiteral("Home"), Qt::DisplayRole);
+                }
+            };
+            connect(model, &QAbstractItemModel::dataChanged, this, labelHome);
+            connect(model, &QAbstractItemModel::rowsInserted, this, labelHome);
+            connect(model, &QAbstractItemModel::modelReset, this, labelHome);
+            labelHome();
+        }
+    }
     if (mode == AcceptSave) {
         setDirectory(QFileInfo(path).absolutePath());
         selectFile(QFileInfo(path).fileName());

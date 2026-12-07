@@ -58,6 +58,9 @@ private Q_SLOTS:
         QVERIFY(files);
         QCOMPARE(files->iconSize(), QSize(20, 20));
         QTRY_VERIFY(sidebar->model()->rowCount() > 0);
+        const int homeRow = dialog.sidebarUrls().indexOf(QUrl::fromLocalFile(QDir::homePath()));
+        QVERIFY(homeRow >= 0);
+        QCOMPARE(sidebar->model()->index(homeRow, 0).data().toString(), QStringLiteral("Home"));
         for (int row = 0; row < sidebar->model()->rowCount(); ++row) {
             const auto icon = qvariant_cast<QIcon>(sidebar->model()->index(row, 0).data(Qt::DecorationRole));
             QTRY_VERIFY(icon.name().startsWith(QStringLiteral("karyo:")));
@@ -88,7 +91,7 @@ private Q_SLOTS:
             auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
             if (!dialog) return;
             seen = true;
-            QCOMPARE(dialog->font().pixelSize(), 12);
+            QCOMPARE(dialog->font().pixelSize(), 13);
             QVERIFY(dialog->testOption(QFileDialog::DontUseNativeDialog));
             QVERIFY(!dialog->testOption(QFileDialog::DontConfirmOverwrite));
             QCOMPARE(dialog->viewMode(), QFileDialog::Detail);
