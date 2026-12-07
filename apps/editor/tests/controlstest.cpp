@@ -2,12 +2,138 @@
 #include "buffer.h"
 #include "codeeditor.h"
 #include "highlighter.h"
+#include <QClipboard>
+#include <QMouseEvent>
+#include <QScrollBar>
+#include <QTextBlock>
 #include <QtTest>
 
 class ControlsTest : public QObject
 {
     Q_OBJECT
+    QPoint at(CodeEditor &editor, int row, int column)
+    {
+        QTextCursor cursor(editor.document()->findBlockByNumber(row));
+        cursor.setPosition(cursor.block().position() + column);
+        const QRect rect = editor.cursorRect(cursor);
+        return QPoint(rect.left(), rect.center().y());
+    }
+    void rectangle(CodeEditor &editor, QPoint first, QPoint last)
+    {
+        auto send = [&](QEvent::Type type, QPoint position, Qt::MouseButton button, Qt::MouseButtons buttons) {
+            QMouseEvent event(type, position, editor.viewport()->mapToGlobal(position), button, buttons, Qt::NoModifier);
+            QApplication::sendEvent(editor.viewport(), &event);
+        };
+        send(QEvent::MouseButtonPress, first, Qt::MiddleButton, Qt::MiddleButton);
+        send(QEvent::MouseMove, last, Qt::NoButton, Qt::MiddleButton);
+        send(QEvent::MouseButtonRelease, last, Qt::MiddleButton, Qt::NoButton);
+    }
 private Q_SLOTS:
+    void rectangleCopiesCutsAndUndoesAsOneStep()
+    {
+        Buffer buffer("rectangle");
+        CodeEditor editor(&buffer);
+        const QString original = QStringLiteral("012345\nabcdef\nABCDEF");
+        editor.setPlainText(original);
+        editor.resize(600, 300);
+        editor.show();
+        QTest::qWait(1);
+        QApplication::clipboard()->setText("must not be pasted");
+        rectangle(editor, at(editor, 0, 1), at(editor, 2, 4));
+        QCOMPARE(buffer.text(), original);
+        QTest::keyClick(&editor, Qt::Key_C, Qt::ControlModifier);
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("123\nbcd\nBCD"));
+        QTest::keyClick(&editor, Qt::Key_X, Qt::ControlModifier);
+        QCOMPARE(buffer.text(), QStringLiteral("045\naef\nAEF"));
+        editor.undo();
+        QCOMPARE(buffer.text(), original);
+        editor.redo();
+        QCOMPARE(buffer.text(), QStringLiteral("045\naef\nAEF"));
+        editor.undo();
+        rectangle(editor, at(editor, 2, 4), at(editor, 0, 1));
+        editor.copy();
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("123\nbcd\nBCD"));
+    }
+    void rectangleReplacesAndPastesRows()
+    {
+        Buffer buffer("replacement");
+        CodeEditor editor(&buffer);
+        const QString original = QStringLiteral("012345\nabcdef\nABCDEF");
+        editor.setPlainText(original);
+        editor.resize(600, 300);
+        editor.show();
+        rectangle(editor, at(editor, 0, 1), at(editor, 2, 4));
+        QTest::keyClicks(&editor, "x");
+        editor.highlighter()->rehighlight();
+        QCoreApplication::processEvents();
+        QCOMPARE(buffer.text(), QStringLiteral("0x45\naxef\nAxEF"));
+        QTest::keyClicks(&editor, "y");
+        QCOMPARE(buffer.text(), QStringLiteral("0xy45\naxyef\nAxyEF"));
+        editor.undo();
+        QCOMPARE(buffer.text(), QStringLiteral("0x45\naxef\nAxEF"));
+        editor.undo();
+        QCOMPARE(buffer.text(), original);
+        rectangle(editor, at(editor, 0, 1), at(editor, 2, 4));
+        QApplication::clipboard()->setText("x\r\ny\r\nz");
+        editor.paste();
+        QCOMPARE(buffer.text(), QStringLiteral("0x45\nayef\nAzEF"));
+        editor.undo();
+        QCOMPARE(buffer.text(), original);
+    }
+    void rectangleClipsShortRowsWithoutJoiningLines()
+    {
+        Buffer buffer("short-rows");
+        CodeEditor editor(&buffer);
+        editor.setPlainText("abcdef\nx\n\nabcdef");
+        editor.resize(600, 300);
+        editor.show();
+        rectangle(editor, at(editor, 0, 2), at(editor, 3, 4));
+        editor.copy();
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("cd\n\n\ncd"));
+        QTest::keyClick(&editor, Qt::Key_Delete);
+        QCOMPARE(buffer.text(), QStringLiteral("abef\nx\n\nabef"));
+        QTest::keyClick(&editor, Qt::Key_Backspace);
+        QCOMPARE(buffer.text(), QStringLiteral("aef\n\n\naef"));
+        editor.undo();
+        QCOMPARE(buffer.text(), QStringLiteral("abef\nx\n\nabef"));
+    }
+    void rectangleUsesVisualTabColumnsAndUnicode()
+    {
+        Buffer buffer("tabs");
+        CodeEditor editor(&buffer);
+        editor.setPlainText("a\tBCDEF\n0123456789");
+        editor.resize(600, 300);
+        editor.show();
+        rectangle(editor, at(editor, 1, 4), at(editor, 0, 4));
+        editor.copy();
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("BC\n45"));
+        editor.setPlainText(QString::fromUtf8("абвгде\nабвгде"));
+        rectangle(editor, at(editor, 0, 1), at(editor, 1, 3));
+        editor.copy();
+        QCOMPARE(QApplication::clipboard()->text(), QString::fromUtf8("бв\nбв"));
+    }
+    void rectangleRespectsScrollReadOnlyAndNormalSelection()
+    {
+        Buffer buffer("scroll");
+        CodeEditor editor(&buffer);
+        const QString line = QString(100, QLatin1Char('a'));
+        editor.setPlainText(line + '\n' + line);
+        editor.resize(320, 220);
+        editor.show();
+        editor.horizontalScrollBar()->setValue(120);
+        rectangle(editor, at(editor, 0, 20), at(editor, 1, 24));
+        editor.copy();
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("aaaa\naaaa"));
+        editor.setReadOnly(true);
+        editor.cut();
+        QTest::keyClick(&editor, Qt::Key_Delete);
+        QCOMPARE(buffer.text(), line + '\n' + line);
+        editor.setReadOnly(false);
+        QTest::keyClick(&editor, Qt::Key_Escape);
+        editor.selectAll();
+        editor.copy();
+        QCOMPARE(QApplication::clipboard()->text(), buffer.text());
+    }
     void commentAndDuplicateRemainUndoable()
     {
         Buffer buffer("fixture");

@@ -30,6 +30,10 @@ public:
 
     void undo();
     void redo();
+    void copy();
+    void cut();
+    void paste();
+    void selectAll();
     void toggleComment();
     void duplicateLine();
     void deleteLine();
@@ -45,6 +49,10 @@ Q_SIGNALS:
 protected:
     void keyPressEvent(QKeyEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void insertFromMimeData(const QMimeData *source) override;
+    void inputMethodEvent(QInputMethodEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
@@ -55,6 +63,11 @@ private:
     void highlightCurrentLine();
     void indentSelection(bool outdent);
     QString indentUnit() const;
+    void clearColumnSelection();
+    void updateColumnSelection(const QPoint &position);
+    void replaceColumns(const QString &text);
+    void deleteColumns(bool backward);
+    bool columnsHaveText() const;
 
     Buffer *m_buffer;
     Highlighter *m_highlighter;
@@ -63,4 +76,12 @@ private:
     bool m_caretOn = true;
     bool m_tabs = false;
     int m_indentWidth = 4;
+    QList<QTextCursor> m_columns;
+    QTextCursor m_columnAnchor;
+    qreal m_columnAnchorX = 0;
+    QPoint m_columnMouse;
+    QTimer *m_columnScroll = nullptr;
+    bool m_columnDragging = false;
+    bool m_updatingColumns = false;
+    bool m_editingColumns = false;
 };

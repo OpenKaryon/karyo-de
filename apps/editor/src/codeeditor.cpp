@@ -8,9 +8,16 @@
 #include <karyo/ui/theme.h>
 
 #include <QKeyEvent>
+#include <QApplication>
+#include <QClipboard>
+#include <QInputMethodEvent>
 #include <QMenu>
+#include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QScrollBar>
 #include <QTextBlock>
+#include <QTextLayout>
 #include <QTimer>
 
 namespace Ui = Karyo::Ui;
@@ -70,17 +77,43 @@ CodeEditor::CodeEditor(Buffer *buffer, QWidget *parent)
             m_gutter->update(0, rect.y(), m_gutter->width(), rect.height());
     });
     connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
+        if (!m_updatingColumns && !m_editingColumns)
+            clearColumnSelection();
         highlightCurrentLine();
         m_gutter->update();
         m_caretOn = true;
         const QTextCursor cursor = textCursor();
         Q_EMIT positionChanged(cursor.blockNumber() + 1, cursor.positionInBlock() + 1);
     });
+    // Buffer filters out syntax-highlighter format notifications that replace
+    // text by itself. Only an actual external edit invalidates the rectangle.
+    connect(m_buffer, &Buffer::dirtied, this, [this] {
+        if (!m_editingColumns)
+            clearColumnSelection();
+    });
+    m_columnScroll = new QTimer(this);
+    m_columnScroll->setInterval(40);
+    connect(m_columnScroll, &QTimer::timeout, this, [this] {
+        if (!m_columnDragging)
+            return;
+        const auto scroll = [](QScrollBar *bar, int point, int extent) {
+            if (point < 0)
+                bar->setValue(bar->value() - bar->singleStep());
+            else if (point >= extent)
+                bar->setValue(bar->value() + bar->singleStep());
+        };
+        scroll(verticalScrollBar(), m_columnMouse.y(), viewport()->height());
+        scroll(horizontalScrollBar(), m_columnMouse.x(), viewport()->width());
+        updateColumnSelection(m_columnMouse);
+    });
     m_blink = new QTimer(this);
     m_blink->setInterval(530);
     connect(m_blink, &QTimer::timeout, this, [this] {
         m_caretOn = !m_caretOn;
-        viewport()->update(cursorRect().adjusted(-2, 0, 2, 0));
+        if (m_columns.isEmpty())
+            viewport()->update(cursorRect().adjusted(-2, 0, 2, 0));
+        else
+            viewport()->update();
     });
     updateColors();
 }
@@ -157,7 +190,15 @@ void CodeEditor::highlightCurrentLine()
     line.format.setProperty(QTextFormat::FullWidthSelection, true);
     line.cursor = textCursor();
     line.cursor.clearSelection();
-    setExtraSelections({line});
+    QList<QTextEdit::ExtraSelection> selections{line};
+    for (const QTextCursor &cursor : m_columns) {
+        QTextEdit::ExtraSelection column;
+        column.cursor = cursor;
+        column.format.setBackground(Ui::Theme::current().sel);
+        column.format.setForeground(Ui::Theme::current().text);
+        selections.append(column);
+    }
+    setExtraSelections(selections);
 }
 
 int CodeEditor::gutterWidth() const { return GutterWidth; }
@@ -200,8 +241,15 @@ void CodeEditor::paintEvent(QPaintEvent *event)
     if (!hasFocus() || !m_caretOn)
         return;
     QPainter painter(viewport());
-    const QRect r = cursorRect();
-    painter.fillRect(QRect(r.left(), r.top(), 2, r.height()), Ui::Theme::current().accent);
+    const auto caret = [this, &painter](const QTextCursor &cursor) {
+        const QRect r = cursorRect(cursor);
+        painter.fillRect(QRect(r.left(), r.top(), 2, r.height()), Ui::Theme::current().accent);
+    };
+    if (m_columns.isEmpty())
+        caret(textCursor());
+    else
+        for (const auto &cursor : m_columns)
+            caret(cursor);
 }
 
 void CodeEditor::focusInEvent(QFocusEvent *event)
@@ -220,6 +268,7 @@ void CodeEditor::focusOutEvent(QFocusEvent *event)
 
 void CodeEditor::undo()
 {
+    clearColumnSelection();
     const int position = m_buffer->undo();
     if (position < 0)
         return;
@@ -231,6 +280,7 @@ void CodeEditor::undo()
 
 void CodeEditor::redo()
 {
+    clearColumnSelection();
     const int position = m_buffer->redo();
     if (position < 0)
         return;
@@ -243,11 +293,208 @@ void CodeEditor::redo()
 void CodeEditor::mousePressEvent(QMouseEvent *event)
 {
     m_buffer->breakTyping();
+    if (event->button() == Qt::RightButton && !m_columns.isEmpty()) {
+        event->accept();
+        return;
+    }
+    clearColumnSelection();
+    if (event->button() == Qt::MiddleButton) {
+        setFocus(Qt::MouseFocusReason);
+        m_columnAnchor = cursorForPosition(event->position().toPoint());
+        m_columnAnchorX = event->position().x() + horizontalScrollBar()->value();
+        m_columnDragging = true;
+        m_columnMouse = event->position().toPoint();
+        updateColumnSelection(m_columnMouse);
+        m_columnScroll->start();
+        event->accept();
+        return;
+    }
     QPlainTextEdit::mousePressEvent(event);
+}
+
+void CodeEditor::mouseMoveEvent(QMouseEvent *event)
+{
+    if (m_columnDragging) {
+        m_columnMouse = event->position().toPoint();
+        updateColumnSelection(m_columnMouse);
+        event->accept();
+        return;
+    }
+    QPlainTextEdit::mouseMoveEvent(event);
+}
+
+void CodeEditor::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::MiddleButton) {
+        if (m_columnDragging)
+            updateColumnSelection(event->position().toPoint());
+        m_columnDragging = false;
+        m_columnScroll->stop();
+        // Qt normally pastes PRIMARY on middle release. Column selection must
+        // never insert clipboard data, even when the pointer did not move.
+        event->accept();
+        return;
+    }
+    QPlainTextEdit::mouseReleaseEvent(event);
+}
+
+void CodeEditor::clearColumnSelection()
+{
+    m_columnDragging = false;
+    if (m_columnScroll)
+        m_columnScroll->stop();
+    if (m_columns.isEmpty())
+        return;
+    m_columns.clear();
+    highlightCurrentLine();
+    viewport()->update();
+}
+
+void CodeEditor::updateColumnSelection(const QPoint &position)
+{
+    const QPoint bounded(position.x(), qBound(0, position.y(), viewport()->height() - 1));
+    const QTextCursor end = cursorForPosition(bounded);
+    const QTextCursor first = m_columnAnchor.position() <= end.position() ? m_columnAnchor : end;
+    const QTextCursor last = m_columnAnchor.position() <= end.position() ? end : m_columnAnchor;
+    m_columns.clear();
+    const qreal left = qMin(m_columnAnchorX, qreal(position.x() + horizontalScrollBar()->value()));
+    const qreal right = qMax(m_columnAnchorX, qreal(position.x() + horizontalScrollBar()->value()));
+    for (QTextBlock block = first.block(); block.isValid(); block = block.next()) {
+        blockBoundingRect(block); // Ensure text layout, including off-screen rows.
+        QTextLayout *layout = block.layout();
+        for (int i = 0; i < layout->lineCount(); ++i) {
+            const QTextLine line = layout->lineAt(i);
+            if (block == first.block() && i < layout->lineForTextPosition(first.positionInBlock()).lineNumber())
+                continue;
+            if (block == last.block() && i > layout->lineForTextPosition(last.positionInBlock()).lineNumber())
+                break;
+            QTextCursor start(block);
+            start.setPosition(block.position() + line.textStart());
+            const qreal origin = cursorRect(start).left() - line.cursorToX(line.textStart());
+            QTextCursor selected(block);
+            selected.setPosition(block.position() + line.xToCursor(left - horizontalScrollBar()->value() - origin));
+            selected.setPosition(block.position() + line.xToCursor(right - horizontalScrollBar()->value() - origin),
+                                 QTextCursor::KeepAnchor);
+            m_columns.append(selected);
+        }
+        if (block == last.block())
+            break;
+    }
+    m_updatingColumns = true;
+    setTextCursor(end);
+    m_updatingColumns = false;
+    highlightCurrentLine();
+    viewport()->update();
+}
+
+bool CodeEditor::columnsHaveText() const
+{
+    for (const auto &cursor : m_columns) {
+        if (cursor.hasSelection())
+            return true;
+    }
+    return false;
+}
+
+void CodeEditor::copy()
+{
+    if (m_columns.isEmpty()) {
+        QPlainTextEdit::copy();
+        return;
+    }
+    if (!columnsHaveText())
+        return;
+    QStringList rows;
+    for (const auto &cursor : m_columns)
+        rows.append(cursor.selectedText());
+    QApplication::clipboard()->setText(rows.join(QLatin1Char('\n')));
+}
+
+void CodeEditor::cut()
+{
+    if (m_columns.isEmpty()) {
+        QPlainTextEdit::cut();
+        return;
+    }
+    if (isReadOnly() || !columnsHaveText())
+        return;
+    copy();
+    replaceColumns({});
+}
+
+void CodeEditor::paste() { QPlainTextEdit::paste(); }
+
+void CodeEditor::selectAll()
+{
+    clearColumnSelection();
+    QPlainTextEdit::selectAll();
+}
+
+void CodeEditor::replaceColumns(const QString &text)
+{
+    if (isReadOnly() || m_columns.isEmpty())
+        return;
+    QString normalized = text;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    const QStringList rows = normalized.split(QLatin1Char('\n'));
+    m_editingColumns = true;
+    m_buffer->beginGroup();
+    for (int i = m_columns.size() - 1; i >= 0; --i)
+        m_columns[i].insertText(rows.size() == m_columns.size() ? rows.at(i) : normalized);
+    m_buffer->endGroup();
+    setTextCursor(m_columns.last());
+    m_editingColumns = false;
+    if (rows.size() > 1)
+        clearColumnSelection();
+    highlightCurrentLine();
+    ensureCursorVisible();
+    viewport()->update();
+}
+
+void CodeEditor::deleteColumns(bool backward)
+{
+    if (!columnsHaveText()) {
+        for (auto &cursor : m_columns) {
+            if (backward && cursor.positionInBlock() > 0)
+                cursor.movePosition(QTextCursor::PreviousCharacter, QTextCursor::KeepAnchor);
+            else if (!backward && cursor.positionInBlock() < cursor.block().length() - 1)
+                cursor.movePosition(QTextCursor::NextCharacter, QTextCursor::KeepAnchor);
+        }
+    }
+    replaceColumns({});
+}
+
+void CodeEditor::insertFromMimeData(const QMimeData *source)
+{
+    if (!m_columns.isEmpty() && source->hasText())
+        replaceColumns(source->text());
+    else
+        QPlainTextEdit::insertFromMimeData(source);
+}
+
+void CodeEditor::inputMethodEvent(QInputMethodEvent *event)
+{
+    if (!m_columns.isEmpty() && !event->commitString().isEmpty()
+        && !event->replacementStart() && !event->replacementLength()) {
+        replaceColumns(event->commitString());
+        event->accept();
+        return;
+    }
+    clearColumnSelection();
+    QPlainTextEdit::inputMethodEvent(event);
 }
 
 void CodeEditor::keyPressEvent(QKeyEvent *event)
 {
+    if (event->key() == Qt::Key_Control || event->key() == Qt::Key_Shift
+        || event->key() == Qt::Key_Alt || event->key() == Qt::Key_Meta) {
+        QPlainTextEdit::keyPressEvent(event);
+        return;
+    }
+    if (event->matches(QKeySequence::Copy)) { copy(); return; }
+    if (event->matches(QKeySequence::Cut)) { cut(); return; }
+    if (event->matches(QKeySequence::Paste)) { paste(); return; }
+    if (event->matches(QKeySequence::SelectAll)) { selectAll(); return; }
     if (event->matches(QKeySequence::Undo)) {
         undo();
         return;
@@ -256,6 +503,19 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
         || (event->key() == Qt::Key_Y && event->modifiers() == Qt::ControlModifier)) {
         redo();
         return;
+    }
+    if (!m_columns.isEmpty()) {
+        const auto mods = event->modifiers() & ~Qt::KeypadModifier;
+        if ((event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete) && mods == Qt::NoModifier) {
+            deleteColumns(event->key() == Qt::Key_Backspace);
+            return;
+        }
+        if (!event->text().isEmpty() && !(mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
+            && event->key() != Qt::Key_Return && event->key() != Qt::Key_Enter && event->key() != Qt::Key_Escape) {
+            replaceColumns(event->key() == Qt::Key_Tab ? indentUnit() : event->text());
+            return;
+        }
+        clearColumnSelection();
     }
     switch (event->key()) {
     case Qt::Key_Left:
@@ -440,15 +700,15 @@ void CodeEditor::contextMenuEvent(QContextMenuEvent *event)
     auto *menu = new QMenu(this);
     menu->setAttribute(Qt::WA_DeleteOnClose);
     Ui::styleMenu(menu);
-    const bool selection = textCursor().hasSelection();
+    const bool selection = textCursor().hasSelection() || columnsHaveText();
     menu->addAction(tr("Undo"), QKeySequence::Undo, this, &CodeEditor::undo)->setEnabled(m_buffer->canUndo());
     menu->addAction(tr("Redo"), QKeySequence::Redo, this, &CodeEditor::redo)->setEnabled(m_buffer->canRedo());
     menu->addSeparator();
-    menu->addAction(tr("Cut"), QKeySequence::Cut, this, &QPlainTextEdit::cut)->setEnabled(selection);
-    menu->addAction(tr("Copy"), QKeySequence::Copy, this, &QPlainTextEdit::copy)->setEnabled(selection);
-    menu->addAction(tr("Paste"), QKeySequence::Paste, this, &QPlainTextEdit::paste)->setEnabled(canPaste());
+    menu->addAction(tr("Cut"), QKeySequence::Cut, this, &CodeEditor::cut)->setEnabled(selection && !isReadOnly());
+    menu->addAction(tr("Copy"), QKeySequence::Copy, this, &CodeEditor::copy)->setEnabled(selection);
+    menu->addAction(tr("Paste"), QKeySequence::Paste, this, &CodeEditor::paste)->setEnabled(canPaste() && !isReadOnly());
     menu->addSeparator();
-    menu->addAction(tr("Select all"), QKeySequence::SelectAll, this, &QPlainTextEdit::selectAll);
+    menu->addAction(tr("Select all"), QKeySequence::SelectAll, this, &CodeEditor::selectAll);
     if (!Languages::commentPrefix(language()).isEmpty())
         menu->addAction(tr("Toggle comment"), QKeySequence(QStringLiteral("Ctrl+/")), this, &CodeEditor::toggleComment);
     menu->popup(event->globalPos());
