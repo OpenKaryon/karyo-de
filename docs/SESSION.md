@@ -43,6 +43,19 @@ now exercised actual logind suspend/resume, retaining the lock and application
 processes after a virtual hardware-key wake. Physical devices remain a separate
 acceptance gate.
 
+## Dragging files through the taskbar
+
+Hold a file drag over a running application's icon for about 600 ms to reveal
+its most recently used window, including a minimized window. Continue into the
+window and release there to deliver the file through the normal drag protocol.
+The panel does not read the file or forward it through a separate application API.
+
+Passing quickly over an icon or leaving it cancels the pending activation.
+Hovering an active application does not minimize it or cycle its windows.
+Closed pinned applications are not launched. Releasing on the icon itself
+rejects the drop; it must not report a successful file move. Ordinary mouse
+reordering of taskbar icons remains a separate gesture.
+
 ## Retained behavior and optional integrations
 
 The shell contains wallpaper/desktop file operations, taskbar, Start search,

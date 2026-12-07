@@ -155,3 +155,37 @@ if(BUILD_TESTING)
     add_test(NAME tray-native-icon-updates COMMAND dbus-run-session -- $<TARGET_FILE:karyo-tray-icons-test>)
     set_tests_properties(tray-native-icon-updates PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
+
+if(BUILD_TESTING)
+    add_executable(karyo-dock-file-drag-test tests/dockfiledragtest.cpp)
+    target_link_libraries(karyo-dock-file-drag-test PRIVATE karyo-shell-core Qt6::Test)
+    add_test(NAME taskbar-file-drag-dwell COMMAND karyo-dock-file-drag-test)
+    set_tests_properties(taskbar-file-drag-dwell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
+if(BUILD_TESTING)
+    add_executable(karyo-taskbar-file-drag-test tests/taskbarfiledragtest.cpp
+        ${shell_dir}/taskbar.cpp ${shell_dir}/taskbar.h)
+    target_link_libraries(karyo-taskbar-file-drag-test PRIVATE karyo-profile-control
+        karyo-shell-core karyo-shell-start karyo-shell-tray karyo-shell-services
+        karyo-shell-quick karyo-shell-desktop Qt6::Test)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(TaskbarDragWayland REQUIRED IMPORTED_TARGET wayland-client)
+    find_program(TaskbarDragScanner wayland-scanner REQUIRED)
+    set(drag_protocol_dir "${CMAKE_CURRENT_BINARY_DIR}/taskbar-drag-protocol")
+    file(MAKE_DIRECTORY "${drag_protocol_dir}")
+    set(drag_protocol "${PROJECT_SOURCE_DIR}/integrations/win32/tests/protocols/wlr-virtual-pointer-unstable-v1.xml")
+    add_custom_command(OUTPUT "${drag_protocol_dir}/pointer.h" "${drag_protocol_dir}/pointer.c"
+        COMMAND ${TaskbarDragScanner} client-header "${drag_protocol}" "${drag_protocol_dir}/pointer.h"
+        COMMAND ${TaskbarDragScanner} private-code "${drag_protocol}" "${drag_protocol_dir}/pointer.c"
+        DEPENDS "${drag_protocol}")
+    add_executable(karyo-taskbar-drag-pointer integrations/win32/tests/pointer-probe.c
+        "${drag_protocol_dir}/pointer.c" "${drag_protocol_dir}/pointer.h")
+    target_include_directories(karyo-taskbar-drag-pointer PRIVATE "${drag_protocol_dir}")
+    target_link_libraries(karyo-taskbar-drag-pointer PRIVATE PkgConfig::TaskbarDragWayland)
+    add_dependencies(karyo-taskbar-file-drag-test karyo-taskbar-drag-pointer)
+    add_test(NAME taskbar-native-file-drag COMMAND ${Python3_EXECUTABLE}
+        ${PROJECT_SOURCE_DIR}/tests/native_taskbar_file_drag.py
+        $<TARGET_FILE:karyo-taskbar-file-drag-test> ${CMAKE_CURRENT_BINARY_DIR}/taskbar-drag-proof)
+    set_tests_properties(taskbar-native-file-drag PROPERTIES TIMEOUT 90)
+endif()

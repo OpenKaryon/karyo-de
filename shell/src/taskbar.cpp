@@ -122,6 +122,9 @@ Taskbar::Taskbar(QScreen *screen, ToplevelManager *toplevels, TrayHost *tray,
 {
     setAttribute(Qt::WA_TranslucentBackground);
     setWindowTitle(QStringLiteral("karyo-taskbar"));
+    // Register the window for drag events, while leaving its drop handlers
+    // rejecting data. App buttons observe native hover without claiming a drop.
+    setAcceptDrops(true);
     LayerSurface::configure(this, screen, LayerSurface::LayerTop,
                             LayerSurface::AnchorBottom | LayerSurface::AnchorLeft
                                 | LayerSurface::AnchorRight,
@@ -337,6 +340,20 @@ DockButton *Taskbar::createButton(Slot &slot)
         qCDebug(taskbarInteraction) << "dock-clicked" << bool(slot);
         if (slot)
             activateSlot(*slot);
+    });
+    connect(button, &DockButton::fileDragHovered, this, [this, button] {
+        const Slot *slot = slotForButton(button);
+        if (!slot)
+            return;
+        QPointer<Toplevel> recent;
+        for (const auto &window : slot->windows) {
+            if (window && (!recent || window->activationSerial() > recent->activationSerial()))
+                recent = window;
+        }
+        // Unlike a click, drag hover must never minimize an active window,
+        // cycle through a group or dispatch a new application instance.
+        if (recent && (!recent->isActive() || recent->isMinimized()))
+            recent->activateWindow();
     });
     connect(button, &QWidget::customContextMenuRequested, this, [this, button](const QPoint &pos) {
         if (Slot *s = slotForButton(button))

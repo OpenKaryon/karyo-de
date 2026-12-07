@@ -6,6 +6,8 @@
 
 #include <QAbstractButton>
 #include <QTime>
+#include <QTimer>
+#include <QPointer>
 
 // Shared hover/press background; "highlighted" marks an open flyout or a focused app.
 class ShellButton : public QAbstractButton
@@ -69,10 +71,19 @@ public:
     QString badgeText() const { return m_badgeCount > 0 ? QString::number(m_badgeCount) : QString(); }
     bool needsAttention() const { return m_attention; }
 
+Q_SIGNALS:
+    void fileDragHovered();
+
 protected:
+    bool event(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
 
 private:
+    void endFileDrag();
+    bool m_fileDragOver = false;
+    QTimer m_fileDragTimer;
+    QPointer<QWindow> m_fileDragWindow;
     AppStyle m_style;
     State m_state = State::Idle;
     bool m_attention = false;

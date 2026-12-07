@@ -8,6 +8,12 @@
 
 #include <QDateTime>
 #include <QEvent>
+#include <QDragEnterEvent>
+#include <QDragMoveEvent>
+#include <QDragLeaveEvent>
+#include <QDropEvent>
+#include <QMimeData>
+#include <QWindow>
 #include <QFontMetrics>
 #include <QLocale>
 #include <QPainter>
@@ -112,6 +118,12 @@ DockButton::DockButton(const AppStyle &style, QWidget *parent)
     , m_style(style)
 {
     setFixedSize(40, 40);
+    m_fileDragTimer.setSingleShot(true);
+    m_fileDragTimer.setInterval(600);
+    connect(&m_fileDragTimer, &QTimer::timeout, this, [this] {
+        if (m_fileDragOver && m_fileDragWindow && isVisible() && isEnabled() && m_state != State::Idle)
+            Q_EMIT fileDragHovered();
+    });
 }
 
 void DockButton::setState(State state)
@@ -119,8 +131,66 @@ void DockButton::setState(State state)
     if (m_state == state)
         return;
     m_state = state;
+    if (state == State::Idle)
+        endFileDrag();
     setHighlighted(state == State::Focused);
     update();
+}
+
+bool DockButton::event(QEvent *event)
+{
+    if (event->type() == QEvent::Hide || (event->type() == QEvent::EnabledChange && !isEnabled()))
+        endFileDrag();
+    if (event->type() == QEvent::Show) {
+        QWindow *native = window()->windowHandle();
+        if (native != m_fileDragWindow) {
+            if (m_fileDragWindow)
+                m_fileDragWindow->removeEventFilter(this);
+            m_fileDragWindow = native;
+            if (native)
+                native->installEventFilter(this);
+        }
+    }
+    return ShellButton::event(event);
+}
+
+bool DockButton::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched != m_fileDragWindow)
+        return ShellButton::eventFilter(watched, event);
+    switch (event->type()) {
+    case QEvent::DragEnter:
+    case QEvent::DragMove: {
+        const auto *drag = static_cast<QDropEvent *>(event);
+        const bool over = isVisible() && isEnabled() && m_state != State::Idle
+            && drag->mimeData()->hasUrls()
+            && rect().contains(mapFrom(window(), drag->position().toPoint()));
+        if (!over) {
+            endFileDrag();
+        } else if (!m_fileDragOver) {
+            m_fileDragOver = true;
+            m_fileDragTimer.start();
+        }
+        break;
+    }
+    case QEvent::DragLeave:
+    case QEvent::Drop:
+        endFileDrag();
+        break;
+    default:
+        break;
+    }
+    // Observe the native window before QWidget drop dispatch. Accepting even
+    // IgnoreAction in a widget still advertises source actions on Qt Wayland
+    // 6.8 and can falsely complete a Move. The panel's normal rejection must
+    // reach the platform; no button accepts or consumes the offered data.
+    return false;
+}
+
+void DockButton::endFileDrag()
+{
+    m_fileDragTimer.stop();
+    m_fileDragOver = false;
 }
 
 void DockButton::setBadge(int count, bool attention)
