@@ -5,6 +5,9 @@
 #include <QProcessEnvironment>
 #include <pwd.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
+#include <linux/fscrypt.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <QCoreApplication>
@@ -49,6 +52,31 @@ int converse(int count, const pam_message **messages, pam_response **responses, 
     return PAM_SUCCESS;
 }
 
+// A retained workspace can already have an unlocked home. Authenticate through
+// PAM regardless, then inspect the actual account's v2 policy and kernel key.
+// fscrypt unlock exits nonzero for an already unlocked directory.
+bool encryptedHomeOpen(const passwd *account)
+{
+    const int fd = open(account->pw_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat identity {};
+    fscrypt_get_policy_ex_arg policy {};
+    policy.policy_size = sizeof(policy.policy);
+    fscrypt_get_key_status_arg key {};
+    bool present = false;
+    if (fstat(fd, &identity) == 0 && identity.st_uid == getuid()
+        && ioctl(fd, FS_IOC_GET_ENCRYPTION_POLICY_EX, &policy) == 0
+        && policy.policy.version == FSCRYPT_POLICY_V2) {
+        key.key_spec.type = FSCRYPT_KEY_SPEC_TYPE_IDENTIFIER;
+        std::memcpy(key.key_spec.u.identifier, policy.policy.v2.master_key_identifier,
+                    FSCRYPT_KEY_IDENTIFIER_SIZE);
+        present = ioctl(fd, FS_IOC_GET_ENCRYPTION_KEY_STATUS, &key) == 0
+            && key.status == FSCRYPT_KEY_STATUS_PRESENT;
+    }
+    close(fd);
+    return present;
+}
+
 bool authenticate(const QByteArray &service, const QByteArray &user, QByteArray &password)
 {
     pam_conv conversation{converse, password.data()};
@@ -75,7 +103,7 @@ bool authenticate(const QByteArray &service, const QByteArray &user, QByteArray 
         if (!account || user != account->pw_name || lstat("/usr/bin/fscrypt", &binary) != 0
             || !S_ISREG(binary.st_mode) || binary.st_uid != 0 || (binary.st_mode & 0022)) {
             status = PAM_SERVICE_ERR;
-        } else {
+        } else if (!encryptedHomeOpen(account)) {
             QProcess unlock;
             QProcessEnvironment environment;
             environment.insert(QStringLiteral("PATH"), QStringLiteral("/usr/sbin:/usr/bin:/sbin:/bin"));
@@ -93,7 +121,8 @@ bool authenticate(const QByteArray &service, const QByteArray &user, QByteArray 
                     unlock.kill();
                     unlock.waitForFinished(3000);
                     status = PAM_SERVICE_ERR;
-                } else if (unlock.exitStatus() != QProcess::NormalExit || unlock.exitCode() != 0) {
+                } else if (unlock.exitStatus() != QProcess::NormalExit || unlock.exitCode() != 0
+                           || !encryptedHomeOpen(account)) {
                     status = PAM_SERVICE_ERR;
                 }
             } else {
