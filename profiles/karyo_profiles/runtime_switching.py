@@ -51,6 +51,10 @@ class RuntimeSwitcher(ExistingSwitcher):
                 # Activate the destination first; never abandon the active seat.
                 # Journal close intent before terminating only the captured login.
                 leaving.update(pending="login-close")
+                # The destination is already active. Poll must only retire the
+                # source, even if close consumes its compositor pidfd before the
+                # next tick; it must not attempt a second exit-driven return.
+                self.registry.returned.add(leaving.token)
                 try:
                     leaving.close()
                 except (GraphicalPending, ManagerPending):

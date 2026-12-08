@@ -20,6 +20,7 @@ class RuntimeSwitchTest(unittest.TestCase):
         self.sessions = Sessions(self.store)
         del self.sessions.rows["w2"]
         self.registry = Mock(store=self.store, profiles={})
+        self.registry.returned = set()
         self.registry.journal.snapshot.return_value = {"profiles": []}
         self.switcher = runtime.RuntimeSwitcher(self.store, registry=self.registry,
                                                accounts=self.accounts, sessions=self.sessions)
@@ -61,6 +62,7 @@ class RuntimeSwitchTest(unittest.TestCase):
         owned.close.side_effect = close
         self.assertTrue(self.switcher.switch(HOME, 'work')['changed'])
         owned.close.assert_called_once_with()
+        self.assertIn(owned.token, self.registry.returned)
 
     def test_failed_destination_activation_keeps_source_applications(self):
         from dataclasses import replace
@@ -75,6 +77,7 @@ class RuntimeSwitchTest(unittest.TestCase):
         with self.assertRaises(SessionError):
             self.switcher.switch(HOME, 'work')
         owned.close.assert_not_called()
+        self.assertFalse(self.registry.returned)
 
     def test_public_switch_allocates_in_order_and_registers_before_enter(self):
         self.setup()

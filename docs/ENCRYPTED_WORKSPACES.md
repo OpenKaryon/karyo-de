@@ -32,7 +32,11 @@ creation retains the expired account and protector for administrator recovery.
 
 The compositor starts locked and keeps its early log in the private runtime
 directory. Normal clients start only after PAM succeeds and the maintained
-`fscrypt unlock` CLI opens the home as the actual account. The locker gets no
+`fscrypt unlock` CLI opens the home as the actual account. Returning to a kept
+workspace always repeats PAM authentication, then accepts its already present
+kernel key without invoking the unlock tool again. Policy and key status come
+from the account's actual fscrypt v2 directory. A successful unlock command is
+also followed by that kernel check. The locker gets no
 additional privilege and does not open a second logind session. The maintained
 PAM password module rewraps the login protector during ordinary `passwd` changes.
 An administrator password reset without the old password is not recovery of the
@@ -92,6 +96,19 @@ and after an ordinary `passwd` change; the encrypted skeleton was readable after
 unlock. Functional Python tests and the C++/Python shared policy corpus pass.
 The lock, shell and Settings binaries build natively. Session preferences are
 reloaded after unlock; compositor renderer selection still uses the trusted
-pre-login defaults while the home is locked. These checks do not yet
-establish full graphical switching with real applications/VPN or acceptance in a
-rebuilt installed image; those remain the next integration gates.
+pre-login defaults while the home is locked.
+
+An installed Debian 13 QA system also passed graphical keep/close switching with
+real editor and terminal processes, separate entry passwords, retained process
+identities and an unchanged encrypted file across closed-session reopening.
+Keeping a workspace retained its kernel key but still required the separate
+password on return. Closing it ended the captured applications and manager, then
+confirmed key absence and a hidden plaintext filename before opening a new
+session with the same password. A completed destination activation is recorded
+before source retirement so polling does not attempt another return through an
+already closed compositor.
+
+The lifecycle Python suite passes 609 tests with three environment-dependent
+skips, including the completed-switch regression. Installed QA used updated
+runtime files in the guest; a freshly rebuilt image, new Ubuntu acceptance and
+VPN payload during these encrypted leave modes remain separate gates.

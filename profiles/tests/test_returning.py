@@ -148,6 +148,20 @@ class PollTest(unittest.TestCase):
         registry.profiles={"token":scope}
         return registry,scope
 
+    def test_completed_switch_retires_without_returning_from_a_closed_graph(self):
+        registry,scope=self.fixture()
+        registry.returned.add(scope.token)
+        scope.graph.closed=True
+        scope.graph.pidfd=None
+        with patch("karyo_profiles.returning.ReturnAfterExit") as returned:
+            registry.poll()
+            returned.assert_not_called()
+        scope.close.assert_called_once_with()
+        scope.dns.close.assert_called_once_with()
+        scope.network.close.assert_called_once_with()
+        self.assertFalse(registry.profiles)
+        self.assertFalse(registry.returned)
+
     def test_living_profile_is_not_touched(self):
         registry,scope=self.fixture();scope.graph.process.exited.return_value=False
         with patch("karyo_profiles.returning.ReturnAfterExit") as returned:registry.poll();returned.assert_not_called()
