@@ -9,9 +9,11 @@ import re
 from pathlib import Path
 import stat
 import sys
+import time
 
 from .credentials import LocalAccounts
 from .dispatcher import unique_object
+from .journal import JournalRetained
 from .journal_network import offline
 from .logind import Sessions
 from .main_dispatcher import POLICY
@@ -121,6 +123,21 @@ def policy_text(users, include_families=False):
     return json.dumps(policy, sort_keys=True, separators=(',', ':')) + '\n'
 
 
+def wait_offline(account, accounts, sessions, command):
+    # Early boot tools can briefly run as the owner while no login is active.
+    # Retry the precondition only, before editing PAM or publishing its receipt.
+    for attempt in range(7):
+        try:
+            offline(account, accounts, sessions)
+            return
+        except JournalRetained:
+            if attempt == 6 or accounts.by_uid(account.uid) != account or sessions.owners(account.uid):
+                raise
+        time.sleep(1)
+        if command.run('/usr/bin/systemctl', 'show', 'lightdm.service', '--value', '--property=ActiveState').strip() != 'inactive':
+            raise RuntimeError('Stop LightDM before changing main-login integration')
+
+
 def activate(operation, users, module, *, store=None, accounts=None, sessions=None,
              command=None, pam=PAM, state=STATE, policy=POLICY, reviewed=None, include_families=False):
     host_controller()
@@ -152,7 +169,11 @@ def activate(operation, users, module, *, store=None, accounts=None, sessions=No
         ownership = store.ownership()
         for name in selected:
             if ownership.is_child(name):raise PermissionError('Only a main account may use the LightDM entry')
-            offline(accounts.account(name), accounts, sessions)
+            account = accounts.account(name)
+            if operation == 'enable' and include_families and len(selected) == 1 and reviewed is None:
+                wait_offline(account, accounts, sessions, command)
+            else:
+                offline(account, accounts, sessions)
         pam_directory = trusted_directory(pam)
         policy_directory = trusted_directory(policy.parent, create=True)
         try:

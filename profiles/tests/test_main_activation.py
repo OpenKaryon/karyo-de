@@ -44,6 +44,59 @@ class ActivationTest(unittest.TestCase):
             store=self.store, accounts=self.accounts, sessions=Mock(), command=self.command,
             pam=self.pam, state=self.root/'state', policy=self.policy, **kwargs)
 
+    def test_short_lived_process_delays_boot_without_publishing_a_partial_policy(self):
+        self.accounts.by_uid.return_value = self.account
+        with patch.object(activation, 'Sessions') as sessions, patch.object(activation.time, 'sleep') as sleep:
+            sessions.return_value.owners.return_value = []
+            def paused(_):
+                self.assertFalse(self.policy.exists())
+                self.assertFalse((self.root/'state/state.json').exists())
+                self.assertEqual((self.pam/'lightdm').read_text(), ORIGINAL)
+            sleep.side_effect = paused
+            activation.offline.side_effect = [activation.JournalRetained('busy'), None]
+            result = activation.activate('enable', ['home'], self.module, include_families=True,
+                store=self.store, accounts=self.accounts, command=self.command, pam=self.pam,
+                state=self.root/'state', policy=self.policy)
+            self.assertEqual(result['main_login'], 'active')
+            sleep.assert_called_once()
+            self.assertEqual(activation.offline.call_count, 2)
+
+    def test_busy_activation_stays_bounded_and_never_ignores_ownership(self):
+        self.accounts.by_uid.return_value = self.account
+        activation.offline.side_effect = activation.JournalRetained('busy')
+        with patch.object(activation.time, 'sleep') as sleep:
+            sessions = Mock()
+            sessions.owners.return_value = []
+            def attempt():
+                activation.activate('enable', ['home'], self.module, include_families=True,
+                    store=self.store, accounts=self.accounts, sessions=sessions, command=self.command,
+                    pam=self.pam, state=self.root/'state', policy=self.policy)
+            with self.assertRaises(activation.JournalRetained):attempt()
+            self.assertEqual(sleep.call_count, 6)
+            sleep.reset_mock()
+            sessions.owners.return_value = [object()]
+            with self.assertRaises(activation.JournalRetained):attempt()
+            sessions.owners.return_value = []
+            self.accounts.by_uid.return_value = object()
+            with self.assertRaises(activation.JournalRetained):attempt()
+            sleep.assert_not_called()
+            self.assertFalse(self.policy.exists())
+            self.assertEqual((self.pam/'lightdm').read_text(), ORIGINAL)
+
+    def test_login_starting_while_busy_preserves_the_original_stack(self):
+        self.accounts.by_uid.return_value = self.account
+        activation.offline.side_effect = [activation.JournalRetained('busy'), None]
+        self.command.run.side_effect = ['inactive', 'activating']
+        with patch.object(activation.time, 'sleep'):
+            sessions = Mock()
+            sessions.owners.return_value = []
+            with self.assertRaisesRegex(RuntimeError, 'Stop LightDM'):
+                activation.activate('enable', ['home'], self.module, include_families=True,
+                    store=self.store, accounts=self.accounts, sessions=sessions, command=self.command,
+                    pam=self.pam, state=self.root/'state', policy=self.policy)
+        self.assertFalse(self.policy.exists())
+        self.assertEqual((self.pam/'lightdm').read_text(), ORIGINAL)
+
     def test_enable_and_disable_preserve_auth_account_password_and_common_session(self):
         self.assertEqual(self.run_operation('enable')['main_login'], 'active')
         for name in activation.NAMES:
