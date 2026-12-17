@@ -10,6 +10,8 @@
 #include <QAbstractItemView>
 #include <QComboBox>
 #include <QMessageBox>
+#include <QLockFile>
+#include <QScopeGuard>
 #include <QTimer>
 #include <QDBusConnection>
 #include <QDir>
@@ -371,6 +373,47 @@ private Q_SLOTS:
         QVERIFY(!buffer->isModified());
         window.close();
     }
+    void failedHandoffNeverStartsAnotherWriter_data()
+    {
+        QTest::addColumn<bool>("busOwner");
+        QTest::newRow("name-without-object") << true;
+        QTest::newRow("locked-state-without-bus") << false;
+    }
+
+    void failedHandoffNeverStartsAnotherWriter()
+    {
+        QFETCH(bool, busOwner);
+        QTemporaryDir root;
+        const QString data = dataDir(root);
+        QVERIFY(QDir().mkpath(data));
+        auto bus = QDBusConnection::sessionBus();
+        const QString service = "org.openkaryon.Editor";
+        QLockFile lock(data + "/session.lock");
+        QProcess child;
+        if (busOwner) {
+            QVERIFY(bus.registerService(service));
+        } else {
+            QVERIFY(lock.tryLock());
+            auto env = QProcessEnvironment::systemEnvironment();
+            env.insert("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + root.filePath("missing"));
+            child.setProcessEnvironment(env);
+        }
+        auto release = qScopeGuard([&] {
+            if (busOwner)
+                bus.unregisterService(service);
+            if (child.state() != QProcess::NotRunning) {
+                child.kill();
+                child.waitForFinished();
+            }
+        });
+        child.start(QString::fromUtf8(KARYO_EDITOR_EXECUTABLE), QStringList{});
+        QVERIFY(child.waitForStarted(2000));
+        QTRY_COMPARE_WITH_TIMEOUT(child.state(), QProcess::NotRunning, 3500);
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        QVERIFY(child.exitCode() != 0);
+        QVERIFY(!QFile::exists(data + "/session.json"));
+    }
+
     void secondProcessUsesExistingWindow()
     {
         QTemporaryDir root;

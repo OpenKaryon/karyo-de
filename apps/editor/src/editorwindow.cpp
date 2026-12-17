@@ -1085,7 +1085,7 @@ void EditorWindow::updateRun()
 
 // ---------------------------------------------------------------- session
 
-QString EditorWindow::dataDir() const
+QString EditorWindow::dataDir()
 {
     // Keep unsaved tabs and undo caches from the prototype despite the new app ID.
     const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)

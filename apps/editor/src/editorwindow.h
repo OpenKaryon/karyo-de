@@ -32,6 +32,7 @@ class EditorWindow : public Karyo::Ui::KaryoWindow
 public:
     explicit EditorWindow(QWidget *parent = nullptr);
 
+    static QString dataDir();
     // Reopens the last session's tabs; false when there were none.
     bool restoreSession();
     // Opens files in tabs, or shows them when they are open already.
@@ -75,7 +76,6 @@ private:
     void updateStatus();
     void updateRun();
 
-    QString dataDir() const;
     void scheduleCache(Buffer *buffer);
     void checkpoint();
     bool writeSession(bool clean);

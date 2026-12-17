@@ -7,7 +7,9 @@
 
 #include <QApplication>
 #include <QDBusConnection>
-#include <QDBusInterface>
+#include <QDBusMessage>
+#include <QLockFile>
+#include <QThread>
 #include <QDBusReply>
 #include <QDir>
 #include <QLibraryInfo>
@@ -43,16 +45,42 @@ int main(int argc, char **argv)
     const QString service = QStringLiteral("org.openkaryon.Editor");
     const QString path = QStringLiteral("/org/openkaryon/Editor");
     QDBusConnection bus = QDBusConnection::sessionBus();
-    if (bus.isConnected() && !bus.registerService(service)) {
-        QDBusInterface running(service, path, service, bus);
-        const QDBusReply<void> reply = running.call(QStringLiteral("Open"), files);
-        if (reply.isValid())
-            return 0;
-    }
+    const auto handoff = [&]() {
+        if (bus.isConnected()) {
+            auto message = QDBusMessage::createMethodCall(service, path, service, QStringLiteral("Open"));
+            message.setAutoStartService(false);
+            message << files;
+            for (int attempt = 0; attempt < 10; ++attempt) {
+                const QDBusReply<void> reply = bus.call(message, QDBus::Block, 3000);
+                if (reply.isValid())
+                    return 0;
+                // Only retry a missing owner during startup. A timed-out Open
+                // could already have been delivered.
+                if (reply.error().type() != QDBusError::ServiceUnknown)
+                    break;
+                QThread::msleep(50);
+            }
+        }
+        qCritical("Cannot contact the existing editor or acquire its session lock.");
+        return 1;
+    };
+
+    // The session directory is shared even if two processes use different
+    // buses or the bus is unavailable. Hold the lock through window teardown.
+    QLockFile lock(EditorWindow::dataDir() + QStringLiteral("/session.lock"));
+    lock.setStaleLockTime(0);
+    if (!lock.tryLock())
+        return handoff();
 
     EditorWindow window;
-    if (bus.isConnected())
-        bus.registerObject(path, new EditorService(&window), QDBusConnection::ExportScriptableSlots);
+    if (bus.isConnected()) {
+        if (!bus.registerObject(path, new EditorService(&window), QDBusConnection::ExportScriptableSlots)) {
+            qCritical("Cannot export the editor session.");
+            return 1;
+        }
+        if (!bus.registerService(service))
+            return handoff();
+    }
     const bool restored = window.restoreSession();
     if (!files.isEmpty())
         window.openFiles(files);
