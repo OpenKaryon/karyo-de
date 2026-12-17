@@ -28,6 +28,19 @@ QString plain(QString text)
     return text;
 }
 
+QByteArray diskDigest(const QString &path)
+{
+    QFileInfo info(path);
+    if (!info.exists() && !info.isSymLink())
+        return "missing";
+    QFile file(path);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!info.isFile() || !file.open(QIODevice::ReadOnly) || !hash.addData(&file)
+        || file.error() != QFileDevice::NoError)
+        return {};
+    return hash.result();
+}
+
 QByteArray checksum(const QString &text)
 {
     return QCryptographicHash::hash(text.toUtf8(), QCryptographicHash::Sha1);
@@ -242,10 +255,15 @@ bool Buffer::load(const QString &path, QString *error)
         return false;
     }
     const QByteArray bytes = file.readAll();
+    if (file.error() != QFileDevice::NoError) {
+        *error = file.errorString();
+        return false;
+    }
     if (bytes.left(8192).contains('\0')) {
         *error = tr("This looks like a binary file.");
         return false;
     }
+    m_diskDigest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
     QStringDecoder utf8(QStringDecoder::Utf8);
     QString text = utf8.decode(bytes);
     m_latin1 = utf8.hasError();
@@ -299,19 +317,42 @@ void Buffer::useUtf8()
     Q_EMIT dirtied();
 }
 
-bool Buffer::save(const QString &path, QString *error)
+bool Buffer::save(const QString &path, QString *error, const std::function<bool()> &confirmReplace)
 {
     if (needsUtf8()) {
         *error = tr("Some characters cannot be saved as ISO-8859-1. Choose UTF-8 to keep all text.");
         return false;
     }
+    const QByteArray expected = diskDigest(path);
+    if (expected.isEmpty()) {
+        *error = tr("Cannot verify the current file. Choose a different name.");
+        return false;
+    }
+    if (QFileInfo(path).absoluteFilePath() == m_path && expected != m_diskDigest) {
+        if (!confirmReplace || !confirmReplace()) {
+            *error = tr("The file changed on disk.");
+            return false;
+        }
+    }
     const QByteArray bytes = encode(m_shadow);
     QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size()) {
+        *error = file.errorString();
+        return false;
+    }
+    // A reply only covers the version seen before the prompt. Recheck
+    // after writing the temporary file, just before publishing it.
+    if (diskDigest(path) != expected) {
+        file.cancelWriting();
+        *error = tr("The file changed on disk.");
+        return false;
+    }
+    if (!file.commit()) {
         *error = file.errorString();
         return false;
     }
     m_path = QFileInfo(path).absoluteFilePath();
+    m_diskDigest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
     const bool wasModified = isModified();
     m_savedIndex = m_index;
     m_breakTyping = true;
@@ -338,14 +379,17 @@ void Buffer::setNewPath(const QString &path)
     m_path = QFileInfo(path).absoluteFilePath();
     m_diskTime = QDateTime();
     m_diskSize = -1;
+    m_diskDigest = "missing";
 }
 
 bool Buffer::existsOnDisk() const { return !m_path.isEmpty() && QFileInfo::exists(m_path); }
 
 bool Buffer::changedOnDisk() const
 {
-    if (m_path.isEmpty() || m_diskSize < 0)
+    if (m_path.isEmpty())
         return false;
+    if (m_diskSize < 0)
+        return QFileInfo::exists(m_path);
     const QFileInfo info(m_path);
     return info.exists() && (info.lastModified() != m_diskTime || info.size() != m_diskSize);
 }
@@ -388,6 +432,8 @@ bool Buffer::writeCache(const QString &dir) const
         for (const Edit &edit : step.edits)
             out << qint32(edit.position) << edit.removed << edit.inserted;
     }
+    // Append to the v1 stream so old history remains readable.
+    out << m_diskDigest;
     return out.status() == QDataStream::Ok && file.commit();
 }
 
@@ -446,6 +492,8 @@ bool Buffer::readCache(const QString &dir, const QString &path, QString *error)
                     m_savedIndex = savedIndex;
                     m_diskTime = diskTime;
                     m_diskSize = diskSize;
+                    if (!in.atEnd())
+                        in >> m_diskDigest;
                 } else {
                     // The file on disk is this text.
                     m_savedIndex = index;

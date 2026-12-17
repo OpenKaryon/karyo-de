@@ -213,6 +213,72 @@ private Q_SLOTS:
         QCOMPARE(next.findChild<Buffer *>()->text(), QString("before after"));
     }
 
+    void saveAllProtectsExternalChanges_data()
+    {
+        QTest::addColumn<QString>("mode");
+        for (const char *name : {"overwrite", "appeared", "deleted", "preserved-time", "replace"})
+            QTest::newRow(name) << QString::fromLatin1(name);
+    }
+
+    void saveAllProtectsExternalChanges()
+    {
+        QFETCH(QString, mode);
+        QTemporaryDir root;
+        dataDir(root);
+        const QString path = root.filePath("note.txt");
+        if (mode != "appeared")
+            write(path, "old");
+        EditorWindow window;
+        window.openFiles({path});
+        auto *buffer = window.findChild<Buffer *>();
+        QVERIFY(buffer);
+        QTextCursor(buffer->document()).insertText("draft");
+        window.newUntitled();
+        const QDateTime stamp = QFileInfo(path).lastModified();
+        if (mode == "deleted") {
+            QVERIFY(QFile::remove(path));
+        } else if (mode == "preserved-time") {
+            write(path, "new");
+            QFile external(path);
+            QVERIFY(external.open(QIODevice::ReadWrite));
+            QVERIFY(external.setFileTime(stamp, QFileDevice::FileModificationTime));
+        } else {
+            write(path, "external");
+        }
+        bool prompted = false;
+        QTimer answer;
+        answer.setSingleShot(true);
+        connect(&answer, &QTimer::timeout, &window, [&] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box)
+                return;
+            prompted = true;
+            if (mode == "replace" && box->button(QMessageBox::Save))
+                box->button(QMessageBox::Save)->click();
+            else
+                box->reject();
+        });
+        answer.start(0);
+        for (auto *action : window.findChildren<QAction *>()) {
+            if (action->shortcut() == QKeySequence("Ctrl+Alt+S")) {
+                action->trigger();
+                break;
+            }
+        }
+        answer.stop();
+        if (mode == "deleted") {
+            QVERIFY(!QFile::exists(path));
+        } else {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.readAll(), mode == "replace" ? QByteArray("draftold")
+                : mode == "preserved-time" ? QByteArray("new") : QByteArray("external"));
+        }
+        QVERIFY(prompted);
+        QCOMPARE(buffer->isModified(), mode != "replace");
+        QVERIFY(window.close());
+    }
+
     void legacyUnsavedTabsSurvivePublicIdentity()
     {
         QTemporaryDir root;

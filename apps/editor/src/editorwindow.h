@@ -52,6 +52,7 @@ private:
     bool prepareEncoding(EditorPage *page);
     bool save(EditorPage *page);
     bool saveAs(EditorPage *page);
+    bool saveTo(EditorPage *page, const QString &path);
     void saveAll();
     void revert(EditorPage *page);
     void checkDisk(EditorPage *page);

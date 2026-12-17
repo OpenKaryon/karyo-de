@@ -779,18 +779,7 @@ bool EditorWindow::save(EditorPage *page)
         return false;
     if (page->buffer->path().isEmpty())
         return saveAs(page);
-    if (!prepareEncoding(page))
-        return false;
-    QString error;
-    if (!page->buffer->save(page->buffer->path(), &error)) {
-        QMessageBox::warning(this, tr("Could not save"),
-                             tr("“%1” could not be saved: %2").arg(page->buffer->title(), error));
-        return false;
-    }
-    page->banner->hide();
-    updateTab(page);
-    updateStatus();
-    return true;
+    return saveTo(page, page->buffer->path());
 }
 
 bool EditorWindow::saveAs(EditorPage *page)
@@ -804,12 +793,35 @@ bool EditorWindow::saveAs(EditorPage *page)
     if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty())
         return false;
     const QString path = dialog.selectedFiles().first();
+    return saveTo(page, path);
+}
+
+bool EditorWindow::saveTo(EditorPage *page, const QString &path)
+{
     if (!prepareEncoding(page))
         return false;
+    bool cancelled = false;
+    bool copy = false;
+    const auto confirm = [&] {
+        QMessageBox box(QMessageBox::Warning, tr("File changed"),
+            tr("“%1” changed outside the editor. Replace the version on disk with your text?")
+                .arg(page->buffer->title()),
+            QMessageBox::Save | QMessageBox::Cancel, this);
+        box.button(QMessageBox::Save)->setText(tr("Replace"));
+        auto *saveCopy = box.addButton(tr("Save as"), QMessageBox::ActionRole);
+        box.setDefaultButton(QMessageBox::Cancel);
+        box.exec();
+        copy = box.clickedButton() == saveCopy;
+        cancelled = box.clickedButton() != box.button(QMessageBox::Save);
+        return !cancelled;
+    };
     QString error;
-    if (!page->buffer->save(path, &error)) {
-        QMessageBox::warning(this, tr("Could not save"),
-                             tr("“%1” could not be saved: %2").arg(QFileInfo(path).fileName(), error));
+    if (!page->buffer->save(path, &error, confirm)) {
+        if (copy)
+            return saveAs(page);
+        if (!cancelled)
+            QMessageBox::warning(this, tr("Could not save"),
+                                 tr("“%1” could not be saved: %2").arg(QFileInfo(path).fileName(), error));
         return false;
     }
     if (!page->languageChosen)
@@ -823,9 +835,10 @@ bool EditorWindow::saveAs(EditorPage *page)
 
 void EditorWindow::saveAll()
 {
-    for (EditorPage *page : std::as_const(m_pages)) {
-        if (page->buffer->isModified())
-            save(page);
+    const auto pages = m_pages;
+    for (EditorPage *page : pages) {
+        if (page->buffer->isModified() && !save(page))
+            break;
     }
 }
 

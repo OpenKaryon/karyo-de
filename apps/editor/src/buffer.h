@@ -6,6 +6,7 @@
 #pragma once
 
 #include <QDateTime>
+#include <functional>
 #include <QList>
 #include <QObject>
 #include <QString>
@@ -44,7 +45,7 @@ public:
     // Reads a file into the buffer as an undoable step when the buffer had
     // text (Revert, Reload), or as the start of the history otherwise.
     bool load(const QString &path, QString *error);
-    bool save(const QString &path, QString *error);
+    bool save(const QString &path, QString *error, const std::function<bool()> &confirmReplace = {});
     // The file changed on disk since it was loaded or saved.
     bool changedOnDisk() const;
     bool existsOnDisk() const;
@@ -111,4 +112,6 @@ private:
     bool m_latin1 = false;
     QDateTime m_diskTime;
     qint64 m_diskSize = -1;
+    // Empty means an unverified legacy recovery. A missing file has its own stamp.
+    QByteArray m_diskDigest;
 };

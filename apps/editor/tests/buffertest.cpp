@@ -151,6 +151,29 @@ int main(int argc, char **argv)
               "UTF-8 preserves old and new characters");
     }
 
+    {
+        const QString path = temp.filePath("concurrent.txt");
+        const QString cache = temp.filePath("concurrent-cache");
+        writeFile(path, "before");
+        QString error;
+        Buffer draft("draft");
+        check(draft.load(path, &error), "load concurrent text");
+        type(draft, " edits");
+        check(draft.writeCache(cache), "write recovery baseline");
+        writeFile(path, "external");
+        Buffer recovered("draft");
+        check(recovered.readCache(cache, path, &error), "restore concurrent draft");
+        check(!recovered.save(path, &error), "no implicit replacement on recovery");
+        check(!recovered.save(path, &error, [&] {
+            writeFile(path, "later revision");
+            return true;
+        }), "stale confirmation cannot overwrite a later save");
+        QFile result(path);
+        check(result.open(QIODevice::ReadOnly) && result.readAll() == "later revision",
+              "latest external text preserved");
+        check(recovered.isModified(), "conflicted draft remains dirty");
+    }
+
     if (argc == 4 && qstrcmp(argv[1], "--crash") == 0) {
         // A session as a crash leaves it: unsaved edits, "clean" false.
         const QString data = QString::fromLocal8Bit(argv[2]);

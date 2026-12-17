@@ -4,6 +4,14 @@
   <context>
     <name>Buffer</name>
     <message>
+      <source>Cannot verify the current file. Choose a different name.</source>
+      <translation>Не удалось проверить файл на диске. Выберите другое имя.</translation>
+    </message>
+    <message>
+      <source>The file changed on disk.</source>
+      <translation>Файл на диске изменился.</translation>
+    </message>
+    <message>
       <source>Untitled %1</source>
       <translation>Без имени %1</translation>
     </message>
@@ -57,6 +65,14 @@
   </context>
   <context>
     <name>EditorWindow</name>
+    <message>
+      <source>File changed</source>
+      <translation>Файл изменился</translation>
+    </message>
+    <message>
+      <source>“%1” changed outside the editor. Replace the version on disk with your text?</source>
+      <translation>Файл «%1» изменён вне редактора. Заменить версию на диске вашим текстом?</translation>
+    </message>
     <message>
       <source>Could not back up your tabs. Check available disk space.</source>
       <translation>Не удалось сохранить копии вкладок. Проверьте свободное место на диске.</translation>
