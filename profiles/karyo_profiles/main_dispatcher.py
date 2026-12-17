@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Internal PAM handoff on the root host socket; not a VPN provider API."""
 import array
+from dataclasses import asdict
 import json
 import logging
 import os
@@ -104,6 +105,7 @@ class MainDispatcher:
         self.registry, self.accounts, self.sessions = registry, accounts, sessions
         self.users = users if users is not None else lambda: managed_users(store=registry.store)
         self.prepare = prepare
+        self.interrupted = {}
         # Only trusted local construction can substitute the native QA harness.
         self.program, self.cgroup, self.services = program, cgroup, services
 
@@ -120,6 +122,47 @@ class MainDispatcher:
         # Capture root process lifetime before parsing even the PAM service.
         return MainPeer.capture(connection, self.services[0], program=self.program, cgroup=self.cgroup), None
 
+    def _prepare(self, account, peer):
+        # The controller serializes requests. Only remember a new record from
+        # this attempt, before any graphical handoff was registered.
+        journal = self.registry.journal
+        previous = {row["token"] for row in journal.snapshot()["profiles"]}
+        try:
+            return self.prepare(self.registry, account, peer, self.accounts, self.sessions)
+        except (OSError, RuntimeError, ValueError, TypeError):
+            for row in journal.snapshot()["profiles"]:
+                if (row["token"] not in previous and row.get("entry") == "main"
+                        and row["account"] == asdict(account) and "main_login" not in row):
+                    self.interrupted[account.name] = row["token"]
+            raise
+
+    def _recover_interrupted(self, name):
+        from .journal_dns import recover_profiles
+        from .journal_network import offline
+
+        token = self.interrupted[name]
+        journal, store = self.registry.journal, self.registry.store
+        with store.locked():
+            records = {r["token"]: r for r in journal.snapshot()["profiles"]}
+            if token not in records:
+                del self.interrupted[name]
+                return
+            record = records[token]
+            account = self.accounts.account(name)
+            if (name not in self.users() or store.ownership().is_child(name)
+                    or token in self.registry.tokens or record.get("entry") != "main"
+                    or record["account"] != asdict(account)
+                    or {"session", "main_login", "workers", "provider"} & record.keys()):
+                raise JournalRetained("Interrupted login changed ownership")
+            offline(account, self.accounts, self.sessions)
+        # Reuse the startup reconciler and its per-layer locks. Busy owners
+        # and unacknowledged writes retain the receipt for a later review.
+        recover_profiles(journal, store, accounts=self.accounts, sessions=self.sessions,
+                         exclude=set(records) - {token})
+        if any(row["token"] == token for row in journal.snapshot()["profiles"]):
+            raise JournalRetained("Interrupted login resources are still present")
+        del self.interrupted[name]
+
     def handle_if_claimed(self, connection):
         claimed = self.claim(connection)
         if claimed is None:return False
@@ -135,6 +178,9 @@ class MainDispatcher:
                 raise ValueError("Invalid internal PAM request")
             name = account_name(packet["user"])
             operation = packet["operation"]
+            if scope is None and operation == "login-prepare" and name in self.interrupted:
+                self._recover_interrupted(name)
+                peer.matches(connection)
             with self.registry.store.locked():
                 if scope is None:
                     if operation != "login-prepare":raise JournalRetained("The main PAM entry was not prepared")
@@ -145,7 +191,7 @@ class MainDispatcher:
                             raise PermissionError("A child desktop cannot use a main PAM entry")
                         account = self.accounts.account(name)
                         peer.origin["service"] = packet["service"]
-                        scope = self.prepare(self.registry, account, peer, self.accounts, self.sessions)
+                        scope = self._prepare(account, peer)
                         self.registry.entries[scope.token] = scope
                         descriptors = scope.descriptors()
                         status = 0

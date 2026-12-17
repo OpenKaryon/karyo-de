@@ -252,6 +252,46 @@ class NetworkJournalTest(JournalFixture,unittest.TestCase):
         self.recover()
         self.assertEqual(self.journal.snapshot()["profiles"], [])
 
+    def interrupted_login(self):
+        from karyo_profiles.main_dispatcher import MainDispatcher
+        from karyo_profiles.main_registry import MainRegistry
+        registry = MainRegistry(self.journal, self.store)
+        self.accounts.account.return_value = HOME
+        dispatcher = MainDispatcher(registry, self.accounts, self.sessions,
+                                    users=lambda: ("home",), prepare=lambda *args: self.prepare_main())
+        self.sessions.owners.side_effect = [(), (SOURCE,)]
+        with self.assertRaises(JournalRetained):
+            dispatcher._prepare(HOME, Mock())
+        self.sessions.owners.side_effect = None
+        return dispatcher
+
+    def test_interrupted_main_recovers_only_its_own_network_before_retry(self):
+        other = self.start()
+        child = self.journal.record(other.token)
+        dispatcher = self.interrupted_login()
+        self.sessions.owners.return_value = (SOURCE,)
+        with self.assertRaises(JournalRetained):
+            dispatcher._recover_interrupted("home")
+        self.assertTrue(self.current.present)
+        self.sessions.owners.return_value = ()
+        dispatcher._recover_interrupted("home")
+        self.assertEqual(self.journal.snapshot()["profiles"], [child])
+        self.assertFalse(dispatcher.interrupted)
+        retry = dispatcher._prepare(HOME, Mock())
+        retry.close()
+        self.assertEqual(self.journal.snapshot()["profiles"], [child])
+
+    def test_interrupted_main_rejects_replaced_account_or_claimed_entry(self):
+        dispatcher = self.interrupted_login()
+        self.accounts.account.return_value = replace(HOME, home="/home/another")
+        with self.assertRaises(JournalRetained):
+            dispatcher._recover_interrupted("home")
+        self.accounts.account.return_value = HOME
+        dispatcher.registry.deferred.add(dispatcher.interrupted["home"])
+        with self.assertRaises(JournalRetained):
+            dispatcher._recover_interrupted("home")
+        self.assertEqual(self.deletes(), [])
+
     def test_main_and_child_receipts_coexist_and_reopen(self):
         main = self.prepare_main()
         work = self.start()

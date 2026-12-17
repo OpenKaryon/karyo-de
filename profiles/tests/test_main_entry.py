@@ -69,7 +69,8 @@ class MainEntryRecordTest(unittest.TestCase):
 
     @patch('karyo_profiles.journal_main.process_gone',return_value=True)
     @patch('karyo_profiles.journal_host_bus.JournalHostBus.restore')
-    def test_completed_main_retires_proxy_before_manager_policy_and_repeated_close(self,restore,gone):
+    @patch('karyo_profiles.journal_main.host_controller')
+    def test_completed_main_retires_proxy_before_manager_policy_and_repeated_close(self,controller,restore,gone):
         journal=Mock();journal.record.return_value={'main_login':dict(receipt(),pending='login-close')}
         manager=Mock();manager.inactive.return_value=True;manager.sessions.owners.return_value=[]
         scope=MainEntry(journal,Mock(token='a'*32),manager)
@@ -79,6 +80,7 @@ class MainEntryRecordTest(unittest.TestCase):
         manager.close.side_effect=lambda:order.append('manager')
         scope.close();scope.close()
         self.assertEqual(order,['proxy','manager'])
+        controller.assert_called()
         self.assertEqual(proxy.release_handles.call_count,2)
         self.assertIsNone(scope.host_bus)
 
