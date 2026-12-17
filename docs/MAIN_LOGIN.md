@@ -40,6 +40,31 @@ peer and validates its main-account ownership. See upstream
 [session configuration](https://github.com/canonical/lightdm/blob/1.32.0/src/seat.c)
 and [PAM session ordering](https://github.com/canonical/lightdm/blob/1.32.0/src/session-child.c).
 
+## Recovering after a PAM update
+
+A repeated enable verifies the existing installation. Blank lines, standalone
+comments and outer spacing only refresh the private receipt. A legacy receipt
+learns the ordered rule digest on its first unchanged verification. An earlier
+package update that changed the bytes before that verification requires review.
+
+If boot stops before the greeter, enter a separate root recovery shell or a
+maintenance TTY with all managed accounts logged out. Stop LightDM. Review the
+new common-session file and its package diff, including session ordering and
+the single native user-manager rule between the two installed hooks. Restore
+a known working stack if the change is incompatible. Otherwise record the
+digest of the reviewed file, then pass that exact value explicitly.
+
+```sh
+systemctl stop lightdm
+sha256sum /etc/pam.d/common-session
+karyo-main-login enable MAIN_ACCOUNT --reviewed-common-sha256 REVIEWED_DIGEST
+systemctl reboot
+```
+
+Supply the full previous selection. Review never replaces unrelated LightDM
+edits or permits a missing or duplicate native manager. Retain the receipt
+and PAM originals. Do not automate approval of a newly computed digest.
+
 ## Removal
 
 After the managed sessions and their native managers have ended, stop LightDM

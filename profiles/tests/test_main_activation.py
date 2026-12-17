@@ -38,10 +38,10 @@ class ActivationTest(unittest.TestCase):
             patched = patch.object(activation, name, **options)
             patched.start();self.addCleanup(patched.stop)
 
-    def run_operation(self, operation):
+    def run_operation(self, operation, **kwargs):
         return activation.activate(operation, ['home'] if operation == 'enable' else [], self.module,
             store=self.store, accounts=self.accounts, sessions=Mock(), command=self.command,
-            pam=self.pam, state=self.root/'state', policy=self.policy)
+            pam=self.pam, state=self.root/'state', policy=self.policy, **kwargs)
 
     def test_enable_and_disable_preserve_auth_account_password_and_common_session(self):
         self.assertEqual(self.run_operation('enable')['main_login'], 'active')
@@ -55,6 +55,49 @@ class ActivationTest(unittest.TestCase):
         self.assertFalse(self.policy.exists())
         for name in activation.NAMES:self.assertEqual((self.pam/name).read_text(), ORIGINAL)
         self.assertEqual((self.pam/'common-session').read_text(), 'session optional pam_systemd.so\n')
+
+    def test_repeated_boot_only_refreshes_receipt_after_comment_change(self):
+        self.run_operation('enable')
+        with patch.object(activation, 'atomic_write', wraps=activation.atomic_write) as write:
+            self.run_operation('enable')
+            write.assert_not_called()
+            common = self.pam/'common-session'
+            common.write_text('# Package update\n\n  session optional pam_systemd.so  \n')
+            self.run_operation('enable')
+            self.assertEqual([call.args[1] for call in write.call_args_list], ['state.json'])
+            self.run_operation('enable')
+            self.assertEqual(write.call_count, 1)
+        self.run_operation('disable')
+        self.run_operation('enable')
+
+    def test_rule_changes_require_explicit_review_of_current_bytes(self):
+        common = self.pam/'common-session'
+        common.write_text('session required pam_limits.so\nsession optional pam_systemd.so\n')
+        self.run_operation('enable')
+        receipt = self.root/'state/state.json'
+        before = receipt.read_bytes()
+        common.write_text('session optional pam_systemd.so\nsession required pam_limits.so\n')
+        with self.assertRaisesRegex(ValueError, 'review'):
+            self.run_operation('enable')
+        self.assertEqual(receipt.read_bytes(), before)
+        self.run_operation('disable')
+        with self.assertRaises(ValueError):
+            self.run_operation('enable', reviewed='0'*64)
+        digest = activation.hashlib.sha256(common.read_bytes()).hexdigest()
+        self.run_operation('enable', reviewed=digest)
+        self.run_operation('enable')
+        common.write_text('# session optional pam_systemd.so\nsession optional pam_other.so pam_systemd.so\n')
+        with self.assertRaises(ValueError):
+            self.run_operation('enable', reviewed=activation.hashlib.sha256(common.read_bytes()).hexdigest())
+
+    def test_legacy_digest_is_upgraded_only_from_known_bytes(self):
+        self.run_operation('enable')
+        receipt = self.root/'state/state.json'
+        value = json.loads(receipt.read_text())
+        del value['rules_sha256']
+        receipt.write_text(json.dumps(value))
+        self.run_operation('enable')
+        self.assertIn('rules_sha256', json.loads(receipt.read_text()))
 
     def test_interrupted_install_replays_only_recorded_targets(self):
         original_write = activation.atomic_write

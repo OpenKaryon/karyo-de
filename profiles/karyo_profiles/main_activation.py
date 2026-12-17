@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import sys
@@ -66,14 +67,28 @@ def state_directory(path):
     finally:os.close(directory)
 
 
+def session_digest(common):
+    # Keep module order, controls and arguments byte-sensitive. Do not treat
+    # continuation lines as independent comments or parse arbitrary options.
+    lines = [line.strip(' \t') for line in common.split('\n')]
+    if any(line.endswith('\\') for line in lines):
+        raise ValueError('Review continued common-session rules before enabling main login')
+    rules = [line for line in lines if line and not line.startswith('#')]
+    manager = re.compile(r'^-?session\s+(?:\[[^\]]+\]|\S+)\s+(?:/\S*/)?pam_systemd\.so(?:\s|$)')
+    if sum(bool(manager.match(line)) for line in rules) != 1:
+        raise ValueError('The common session stack needs one native user-manager entry')
+    return hashlib.sha256('\n'.join(rules).encode()).hexdigest()
+
+
 def validate(value, module):
-    if (not isinstance(value, dict) or set(value) != {'version', 'phase', 'module', 'users', 'files', 'common_sha256'}
+    if (not isinstance(value, dict) or set(value) - {'rules_sha256'} != {'version', 'phase', 'module', 'users', 'files', 'common_sha256'}
             or type(value['version']) is not int or value['version'] != 1 or value['module'] != str(module)
             or value['phase'] not in ('installing', 'active', 'removing', 'inactive')
             or not isinstance(value['users'], list) or not 1 <= len(value['users']) <= 16
             or len(set(account_name(name) for name in value['users'])) != len(value['users'])
             or not isinstance(value['files'], dict) or set(value['files']) != set(NAMES)
-            or not isinstance(value['common_sha256'], str) or len(value['common_sha256']) != 64):
+            or any(not isinstance(value[k], str) or not re.fullmatch('[a-f0-9]{64}', value[k])
+                   for k in ('common_sha256', 'rules_sha256') if k in value)):
         raise ValueError('Invalid main-login activation receipt')
     for entry in value['files'].values():
         if (not isinstance(entry, dict) or set(entry) != {'original', 'installed'}
@@ -103,7 +118,7 @@ def policy_text(users):
 
 
 def activate(operation, users, module, *, store=None, accounts=None, sessions=None,
-             command=None, pam=PAM, state=STATE, policy=POLICY):
+             command=None, pam=PAM, state=STATE, policy=POLICY, reviewed=None):
     host_controller()
     if operation not in ('enable', 'disable'):raise ValueError('Unsupported main-login operation')
     store = ConfigStore() if store is None else store
@@ -150,8 +165,8 @@ def activate(operation, users, module, *, store=None, accounts=None, sessions=No
                 value = {'version': 1, 'phase': 'installing', 'module': str(module), 'users': list(selected),
                          'files': {name: {'original': text, 'installed': patched(text, module)}
                                    for name, text in originals.items()}, 'common_sha256': common_hash}
-            if operation == 'enable' and value['common_sha256'] != common_hash:
-                raise ValueError('The captured common-session stack changed; review main-login ordering')
+            if reviewed is not None and (operation != 'enable' or reviewed != common_hash):
+                raise ValueError('The reviewed common-session digest does not match the current stack')
             for name, text in originals.items():
                 if text not in value['files'][name].values():
                     raise ValueError('LightDM PAM policy changed outside this activation')
@@ -164,9 +179,19 @@ def activate(operation, users, module, *, store=None, accounts=None, sessions=No
                 module_ready(module)
                 if not enabled():raise RuntimeError('Enable the private desktop runtime before main-login integration')
                 forwarding_ready()
-                lines = [line for line in common.splitlines() if not line.lstrip().startswith('#')]
-                if sum('pam_systemd.so' in line for line in lines) != 1:
-                    raise ValueError('The common session stack needs one native user-manager entry')
+                rules = session_digest(common)
+                changed = value['common_sha256'] != common_hash
+                if changed and value.get('rules_sha256') != rules and reviewed is None:
+                    raise ValueError('The common-session rules changed; review ordering before using '
+                                     '--reviewed-common-sha256')
+                refresh = changed or 'rules_sha256' not in value
+                value.update(common_sha256=common_hash, rules_sha256=rules)
+                # Ordinary boot verifies an already active installation without
+                # rewriting PAM or policy. Only refresh the receipt if needed.
+                if (value['phase'] == 'active' and current == expected
+                        and all(originals[n] == value['files'][n]['installed'] for n in NAMES)):
+                    if refresh:save(backup, value)
+                    return {'main_login': 'active', 'users': list(selected)}
             value['phase'] = 'installing' if operation == 'enable' else 'removing'
             save(backup, value)  # Exact originals and targets precede every mutation.
             if operation == 'disable' and current is not None:
@@ -187,9 +212,10 @@ def main(module):
     parser = argparse.ArgumentParser(prog='karyo-main-login', allow_abbrev=False)
     parser.add_argument('operation', choices=('enable', 'disable'))
     parser.add_argument('users', nargs='*')
+    parser.add_argument('--reviewed-common-sha256', dest='reviewed', metavar='DIGEST')
     args = parser.parse_args()
     try:
-        result = activate(args.operation, args.users, module)
+        result = activate(args.operation, args.users, module, reviewed=args.reviewed)
         print(json.dumps(result, sort_keys=True))
         return 0
     except (OSError, RuntimeError, ValueError) as error:
