@@ -32,12 +32,12 @@ QLabel *plainLabel(const QString &text, QWidget *parent = nullptr)
 }
 }
 
-MacOSPicker::MacOSPicker(const QString &helper, const QString &initial,
+DarlingPicker::DarlingPicker(const QString &helper, const QString &initial,
                          const QStringList &arguments, QWidget *parent)
     : Ui::KaryoWindow(parent), m_helper(helper), m_arguments(arguments),
       m_autoLaunch(!initial.isEmpty())
 {
-    setWindowTitle(tr("macOS Applications"));
+    setWindowTitle(tr("Darling Launcher"));
     setBodyColor(Ui::Theme::current().pane);
     titleLayout()->setContentsMargins(16, 0, 8, 0);
     auto *icon = new QLabel;
@@ -50,7 +50,7 @@ MacOSPicker::MacOSPicker(const QString &helper, const QString &initial,
     auto *layout = new QVBoxLayout(body);
     layout->setContentsMargins(20, 8, 20, 20);
     layout->setSpacing(12);
-    auto *heading = plainLabel(tr("Run an Intel macOS application"));
+    auto *heading = plainLabel(tr("Run an x86_64 application through Darling"));
     heading->setFont(Ui::bodyFont(17, QFont::DemiBold));
     layout->addWidget(heading);
     layout->addWidget(plainLabel(tr("Experimental compatibility through Darling. Choose an .app folder or an x86_64 Mach-O executable. Application compatibility varies.")));
@@ -97,19 +97,19 @@ MacOSPicker::MacOSPicker(const QString &helper, const QString &initial,
     setCentralWidget(body);
     resizeToFit({760, 570});
 
-    connect(m_bundle, &QAbstractButton::clicked, this, &MacOSPicker::chooseBundle);
-    connect(m_executable, &QAbstractButton::clicked, this, &MacOSPicker::chooseExecutable);
-    connect(m_launch, &QAbstractButton::clicked, this, &MacOSPicker::requestLaunch);
-    connect(m_refresh, &QAbstractButton::clicked, this, &MacOSPicker::refreshRuntime);
-    connect(m_logs, &QAbstractButton::clicked, this, &MacOSPicker::openLogs);
+    connect(m_bundle, &QAbstractButton::clicked, this, &DarlingPicker::chooseBundle);
+    connect(m_executable, &QAbstractButton::clicked, this, &DarlingPicker::chooseExecutable);
+    connect(m_launch, &QAbstractButton::clicked, this, &DarlingPicker::requestLaunch);
+    connect(m_refresh, &QAbstractButton::clicked, this, &DarlingPicker::refreshRuntime);
+    connect(m_logs, &QAbstractButton::clicked, this, &DarlingPicker::openLogs);
     connect(m_path, &QLineEdit::textChanged, this, [this] { updateControls(); });
     connect(m_path, &QLineEdit::textEdited, this, [this] { m_autoLaunch = false; });
     connect(m_path, &QLineEdit::returnPressed, this, [this] {
         if (m_launch->isEnabled()) requestLaunch();
     });
-    connect(&m_probe, &QProcess::readyReadStandardOutput, this, &MacOSPicker::readProbe);
-    connect(&m_probe, &QProcess::readyReadStandardError, this, &MacOSPicker::readProbe);
-    connect(&m_probe, &QProcess::finished, this, &MacOSPicker::finishProbe);
+    connect(&m_probe, &QProcess::readyReadStandardOutput, this, &DarlingPicker::readProbe);
+    connect(&m_probe, &QProcess::readyReadStandardError, this, &DarlingPicker::readProbe);
+    connect(&m_probe, &QProcess::finished, this, &DarlingPicker::finishProbe);
     connect(&m_probe, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart && m_purpose != Probe::None) {
             m_probeFailure = tr("Could not start the launcher: %1").arg(m_probe.errorString());
@@ -123,7 +123,7 @@ MacOSPicker::MacOSPicker(const QString &helper, const QString &initial,
         m_probe.kill();
     });
     m_runner.setProcessChannelMode(QProcess::MergedChannels);
-    connect(&m_runner, &QProcess::readyReadStandardOutput, this, &MacOSPicker::readOutput);
+    connect(&m_runner, &QProcess::readyReadStandardOutput, this, &DarlingPicker::readOutput);
     connect(&m_runner, &QProcess::stateChanged, this, [this] { updateControls(); });
     connect(&m_runner, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) {
@@ -138,10 +138,10 @@ MacOSPicker::MacOSPicker(const QString &helper, const QString &initial,
         updateControls();
     });
     updateControls();
-    QTimer::singleShot(0, this, &MacOSPicker::refreshRuntime);
+    QTimer::singleShot(0, this, &DarlingPicker::refreshRuntime);
 }
 
-void MacOSPicker::updateControls()
+void DarlingPicker::updateControls()
 {
     const bool running = m_runner.state() != QProcess::NotRunning || m_runner.bytesAvailable() > 0;
     const bool checking = m_purpose != Probe::None;
@@ -153,14 +153,14 @@ void MacOSPicker::updateControls()
     m_logs->setEnabled(!m_logFolder.isEmpty() && QDir(m_logFolder).exists());
 }
 
-void MacOSPicker::refreshRuntime()
+void DarlingPicker::refreshRuntime()
 {
     if (m_purpose != Probe::None || m_runner.state() != QProcess::NotRunning || m_closing) return;
     m_status->setText(tr("Checking Darling…"));
     startProbe(Probe::Status, {QStringLiteral("--status"), QStringLiteral("--json")});
 }
 
-void MacOSPicker::startProbe(Probe purpose, const QStringList &arguments)
+void DarlingPicker::startProbe(Probe purpose, const QStringList &arguments)
 {
     m_purpose = purpose;
     m_probeOut.clear(); m_probeError.clear(); m_probeFailure.clear();
@@ -169,7 +169,7 @@ void MacOSPicker::startProbe(Probe purpose, const QStringList &arguments)
     m_probeTimer.start();
 }
 
-void MacOSPicker::readProbe()
+void DarlingPicker::readProbe()
 {
     if (!m_probe.isOpen()) return;
     m_probeOut += m_probe.readAllStandardOutput();
@@ -180,7 +180,7 @@ void MacOSPicker::readProbe()
     }
 }
 
-void MacOSPicker::finishProbe(int code, QProcess::ExitStatus exitStatus)
+void DarlingPicker::finishProbe(int code, QProcess::ExitStatus exitStatus)
 {
     m_probeTimer.stop();
     readProbe();
@@ -209,7 +209,7 @@ void MacOSPicker::finishProbe(int code, QProcess::ExitStatus exitStatus)
         updateControls();
         const bool autoLaunch = m_autoLaunch && m_available;
         m_autoLaunch = false;
-        if (autoLaunch) QTimer::singleShot(0, this, &MacOSPicker::requestLaunch);
+        if (autoLaunch) QTimer::singleShot(0, this, &DarlingPicker::requestLaunch);
         return;
     }
     if (code != 0 || exitStatus != QProcess::NormalExit) {
@@ -236,7 +236,7 @@ void MacOSPicker::finishProbe(int code, QProcess::ExitStatus exitStatus)
     updateControls();
 }
 
-void MacOSPicker::requestLaunch()
+void DarlingPicker::requestLaunch()
 {
     if (!m_launch->isEnabled()) return;
     m_autoLaunch = false;
@@ -246,7 +246,7 @@ void MacOSPicker::requestLaunch()
     startProbe(Probe::Inspect, {QStringLiteral("--inspect"), QStringLiteral("--"), m_selected});
 }
 
-void MacOSPicker::readOutput()
+void DarlingPicker::readOutput()
 {
     int chunks = 0;
     while (m_runner.bytesAvailable() > 0 && chunks++ < 4) {
@@ -261,31 +261,31 @@ void MacOSPicker::readOutput()
         }
         m_output->setTextCursor(cursor);
     }
-    if (m_runner.bytesAvailable() > 0) QTimer::singleShot(0, this, &MacOSPicker::readOutput);
+    if (m_runner.bytesAvailable() > 0) QTimer::singleShot(0, this, &DarlingPicker::readOutput);
     updateControls();
 }
 
-void MacOSPicker::chooseBundle()
+void DarlingPicker::chooseBundle()
 {
     const QString path = QFileDialog::getExistingDirectory(this, tr("Choose an .app folder"), QDir::homePath());
     if (!path.isEmpty()) { m_autoLaunch = false; m_path->setText(path); updateControls(); }
 }
 
-void MacOSPicker::chooseExecutable()
+void DarlingPicker::chooseExecutable()
 {
-    const QString path = QFileDialog::getOpenFileName(this, tr("Choose an Intel macOS executable"), QDir::homePath());
+    const QString path = QFileDialog::getOpenFileName(this, tr("Choose an x86_64 Mach-O executable"), QDir::homePath());
     if (!path.isEmpty()) { m_autoLaunch = false; m_path->setText(path); updateControls(); }
 }
 
-void MacOSPicker::openLogs()
+void DarlingPicker::openLogs()
 {
     if (!m_logFolder.isEmpty()) QDesktopServices::openUrl(QUrl::fromLocalFile(m_logFolder));
 }
 
-void MacOSPicker::closeEvent(QCloseEvent *event)
+void DarlingPicker::closeEvent(QCloseEvent *event)
 {
     if (m_runner.state() != QProcess::NotRunning) {
-        m_status->setText(tr("Close the macOS application before closing this window."));
+        m_status->setText(tr("Close the running application before closing this window."));
         event->ignore(); return;
     }
     m_closing = true; m_autoLaunch = false;

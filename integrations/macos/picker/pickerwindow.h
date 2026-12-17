@@ -12,11 +12,11 @@ class QLineEdit;
 class QPlainTextEdit;
 class QCloseEvent;
 
-class MacOSPicker final : public Karyo::Ui::KaryoWindow
+class DarlingPicker final : public Karyo::Ui::KaryoWindow
 {
     Q_OBJECT
 public:
-    MacOSPicker(const QString &helper, const QString &initial = {},
+    DarlingPicker(const QString &helper, const QString &initial = {},
                 const QStringList &arguments = {}, QWidget *parent = nullptr);
 
 protected:

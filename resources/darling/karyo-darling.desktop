@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Darling Launcher
+Name[ru]=Darling Launcher
+Comment=Experimental launcher for x86_64 applications through Darling
+Comment[ru]=Экспериментальный запуск приложений x86_64 через Darling
+Exec=karyo-darling-picker -- %f
+Icon=karyo-darling
+Terminal=false
+Categories=Utility;
+MimeType=application/x-karyo-mach-o;
+StartupNotify=true

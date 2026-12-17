@@ -27,10 +27,10 @@ class Profiles(ProfileFixture, unittest.TestCase):
     def test_preview_does_not_create_state_or_require_engine(self):
         with patch.object(profiles.shutil, 'which', return_value=None):
             plan = self.plan(create=False)
-            self.assertFalse((self.home/'.karyo-macos').exists())
+            self.assertFalse((self.home/'.karyo-darling').exists())
             self.assertIsNotNone(plan.compatibility_profile)
             with self.assertRaisesRegex(LaunchError, 'Darling не установлен'): self.plan()
-        self.assertFalse((self.home/'.karyo-macos').exists())
+        self.assertFalse((self.home/'.karyo-darling').exists())
 
     def test_profile_contents_modes_and_existing_data_survive(self):
         plan = self.plan(); profile = plan.compatibility_profile
@@ -58,7 +58,7 @@ class Profiles(ProfileFixture, unittest.TestCase):
         with self.assertRaises(OSError): self.plan()
         profile.unlink()
         import shutil
-        base = self.home/'.karyo-macos'; shutil.rmtree(base)
+        base = self.home/'.karyo-darling'; shutil.rmtree(base)
         outside = self.folder/'outside'; outside.mkdir(); base.symlink_to(outside, target_is_directory=True)
         with self.assertRaises(OSError): self.plan()
         self.assertEqual(list(outside.iterdir()), [])
@@ -101,7 +101,7 @@ class Profiles(ProfileFixture, unittest.TestCase):
         with self.assertRaises(LaunchError):self.plan({'KARYO_MACOS_QT_STYLE':'fusion; touch /tmp/bad'})
         self.binary.chmod(0o600)
         with self.assertRaisesRegex(LaunchError,'права исполнения'):self.plan()
-        self.assertFalse((self.home/'.karyo-macos').exists())
+        self.assertFalse((self.home/'.karyo-darling').exists())
 
     def test_real_bash_preserves_positional_arguments_and_lower_file(self):
         plan = self.plan(); version = self.folder/'SystemVersion.plist'; lower = self.folder/'lower'
@@ -112,7 +112,7 @@ class Profiles(ProfileFixture, unittest.TestCase):
         executable.chmod(0o755)
         args = ["a b '$()'", '; touch '+str(self.folder/'must-not-exist'), 'one\ntwo']
         script = profiles.GRAPHICAL_LAUNCH_SCRIPT.replace('/System/Library/CoreServices/SystemVersion.plist',str(version))
-        subprocess.run(['/bin/bash','--noprofile','--norc','-c',script,'karyo-macos',str(plan.compatibility_profile),
+        subprocess.run(['/bin/bash','--noprofile','--norc','-c',script,'karyo-darling',str(plan.compatibility_profile),
             str(executable),str(report),*args],check=True)
         self.assertEqual(json.loads(report.read_text()),{'args':args,'style':'Fusion'})
         self.assertEqual(version.read_bytes(),profiles.GRAPHICAL_SYSTEM_VERSION)
@@ -134,7 +134,7 @@ class Profiles(ProfileFixture, unittest.TestCase):
         def filesystem(path):return 'tmpfs' if Path(path)==runtime else 'overlay'
         with patch.object(profiles,'mount_filesystem_type',side_effect=filesystem):
             plan = self.plan({'XDG_RUNTIME_DIR':str(runtime)})
-            self.assertTrue(plan.prefix.is_relative_to(runtime/'karyo-macos'))
+            self.assertTrue(plan.prefix.is_relative_to(runtime/'karyo-darling'))
             self.assertFalse(plan.persistent)
             runtime.chmod(0o755)
             with self.assertRaises(LaunchError):self.plan({'XDG_RUNTIME_DIR':str(runtime)})
@@ -162,7 +162,7 @@ class Profiles(ProfileFixture, unittest.TestCase):
         if preexisting:
             script='ln -s "$1" "${1}.karyo-$$"\nshift\n'+script
         source=str(self.folder/'missing') if missing else str(plan.compatibility_profile)
-        result=subprocess.run(['/bin/bash','--noprofile','--norc','-c',script,'karyo-macos',
+        result=subprocess.run(['/bin/bash','--noprofile','--norc','-c',script,'karyo-darling',
             *([str(version)] if preexisting else []),source,str(executable),str(marker)],capture_output=True,text=True)
         return result,version,marker
 

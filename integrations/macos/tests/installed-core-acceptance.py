@@ -20,9 +20,9 @@ def run(argv,environment,code):
 def main():
     assert os.getuid()==1001 and os.geteuid()==1001
     account=pwd.getpwuid(1001);home=Path(account.pw_dir)
-    assert home==Path('/home/win32qa') and not (home/'.karyo-macos').exists()
+    assert home==Path('/home/win32qa') and not (home/'.karyo-darling').exists()
     output=Path('/output');binary=Path('/usr/share/karyo-qa/macos-inspection-probe')
-    version=subprocess.check_output(['dpkg-query','-W','-f=${Version}','karyo-macos-core'],text=True).strip()
+    version=subprocess.check_output(['dpkg-query','-W','-f=${Version}','karyo-darling-core'],text=True).strip()
     assert binary.is_file() and binary.stat().st_size==32
     env={**os.environ,'HOME':'/not-account-home','USER':'root','LOGNAME':'root',
          'PYTHONPATH':'/not-the-runtime','PYTHONHOME':'/not-the-runtime',
@@ -32,24 +32,23 @@ def main():
         env.pop(name,None)
     # Isolated shebang must ignore Python environment injection. Use the installed
     # public entry, not a checkout import or a hand-written interpreter command.
-    status=json.loads(run(['/usr/bin/karyo-macos','--status','--json'],env,1).stdout)
+    status=json.loads(run(['/usr/bin/karyo-darling','--status','--json'],env,1).stdout)
     assert not status['installed'] and status['experimental']
-    preview=json.loads(run(['/usr/bin/karyo-macos','--inspect',str(binary)],env,0).stdout)
+    preview=json.loads(run(['/usr/bin/karyo-darling','--inspect',str(binary)],env,0).stdout)
     assert preview['ownerUid']==1001 and preview['persistent'] and not preview['prefixCreated']
-    prefix=Path(preview['prefix']);assert prefix.is_relative_to(home/'.karyo-macos')
-    missing=run(['/usr/bin/karyo-macos',str(binary)],env,1)
-    assert 'Darling не установлен' in missing.stderr and not (home/'.karyo-macos').exists()
-    if version=='0.1.0-2':
-        for argv in (['/usr/bin/karyo-macos','--gui'],['/usr/bin/karyo-macos']):
-            frontend=run(argv,env,1)
-            assert 'необязательный пакет karyo-macos' in frontend.stderr
-        assert not (home/'.karyo-macos').exists()
+    prefix=Path(preview['prefix']);assert prefix.is_relative_to(home/'.karyo-darling')
+    missing=run(['/usr/bin/karyo-darling',str(binary)],env,1)
+    assert 'Darling не установлен' in missing.stderr and not (home/'.karyo-darling').exists()
+    for argv in (['/usr/bin/karyo-darling','--gui'],['/usr/bin/karyo-darling']):
+        frontend=run(argv,env,1)
+        assert 'необязательный пакет karyo-darling' in frontend.stderr
+    assert not (home/'.karyo-darling').exists()
     env['OPENKARYON_SESSION_SLOT']='1'
-    again=json.loads(run(['/usr/bin/karyo-macos','--inspect',str(binary)],env,0).stdout)
+    again=json.loads(run(['/usr/bin/karyo-darling','--inspect',str(binary)],env,0).stdout)
     assert again['prefix']==preview['prefix']
     bad=home/'not-mach-o';bad.write_bytes(b'MZ'+b'\0'*30);bad.chmod(0o755)
-    rejected=run(['/usr/bin/karyo-macos','--inspect',str(bad)],env,1)
-    assert 'Mach-O' in rejected.stderr and not (home/'.karyo-macos').exists()
+    rejected=run(['/usr/bin/karyo-darling','--inspect',str(bad)],env,1)
+    assert 'Mach-O' in rejected.stderr and not (home/'.karyo-darling').exists()
     # This intentionally named fixture is a Linux subprocess. Its results prove
     # the installed wrapper contract only, never Mach-O/GUI engine compatibility.
     engine_dir=home/'fixture-bin';engine_dir.mkdir(mode=0o700)
@@ -64,7 +63,7 @@ def main():
     engine.chmod(0o700)
     report=home/'engine.json';env.update(PATH=str(engine_dir)+':/usr/bin:/bin',QA_REPORT=str(report))
     args=["literal '$()' spaces",'; touch '+str(home/'must-not-exist'),'one\ntwo','--flag']
-    result=run(['/usr/bin/karyo-macos',str(binary),'--',*args],env,23)
+    result=run(['/usr/bin/karyo-darling',str(binary),'--',*args],env,23)
     actual=json.loads(report.read_text());assert actual['fixtureOnly']
     assert actual['argv']==['exec',str(binary),*args] and actual['uid']==actual['euid']==1001
     assert actual['home']==str(home) and actual['prefix']==str(prefix) and not actual['environment']
@@ -77,17 +76,17 @@ def main():
     assert b'Karyo exit code: 23' in logs[0].read_bytes() and stat.S_IMODE(logs[0].stat().st_mode)==0o600
     prefix.mkdir();marker=prefix/'saved-data';marker.write_text('Пример existing data\n')
     before=marker.read_bytes();inode=marker.stat().st_ino
-    run(['/usr/bin/karyo-macos',str(binary),'--',*args],env,23)
+    run(['/usr/bin/karyo-darling',str(binary),'--',*args],env,23)
     assert marker.read_bytes()==before and marker.stat().st_ino==inode
     assert len(list((prefix.parent/'logs').glob('*.log')))==2
     accepted={'accepted':True,'fixture_only':True,'darling_runtime_proven':False,
-        'uid':1001,'public_entry':'/usr/bin/karyo-macos','prefix':str(prefix),
+        'uid':1001,'public_entry':'/usr/bin/karyo-darling','prefix':str(prefix),
         'package_version':version,
         'checks':['status-without-engine','noncreating-inspect','account-and-slot-authority',
             'missing-engine-no-state','foreign-format-refusal','isolated-python-entry',
             'literal-arguments-status23','clean-environment-capabilities','private-exclusive-logs','existing-data-inode-preserved'],
         'marker_sha256':hashlib.sha256(before).hexdigest()}
-    if version=='0.1.0-2':accepted['checks'].extend(['explicit-gui-without-frontend','default-gui-without-frontend'])
+    accepted['checks'].extend(['explicit-gui-without-frontend','default-gui-without-frontend'])
     (output/'native-acceptance.json').write_text(json.dumps(accepted,indent=2)+'\n')
     print(json.dumps(accepted),flush=True)
 

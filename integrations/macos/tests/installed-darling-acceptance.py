@@ -157,7 +157,7 @@ def check(args, output, result):
     result.update(uid=uid, kernel=os.uname().release, runtime_package=package.partition("\t")[2],
                   runtime_helper_sha256=digest(helper), probe_manifest_sha256=digest(Path(args.manifest)),
                   probe_source_revision=manifest["source_revision"], toolchain_image=manifest["toolchain_image"])
-    launcher = "/usr/bin/karyo-macos"
+    launcher = "/usr/bin/karyo-darling"
     loader = samples / "karyo-macos-loader-probe"
     runs = result["runs"] = []
     def run(label, argv, code=0, environment=None, timeout=None):
@@ -173,7 +173,7 @@ def check(args, output, result):
         raise ValueError("Launcher did not identify the installed runtime")
     preview = json.loads(run("inspect", [launcher, "--inspect", str(loader)])["output"])
     prefix = Path(preview["prefix"])
-    if not prefix.is_absolute() or not prefix.is_relative_to(home / ".karyo-macos") or preview["ownerUid"] != uid:
+    if not prefix.is_absolute() or not prefix.is_relative_to(home / ".karyo-darling") or preview["ownerUid"] != uid:
         raise ValueError("The runtime prefix is not scoped to the current account")
     arguments = ["Привет, literal spaces", "quotes '\" and backslash \\", "one\ntwo", "ordinary startup argument"]
     if args.ordinary_arguments_only:

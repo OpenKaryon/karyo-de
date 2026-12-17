@@ -1,14 +1,14 @@
-# Optional Intel macOS integration
+# Darling Launcher
 
-The optional karyo-macos-core package provides the independent karyo-macos CLI inspects Intel x86_64 Mach-O executables and .app
+The optional karyo-darling-core package provides the karyo-darling CLI. It inspects Intel x86_64 Mach-O executables and .app
 bundles without executing them. It can launch through an explicitly installed
 Darling engine, forwards literal arguments and records private diagnostics.
 This optional wrapper neither installs nor enables a runtime. The runtime and
 actual application compatibility require separate native acceptance.
 
-    karyo-macos --status --json
-    karyo-macos --inspect '/path/Example.app'
-    karyo-macos '/path/Example.app' -- --application-argument
+    karyo-darling --status --json
+    karyo-darling --inspect '/path/Example.app'
+    karyo-darling '/path/Example.app' -- --application-argument
 
 Raw ARM executables, ELF/PE binaries, dylibs, .pkg installers and .dmg images are
 rejected. Bundle metadata must be bounded regular Info.plist with a safe
@@ -17,7 +17,7 @@ CFBundleExecutable; the resolved executable must stay inside the bundle.
 The account database controls HOME/USER/LOGNAME and persistent storage. Old
 two-slot variables cannot select another desktop's prefix. Each canonical
 application path and display pair gets a distinct short profile under
-~/.karyo-macos. Darwin's socket path limits the complete prefix to79 UTF-8 bytes;
+~/.karyo-darling. The runtime socket limits the complete prefix to 79 UTF-8 bytes;
 long paths fail before creating state. Existing prefix data is not recreated.
 If home is overlayfs, only a private owned XDG_RUNTIME_DIR on tmpfs is accepted;
 that fallback lasts for the login session. Prefixes separate runtime state,
@@ -75,8 +75,8 @@ remaining shared Qt UI/MIME and actual engine gates.
 
 ## Shared Qt picker and MIME integration
 
-The optional karyo-macos package adds the Qt6/C++17 karyo-macos-picker frontend
-and depends on karyo-macos-core>=0.1.0-2. Core --gui and invocation without a file
+The optional karyo-darling package adds the Qt6/C++17 karyo-darling-picker frontend
+and depends on the matching karyo-darling-core package. Core --gui and invocation without a file
 open that configured frontend; a backend-only installation gives an actionable
 missing-frontend message. Both command paths forward filenames and arguments
 literally. The separate core keeps its Python-only dependency boundary.
@@ -109,7 +109,7 @@ not establish Darling compatibility. Full installed frontend/MIME/runtime result
 are recorded separately by Builder when those gates complete.
 
 
-Frontend CLI arguments use `karyo-macos-picker -- APP [ARGS...]`: every
+Frontend CLI arguments use `karyo-darling-picker -- APP [ARGS...]`: every
 positional value after APP is an application argument, including a literal
 leading `--`. The core's `--gui APP -- [ARGS...]` strips its own separator once
 and forwards the remaining values. QApplication receives only the controller's

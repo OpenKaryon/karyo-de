@@ -24,7 +24,7 @@ endfunction()
 # including optional handlers; absent optional launchers are ignored by GIO.
 function(karyo_install_session_associations root)
     file(GLOB entries CONFIGURE_DEPENDS "${root}/apps/*/data/*.desktop"
-        "${root}/integrations/win32/*.desktop" "${root}/integrations/macos/picker/data/*.desktop")
+        "${root}/integrations/win32/*.desktop" "${root}/resources/darling/*.desktop")
     list(SORT entries)
     set(types)
     foreach(entry IN LISTS entries)

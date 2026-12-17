@@ -54,8 +54,8 @@ def inspection(plan):
             'runtime': runtime_status(), 'prefixCreated': False}
 
 
-def main(argv=None, picker_path='/usr/bin/karyo-macos-picker'):
-    parser = argparse.ArgumentParser(description='Экспериментальный запуск macOS x86_64-приложений через Darling.')
+def main(argv=None, picker_path='/usr/bin/karyo-darling-picker'):
+    parser = argparse.ArgumentParser(description='Экспериментальный запуск приложений x86_64 через Darling.')
     parser.add_argument('--gui', action='store_true', help='Открыть окно выбора приложения Karyo.')
     parser.add_argument('--status', action='store_true', help='Наличие движка; совместимость проверяется отдельно.')
     parser.add_argument('--json', action='store_true', help='Машиночитаемый статус.')
@@ -76,7 +76,7 @@ def main(argv=None, picker_path='/usr/bin/karyo-macos-picker'):
             if options.inspect:
                 raise LaunchError('--gui нельзя сочетать с --inspect.')
             if not os.path.isfile(picker_path) or not os.access(picker_path, os.X_OK):
-                raise LaunchError('Для окна выбора установите необязательный пакет karyo-macos.')
+                raise LaunchError('Для окна выбора установите необязательный пакет karyo-darling.')
             arguments = options.arguments[1:] if options.arguments[:1] == ['--'] else options.arguments
             discard_inherited_capabilities()
             os.execv(picker_path, [picker_path, '--', *([options.application, *arguments] if options.application else [])])
@@ -91,7 +91,7 @@ def main(argv=None, picker_path='/usr/bin/karyo-macos-picker'):
         discard_inherited_capabilities()
         return wait_launch(plan)
     except (LaunchError, OSError, subprocess.TimeoutExpired, ValueError) as error:
-        print(f'Karyo macOS: {error}', file=sys.stderr)
+        print(f'Darling Launcher: {error}', file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130

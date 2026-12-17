@@ -34,7 +34,7 @@ def validate_macho(path):
         if _thin_macho(header):
             return
         if header[:4] not in (b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf'):
-            raise LaunchError('Нужен исполняемый Mach-O для macOS x86_64. ARM, ELF и Windows PE здесь не поддерживаются.')
+            raise LaunchError('Нужен исполняемый Mach-O для x86_64. ARM, ELF и Windows PE здесь не поддерживаются.')
         if len(header) < 8:
             raise LaunchError('Обрезан заголовок universal Mach-O.')
         count = struct.unpack_from('>I', header, 4)[0]

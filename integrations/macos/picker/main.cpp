@@ -19,19 +19,19 @@ int main(int argc, char **argv)
     int qtArgc = 1;
     char *qtArgv[] = {argv[0], nullptr};
     QApplication app(qtArgc, qtArgv);
-    app.setApplicationName(QStringLiteral("karyo-macos"));
+    app.setApplicationName(QStringLiteral("karyo-darling"));
     app.setOrganizationName(QStringLiteral("Karyo"));
-    app.setDesktopFileName(QStringLiteral("karyo-macos"));
+    app.setDesktopFileName(QStringLiteral("karyo-darling"));
     Karyo::Ui::applyStyle();
-    app.setWindowIcon(QIcon::fromTheme(QStringLiteral("karyo-macos")));
+    app.setWindowIcon(QIcon::fromTheme(QStringLiteral("karyo-darling")));
     QTranslator qtTranslation;
     if (qtTranslation.load(QLocale(), QStringLiteral("qtbase"), QStringLiteral("_"),
                            QLibraryInfo::path(QLibraryInfo::TranslationsPath))) app.installTranslator(&qtTranslation);
     QTranslator translation;
-    if (translation.load(QLocale(), QStringLiteral("karyo-macos-picker"), QStringLiteral("_"), QStringLiteral(":/i18n")))
+    if (translation.load(QLocale(), QStringLiteral("karyo-darling-picker"), QStringLiteral("_"), QStringLiteral(":/i18n")))
         app.installTranslator(&translation);
     QCommandLineParser parser;
-    parser.setApplicationDescription(QCoreApplication::translate("MacOSPicker", "Experimental Intel macOS application launcher"));
+    parser.setApplicationDescription(QCoreApplication::translate("DarlingPicker", "Experimental launcher for x86_64 applications through Darling"));
     parser.addHelpOption();
     parser.addPositionalArgument(QStringLiteral("application"), QStringLiteral("Optional .app folder or Intel Mach-O executable."));
     parser.addPositionalArgument(QStringLiteral("arguments"), QStringLiteral("Arguments forwarded literally to the application."), QStringLiteral("[arguments…]"));
@@ -39,7 +39,7 @@ int main(int argc, char **argv)
     parser.process(originalArguments);
     QStringList positional = parser.positionalArguments();
     const QString initial = positional.isEmpty() ? QString() : positional.takeFirst();
-    MacOSPicker window(QStringLiteral(KARYO_MACOS_HELPER_PATH), initial, positional);
+    DarlingPicker window(QStringLiteral(KARYO_DARLING_HELPER_PATH), initial, positional);
     window.show();
     return app.exec();
 }

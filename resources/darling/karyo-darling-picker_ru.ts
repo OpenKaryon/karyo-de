@@ -2,7 +2,7 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="ru_RU">
     <context>
-        <name>MacOSPicker</name>
+        <name>DarlingPicker</name>
         <message>
             <source>Application failed (code %1). See the details below and the logs.</source>
             <translation>Приложение завершилось с ошибкой (код %1). Подробности ниже и в журнале.</translation>
@@ -40,16 +40,16 @@
             <translation>Выберите папку приложения .app</translation>
         </message>
         <message>
-            <source>Choose an Intel macOS executable</source>
-            <translation>Выберите исполняемый файл macOS Intel</translation>
+            <source>Choose an x86_64 Mach-O executable</source>
+            <translation>Выберите исполняемый файл Mach-O для x86_64</translation>
         </message>
         <message>
             <source>Choose executable…</source>
             <translation>Выбрать файл…</translation>
         </message>
         <message>
-            <source>Close the macOS application before closing this window.</source>
-            <translation>Сначала закройте приложение macOS, затем это окно.</translation>
+            <source>Close the running application before closing this window.</source>
+            <translation>Сначала закройте запущенное приложение, затем это окно.</translation>
         </message>
         <message>
             <source>Could not prepare the application: %1</source>
@@ -80,8 +80,8 @@
             <translation>Darling не установлен. Установите необязательный пакет karyo-darling-runtime и проверьте снова.</translation>
         </message>
         <message>
-            <source>Experimental Intel macOS application launcher</source>
-            <translation>Экспериментальный запуск приложений macOS Intel</translation>
+            <source>Experimental launcher for x86_64 applications through Darling</source>
+            <translation>Экспериментальный запуск приложений x86_64 через Darling</translation>
         </message>
         <message>
             <source>Experimental compatibility through Darling. Choose an .app folder or an x86_64 Mach-O executable. Application compatibility varies.</source>
@@ -96,8 +96,8 @@
             <translation>Открыть журналы</translation>
         </message>
         <message>
-            <source>Run an Intel macOS application</source>
-            <translation>Запуск приложения macOS Intel</translation>
+            <source>Run an x86_64 application through Darling</source>
+            <translation>Запуск приложения x86_64 через Darling</translation>
         </message>
         <message>
             <source>Running: %1</source>
@@ -116,8 +116,8 @@
             <translation>Launcher вернул слишком много метаданных.</translation>
         </message>
         <message>
-            <source>macOS Applications</source>
-            <translation>Приложения macOS</translation>
+            <source>Darling Launcher</source>
+            <translation>Darling Launcher</translation>
         </message>
     </context>
 </TS>

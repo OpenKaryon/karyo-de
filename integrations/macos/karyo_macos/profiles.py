@@ -70,7 +70,7 @@ def normal_user():
     uid, euid, saved_uid = os.getresuid()
     gid, egid, saved_gid = os.getresgid()
     if uid == 0 or uid != euid or uid != saved_uid or gid != egid or gid != saved_gid:
-        raise LaunchError('Запускайте macOS-приложения от обычного пользователя, без sudo.')
+        raise LaunchError('Запускайте приложения через Darling от обычного пользователя, без sudo.')
     return uid, Path(pwd.getpwuid(uid).pw_dir).resolve(strict=True)
 
 
@@ -203,7 +203,7 @@ def prefix_base(home, uid, environment):
     directory, so such homes use the private per-login runtime directory.
     Darling replaces /dev/shm in its own mount namespace, so that is no option.
     """
-    base = Path(home) / '.karyo-macos'
+    base = Path(home) / '.karyo-darling'
     if mount_filesystem_type(home) != 'overlay':
         return base
     runtime = environment.get('XDG_RUNTIME_DIR', '')
@@ -219,10 +219,10 @@ def prefix_base(home, uid, environment):
     if (not stat.S_ISDIR(details.st_mode) or details.st_uid != uid
             or stat.S_IMODE(details.st_mode) & 0o077 or mount_filesystem_type(path) != 'tmpfs'):
         raise LaunchError(message)
-    return path / 'karyo-macos'
+    return path / 'karyo-darling'
 
 
-def darwin_host_path(path):
+def runtime_host_path(path):
     if not path.is_absolute():
         raise LaunchError('Для передачи Darling нужен абсолютный путь приложения или профиля.')
     return '/Volumes/SystemRoot' + str(path)
@@ -264,9 +264,9 @@ def prepare_launch(application, arguments, environment=None, create=True):
         profile = owned_compatibility_profile(parent, uid) if create else parent / 'SystemVersion-10.13.6.plist'
         qt_style = QT_STYLE_NAMES[style]
         argv = [engine or 'darling', 'shell', '/bin/bash', '--noprofile', '--norc', '-c',
-                GRAPHICAL_LAUNCH_SCRIPTS[style], 'karyo-macos', darwin_host_path(profile),
-                darwin_host_path(application.executable), *arguments]
-    return LaunchPlan(application, argv, clean, prefix, log, session, Path.cwd(), profile, qt_style, persistent=base == home / '.karyo-macos')
+                GRAPHICAL_LAUNCH_SCRIPTS[style], 'karyo-darling', runtime_host_path(profile),
+                runtime_host_path(application.executable), *arguments]
+    return LaunchPlan(application, argv, clean, prefix, log, session, Path.cwd(), profile, qt_style, persistent=base == home / '.karyo-darling')
 
 
 def open_log(plan):

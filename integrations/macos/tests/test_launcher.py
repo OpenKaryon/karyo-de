@@ -59,7 +59,7 @@ class Launcher(ProfileFixture, unittest.TestCase):
         report=json.loads(output)
         self.assertFalse(report['prefixCreated']);self.assertFalse(report['runtime']['installed'])
         self.assertEqual(report['ownerUid'],self.uid)
-        self.assertFalse((self.home/'.karyo-macos').exists())
+        self.assertFalse((self.home/'.karyo-darling').exists())
 
     def test_status_and_conflicting_modes_do_not_create_user_state(self):
         with patch.object(launcher.shutil,'which',return_value=None):
@@ -67,7 +67,7 @@ class Launcher(ProfileFixture, unittest.TestCase):
             self.assertEqual(code,1);self.assertFalse(json.loads(output)['installed'])
         for args in ([],['--status',str(self.binary)],['--status','--inspect']):
             code,output,error=self.invoke(args);self.assertEqual(code,1);self.assertTrue(error)
-        self.assertFalse((self.home/'.karyo-macos').exists())
+        self.assertFalse((self.home/'.karyo-darling').exists())
 
     def test_status_does_not_equate_available_binary_with_application_pass(self):
         with patch.object(launcher.subprocess,'run',return_value=subprocess.CompletedProcess([],0,'install ok installed\t1.2.3','')):
@@ -78,7 +78,7 @@ class Launcher(ProfileFixture, unittest.TestCase):
     def test_public_launch_refuses_privileged_caller(self):
         with patch.object(launcher,'normal_user',side_effect=LaunchError('ordinary user required')),contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(launcher.main([str(self.binary)]),1)
-        self.assertFalse((self.home/'.karyo-macos').exists())
+        self.assertFalse((self.home/'.karyo-darling').exists())
 
     def test_gui_dispatch_is_literal_and_uses_configured_picker(self):
         picker=self.folder/'picker';picker.write_text('#!/bin/sh\nexit 0\n');picker.chmod(0o700)
@@ -89,10 +89,10 @@ class Launcher(ProfileFixture, unittest.TestCase):
                 launcher.main(['--gui',str(self.binary),'--',"literal '$()'",'one\ntwo'],picker_path=str(picker))
             execute.assert_called_once_with(str(picker),[str(picker),'--',str(self.binary),"literal '$()'",'one\ntwo'])
             cleared.assert_called_once()
-        self.assertFalse((self.home/'.karyo-macos').exists())
+        self.assertFalse((self.home/'.karyo-darling').exists())
 
     def test_gui_modes_reject_conflicts_and_missing_frontend(self):
         with patch.object(launcher,'normal_user',return_value=(self.uid,self.home)),contextlib.redirect_stderr(io.StringIO()):
             for args in (['--gui','--inspect',str(self.binary)],['--status','--gui'],['--gui']):
                 self.assertEqual(launcher.main(args,picker_path=str(self.folder/'missing')),1)
-        self.assertFalse((self.home/'.karyo-macos').exists())
+        self.assertFalse((self.home/'.karyo-darling').exists())

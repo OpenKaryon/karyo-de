@@ -50,7 +50,7 @@ def stream_output(process, log, output, error_output):
 def wait_launch(plan, output=None, error_output=None):
     output = sys.stdout.buffer if output is None else output
     error_output = sys.stderr.buffer if error_output is None else error_output
-    print(f'Karyo macOS: журнал {plan.log}', file=sys.stderr)
+    print(f'Darling Launcher: журнал {plan.log}', file=sys.stderr)
     try:
         with open_log(plan) as log:
             try:
@@ -65,7 +65,7 @@ def wait_launch(plan, output=None, error_output=None):
             process.stderr.close()
             log.write(f'\nKaryo exit code: {code}\n'.encode())
         if code:
-            print(f'macOS-приложение завершилось с кодом {code}. Журнал: {plan.log}', file=sys.stderr)
+            print(f'Приложение завершилось с кодом {code}. Журнал: {plan.log}', file=sys.stderr)
         return code if code >= 0 else 128 - code
     except OSError as error:
         raise LaunchError(f'Не удалось запустить Darling: {error}. Журнал: {plan.log}') from error

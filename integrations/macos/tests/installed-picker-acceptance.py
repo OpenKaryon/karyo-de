@@ -25,9 +25,10 @@ def wait(test, label, seconds=20):
 def checks(env, output, baseline):
     assert not baseline and os.getuid()==1001 and pwd.getpwuid(1001).pw_dir=='/home/win32qa'
     env={**env,'QT_QPA_PLATFORM':'wayland','XDG_CURRENT_DESKTOP':'Karyo',
+         'XDG_DATA_DIRS':'/usr/share/karyo/associations:/usr/local/share:/usr/share',
          'XDG_SESSION_TYPE':'wayland','LANG':'ru_RU.UTF-8','LC_ALL':'ru_RU.UTF-8',
-         'PATH':'/usr/bin:/bin','KARYO_MACOS_QA_TAG':str(os.getpid())}
-    home=Path('/home/win32qa');assert not (home/'.karyo-macos').exists()
+         'PATH':'/usr/bin:/bin','KARYO_DARLING_QA_TAG':str(os.getpid())}
+    home=Path('/home/win32qa');assert not (home/'.karyo-darling').exists()
     private=Path(env['HOME']);work=private/'macos-check';work.mkdir()
     protocols={'wlr-icons':Path(__file__).with_name('wlr-icons.xml'),
         'ext-icons':Path('/usr/share/wayland-protocols/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml')}
@@ -45,10 +46,10 @@ def checks(env, output, baseline):
         rows={}
         for line in command([str(tool)]).splitlines():
             protocol,title,identifier=line.split('\t')
-            if identifier=='karyo-macos':rows[protocol]=title
-        return rows if rows=={'wlr':'Приложения macOS','ext':'Приложения macOS'} else None
+            if identifier=='karyo-darling':rows[protocol]=title
+        return rows if rows=={'wlr':'Darling Launcher','ext':'Darling Launcher'} else None
     def mapped():return bool(identities())
-    def close():command([str(tool),'--close','karyo-macos'])
+    def close():command([str(tool),'--close','karyo-darling'])
     def screenshot(name):
         p=output/(name+'.png');subprocess.run(['grim',str(p)],env=env,check=True,timeout=5)
         return {'file':p.name,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()}
@@ -60,12 +61,12 @@ def checks(env, output, baseline):
         for folder in Path('/proc').glob('[0-9]*'):
             try:
                 args=(folder/'cmdline').read_bytes().split(b'\0')
-                if not args or Path(os.fsdecode(args[0])).name!='karyo-macos-picker':continue
+                if not args or Path(os.fsdecode(args[0])).name!='karyo-darling-picker':continue
                 status=dict(line.split(':',1) for line in (folder/'status').read_text().splitlines() if ':' in line)
                 if status['State'].strip().startswith('Z'):continue
                 if status['Uid'].split()!=['1001']*4:continue
                 variables=(folder/'environ').read_bytes().split(b'\0')
-                if ('KARYO_MACOS_QA_TAG='+env['KARYO_MACOS_QA_TAG']).encode() in variables:found.append(int(folder.name))
+                if ('KARYO_DARLING_QA_TAG='+env['KARYO_DARLING_QA_TAG']).encode() in variables:found.append(int(folder.name))
             except (OSError,ValueError):pass
         assert len(found)<=1,found
         return found[0] if found else None
@@ -78,20 +79,20 @@ def checks(env, output, baseline):
             'Actual installed shell did not acquire its session name')
         # Both explicit --gui and no-argument public entry must open the native
         # configured frontend without a runtime; status is visible, not a crash.
-        for suffix,argv in [('explicit',['/usr/bin/karyo-macos','--gui']),('no-argument',['/usr/bin/karyo-macos'])]:
+        for suffix,argv in [('explicit',['/usr/bin/karyo-darling','--gui']),('no-argument',['/usr/bin/karyo-darling'])]:
             p=launch(argv,'missing-engine-'+suffix)
             wait(identities,'Native translated picker did not map')
             time.sleep(.4);assert p.poll() is None
             shot=screenshot('missing-engine-'+suffix)
             close();assert p.wait(timeout=8)==0
             wait(lambda:not mapped(),'Closed picker remained mapped')
-            assert not (home/'.karyo-macos').exists()
-            observations.append({'stage':'missing-engine-'+suffix,'native_wayland':True,'foreign':{'wlr':'karyo-macos','ext':'karyo-macos'},**shot})
+            assert not (home/'.karyo-darling').exists()
+            observations.append({'stage':'missing-engine-'+suffix,'native_wayland':True,'foreign':{'wlr':'karyo-darling','ext':'karyo-darling'},**shot})
 
         probe=Path('/usr/share/karyo-qa/Пример literal $().macho')
         assert 'application/x-karyo-mach-o' in command(['gio','info','-a','standard::content-type',str(probe)])
         default=command(['xdg-mime','query','default','application/x-karyo-mach-o']).strip()
-        assert default=='karyo-macos.desktop',default
+        assert default=='karyo-darling.desktop',default
         config=Path(env['XDG_CONFIG_HOME']);config.mkdir(parents=True,exist_ok=True)
         apps=Path(env['XDG_DATA_HOME'])/'applications';apps.mkdir(parents=True,exist_ok=True)
         override=config/'mimeapps.list';assert not override.exists()
@@ -100,7 +101,7 @@ def checks(env, output, baseline):
         assert command(['xdg-mime','query','default','application/x-karyo-mach-o']).strip()=='qa-other.desktop'
         before=override.read_bytes();command(['gio','mime','application/x-karyo-mach-o']);assert override.read_bytes()==before
         override.unlink();other.unlink()
-        assert command(['xdg-mime','query','default','application/x-karyo-mach-o']).strip()=='karyo-macos.desktop'
+        assert command(['xdg-mime','query','default','application/x-karyo-mach-o']).strip()=='karyo-darling.desktop'
         observations.append({'stage':'mime-handler-and-user-override','mime':'application/x-karyo-mach-o','default':default,'user_override_preserved':True})
 
         bindir=work/'fixture-bin';bindir.mkdir(mode=0o700)
@@ -116,7 +117,7 @@ def checks(env, output, baseline):
         # and arguments that Qt itself normally recognizes as platform options.
         literal=['--','-platform','not-a-real-platform','-style','not-a-real-style',"literal '$()'",'one\ntwo']
         relative=work/'-Пример literal $().macho';relative.write_bytes(probe.read_bytes());relative.chmod(0o700)
-        public=launch(['/usr/bin/karyo-macos','--gui','--',relative.name,'--',*literal],
+        public=launch(['/usr/bin/karyo-darling','--gui','--',relative.name,'--',*literal],
             'public-literal-arguments',cwd=work)
         wait(lambda:identities() or public.poll() is not None,'Public argument frontend did not map')
         assert public.poll() is None,'Application arguments were consumed as frontend Qt options'
@@ -148,7 +149,7 @@ def checks(env, output, baseline):
         assert status['NoNewPrivs'].strip()=='1'
         assert row['argv'][0:2]==['shell','/bin/bash']
         assert '/Volumes/SystemRoot'+str(probe) in row['argv']
-        prefix=Path(row['prefix']);assert prefix.is_relative_to(home/'.karyo-macos')
+        prefix=Path(row['prefix']);assert prefix.is_relative_to(home/'.karyo-darling')
         assert not prefix.exists(),'The wrapper must not precreate the engine leaf'
         time.sleep(.25);running=screenshot('mime-running')
         close();time.sleep(.3)
