@@ -339,6 +339,22 @@
 <context>
     <name>StartActions</name>
     <message>
+        <source>Launch failed</source>
+        <translation>Не удалось запустить приложение</translation>
+    </message>
+    <message>
+        <source>App Center is not installed or cannot be found.</source>
+        <translation>Центр приложений не установлен или недоступен.</translation>
+    </message>
+    <message>
+        <source>The session could not start App Center.</source>
+        <translation>Не удалось запустить Центр приложений в этом сеансе.</translation>
+    </message>
+    <message>
+        <source>No file manager could open this folder.</source>
+        <translation>Ни один файловый менеджер не смог открыть эту папку.</translation>
+    </message>
+    <message>
         <source>Files you open will show up here.</source>
         <translation>Здесь появятся файлы, которые вы открываете.</translation>
     </message>

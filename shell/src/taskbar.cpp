@@ -67,6 +67,7 @@ constexpr int SidePadding = 12;
 // Matches the dock of KaryonShell.dc.html; missing apps are skipped.
 const QStringList DefaultPinned = {
     QStringLiteral("karyo-files.desktop"),        QStringLiteral("chromium.desktop"),
+    QStringLiteral("karyo-appcenter.desktop"),
     QStringLiteral("karyo-terminal.desktop"), QStringLiteral("openkaryon-terminal.desktop"), QStringLiteral("karyo-editor.desktop"), QStringLiteral("openkaryon-editor.desktop"),
     QStringLiteral("rstudio.desktop"),            QStringLiteral("openkaryon-appcenter.desktop"),
     QStringLiteral("karyo-monitor.desktop"), QStringLiteral("openkaryon-monitor.desktop"), QStringLiteral("openkaryon-settings.desktop"),

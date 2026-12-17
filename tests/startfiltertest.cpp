@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QLineEdit>
 #include <QLocale>
+#include <QMessageBox>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -105,6 +106,40 @@ private Q_SLOTS:
         for (const auto &result : rows(results))
             QCOMPARE(result.kind, SearchResult::Setting);
     }
+    void searchActionsUseCurrentPrograms()
+    {
+        const QDir home(QDir::homePath());
+        auto stub = [&](const QString &name) {
+            QFile file(home.filePath("bin/" + name));
+            return file.open(QIODevice::WriteOnly)
+                && file.write("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\n") > 0
+                && file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        };
+        auto arguments = [&](const QString &name) {
+            QFile file(home.filePath("bin/" + name + ".args"));
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        StartActions::showInAppCenter("example-tool");
+        QMessageBox *error = nullptr;
+        for (auto *window : QApplication::topLevelWidgets()) {
+            if (auto *box = qobject_cast<QMessageBox *>(window))
+                error = box;
+        }
+        QVERIFY(error && error->isVisible());
+        error->close();
+        QVERIFY(stub("karyo-appcenter"));
+        QVERIFY(stub("karyo-files"));
+        StartActions::showInAppCenter("example-tool");
+        QTRY_COMPARE(arguments("karyo-appcenter"), QByteArray("--app\nexample-tool\n"));
+        const QString apps = QString::fromUtf8(KARYO_APPLICATION_SOURCE_DIR);
+        const QString entry = home.filePath("data/applications/karyo-files.desktop");
+        QVERIFY(QFile::copy(apps + "/files/data/karyo-files.desktop", entry));
+        const QString document = home.filePath("quasar-notes.txt");
+        StartActions::openLocation(document);
+        QTRY_COMPARE(arguments("karyo-files"), QByteArray("--select\n--\n") + document.toUtf8() + '\n');
+        QVERIFY(QFile::remove(entry));
+    }
+
     void builtinAliasesAcrossInterfaceLanguages()
     {
         const QString apps = QString::fromUtf8(KARYO_APPLICATION_SOURCE_DIR);

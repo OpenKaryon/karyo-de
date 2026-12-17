@@ -15,6 +15,7 @@
 #include <QGuiApplication>
 #include <QLocale>
 #include <QLoggingCategory>
+#include <QMessageBox>
 #include <QMimeDatabase>
 #include <QMouseEvent>
 #include <QPainter>
@@ -1131,6 +1132,14 @@ namespace StartActions {
 
 namespace {
 
+void launchError(const QString &message)
+{
+    auto *box = new QMessageBox(QMessageBox::Warning, Text::tr("Launch failed"),
+                                message, QMessageBox::Ok);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->show();
+}
+
 QString terminalProgram()
 {
     const QString configured = qEnvironmentVariable("TERMINAL");
@@ -1158,7 +1167,11 @@ QString toolCommandLine(const AppInfo &tool, const QString &arguments)
 
 void showInAppCenter(const QString &toolId)
 {
-    DesktopEntry::launchProgram(QStringLiteral("openkaryon-appcenter"), {QStringLiteral("--app"), toolId});
+    const QString program = QStringLiteral("karyo-appcenter");
+    if (QStandardPaths::findExecutable(program).isEmpty())
+        launchError(Text::tr("App Center is not installed or cannot be found."));
+    else if (!DesktopEntry::launchProgram(program, {QStringLiteral("--app"), toolId}))
+        launchError(Text::tr("The session could not start App Center."));
 }
 
 void launch(const AppInfo &app)
@@ -1188,12 +1201,17 @@ void openLocation(const QString &path)
 {
     // Our Files opens a file's folder with the file selected; others get the folder.
     const auto entry = DesktopEntry::defaultFor(QStringLiteral("inode/directory"));
+    if (entry && entry->id == QLatin1String("karyo-files.desktop")
+        && DesktopEntry::launchProgram(QStringLiteral("karyo-files"),
+                                       {QStringLiteral("--select"), QStringLiteral("--"), path}))
+        return;
     const QString target = entry && entry->id == QLatin1String("openkaryon-files.desktop")
                                ? path
                                : QFileInfo(path).absolutePath();
     if (entry && entry->launchWith({target}))
         return;
-    DesktopEntry::launchProgram(QStringLiteral("xdg-open"), {QFileInfo(path).absolutePath()});
+    if (!DesktopEntry::launchProgram(QStringLiteral("xdg-open"), {QFileInfo(path).absolutePath()}))
+        launchError(Text::tr("No file manager could open this folder."));
 }
 
 void runInTerminal(const QString &commandLine)
