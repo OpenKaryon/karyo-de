@@ -4,6 +4,8 @@
 #include <QClipboard>
 #include <QDir>
 #include <QFile>
+#include <QSaveFile>
+#include <atomic>
 #include <QMimeData>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -73,6 +75,62 @@ private Q_SLOTS:
         QVERIFY(!QFileInfo::exists(dest + "/source"));
         QVERIFY(QFileInfo::exists(source + "/keep"));
         QVERIFY(QDir(dest).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot).isEmpty());
+    }
+    void crossVolumeMove_data()
+    {
+        QTest::addColumn<QString>("mutation");
+        for (const char *name : {"none", "save", "append", "new-child", "replace-child", "tree"})
+            QTest::newRow(name) << QString::fromLatin1(name);
+    }
+
+    void crossVolumeMove()
+    {
+        QFETCH(QString, mutation);
+        QTemporaryDir from("/tmp/file-job-XXXXXX"), to("/dev/shm/file-job-XXXXXX");
+        struct stat left{}, right{};
+        if (!from.isValid() || !to.isValid()
+            || ::stat(QFile::encodeName(from.path()), &left) || ::stat(QFile::encodeName(to.path()), &right)
+            || left.st_dev == right.st_dev)
+            QSKIP("Needs two writable filesystems");
+
+        const bool tree = mutation.endsWith("child") || mutation == "tree";
+        const QString root = from.filePath("entry");
+        if (tree)
+            QVERIFY(QDir().mkpath(root + "/nested"));
+        const QString relative = tree ? "/nested/file" : "";
+        const QString path = root + relative;
+        const QByteArray original(8 * 1024 * 1024, 'A');
+        put(path, original);
+        std::atomic_bool mutated{false};
+        auto *job = FileJob::start(FileJob::Kind::Move, {root}, to.path());
+        QSignalSpy finished(job, &FileJob::finished);
+        connect(job, &FileJob::progress, job, [&](qint64 done, qint64 total, const QString &) {
+            if (mutated || done <= 0 || done >= total)
+                return;
+            if (mutation == "save" || mutation == "replace-child") {
+                QSaveFile update(path);
+                mutated = update.open(QIODevice::WriteOnly) && update.write("updated") == 7 && update.commit();
+            } else if (mutation == "append" || mutation == "new-child") {
+                QFile update(mutation == "append" ? path : root + "/new");
+                mutated = update.open(QIODevice::Append) && update.write("more") == 4 && update.flush();
+            }
+        }, Qt::DirectConnection);
+        QVERIFY(finished.wait(15000));
+        const auto errors = finished.first().first().toStringList();
+        if (mutation == "none" || mutation == "tree") {
+            QVERIFY2(errors.isEmpty(), qPrintable(errors.join('\n')));
+            QVERIFY(!QFileInfo::exists(root));
+            QFile copy(to.filePath("entry") + relative);
+            QVERIFY(copy.open(QIODevice::ReadOnly));
+            QCOMPARE(copy.readAll(), original);
+            return;
+        }
+        QVERIFY(mutated);
+        QFile retained(mutation == "new-child" ? root + "/new" : path);
+        QVERIFY(retained.open(QIODevice::ReadOnly));
+        QCOMPARE(retained.readAll(), mutation == "append" ? original + "more"
+            : mutation == "new-child" ? QByteArray("more") : QByteArray("updated"));
+        QVERIFY(!errors.isEmpty());
     }
     void movesAndDelete() {
         QTemporaryDir dir;

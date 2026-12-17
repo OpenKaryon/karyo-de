@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <linux/fs.h>
 #include <sys/syscall.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace FileClipboard {
@@ -128,6 +129,98 @@ QString FileJob::freeName(const QString &dir, const QString &name)
     return {}; // Never return the original occupied name on exhaustion.
 }
 
+// A fallback move spans two filesystems. Never remove whatever happens to
+// occupy the original name after copying, or recursively erase a changed tree.
+struct FileJob::MoveSnapshot
+{
+    struct Entry {
+        QString suffix;
+        struct stat before;
+
+        bool matches(const struct stat &now, bool renamed = false) const
+        {
+            const auto same = [](timespec a, timespec b) {
+                return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec;
+            };
+            return before.st_dev == now.st_dev && before.st_ino == now.st_ino
+                && before.st_mode == now.st_mode && before.st_size == now.st_size
+                && same(before.st_mtim, now.st_mtim)
+                && (renamed || same(before.st_ctim, now.st_ctim));
+        }
+    };
+    QString source;
+    QList<Entry> entries;
+
+    bool record(const QString &path)
+    {
+        struct stat st{};
+        if (::lstat(QFile::encodeName(path), &st) != 0
+            || (!entries.isEmpty() && st.st_dev != entries.first().before.st_dev))
+            return false;
+        entries.append(Entry{path.mid(source.size()), st});
+        return true;
+    }
+
+    bool unchanged(const QString &root, bool claimed) const
+    {
+        for (const Entry &entry : entries) {
+            struct stat now{};
+            if (::lstat(QFile::encodeName(root + entry.suffix), &now) != 0
+                || !entry.matches(now, claimed && entry.suffix.isEmpty()))
+                return false;
+        }
+        return true;
+    }
+
+    QString retire() const
+    {
+        if (!unchanged(source, false))
+            return source;
+        QTemporaryDir hold(QFileInfo(source).absoluteDir().filePath(QStringLiteral(".karyo-move-XXXXXX")));
+        if (!hold.isValid())
+            return source;
+        // The holding area may contain the only copy of a concurrent save.
+        // Never allow QTemporaryDir to clean it up automatically.
+        hold.setAutoRemove(false);
+        const QString root = hold.filePath(QStringLiteral("original"));
+        const QString leaf = hold.filePath(QStringLiteral("item"));
+        const auto removeEmptyHold = [&] { ::rmdir(QFile::encodeName(hold.path())); };
+        if (!publish(source, root)) {
+            removeEmptyHold();
+            return source;
+        }
+        bool complete = unchanged(root, true);
+        QString remaining = source;
+        for (auto it = entries.crbegin(); complete && it != entries.crend(); ++it) {
+            const QString path = root + it->suffix;
+            const QByteArray native = QFile::encodeName(path);
+            struct stat now{};
+            if (S_ISDIR(it->before.st_mode)) {
+                // Removing known children changes directory times. rmdir also
+                // refuses any late additions, including hidden files.
+                complete = ::lstat(native, &now) == 0 && now.st_dev == it->before.st_dev
+                    && now.st_ino == it->before.st_ino && ::rmdir(native) == 0;
+                continue;
+            }
+            // An application with an open directory fd could still save into
+            // the moved tree. Claim each leaf before checking and unlinking it.
+            if (!publish(path, leaf)) {
+                complete = false;
+                break;
+            }
+            const QByteArray captured = QFile::encodeName(leaf);
+            complete = ::lstat(captured, &now) == 0 && it->matches(now, true)
+                && ::unlink(captured) == 0;
+            if (!complete && !publish(leaf, path))
+                remaining = hold.path();
+        }
+        if (!complete && !publish(root, source))
+            remaining = hold.path();
+        removeEmptyHold();
+        return complete ? QString() : remaining;
+    }
+};
+
 void FileJob::run()
 {
     const QFileInfo destination(m_target);
@@ -197,7 +290,8 @@ void FileJob::run()
             continue;
         }
         const QString payload = staging.filePath(QStringLiteral("payload"));
-        if (!copyPath(source, payload, done, total))
+        MoveSnapshot snapshot{source, {}};
+        if (!copyPath(source, payload, done, total, m_kind == Kind::Move ? &snapshot : nullptr))
             continue;
         bool published = false;
         for (int attempt = 0; attempt < 100; ++attempt) {
@@ -217,17 +311,21 @@ void FileJob::run()
             continue;
         }
         if (m_kind == Kind::Move) {
-            const bool removed = info.isDir() && !info.isSymLink() ? QDir(source).removeRecursively()
-                                                                   : QFile::remove(source);
-            if (!removed)
-                m_errors.append(tr("Copied, but could not remove %1").arg(info.fileName()));
+            const QString retained = snapshot.retire();
+            if (!retained.isEmpty())
+                m_errors.append(tr("Copied to %1. Move incomplete. Check the remaining files at %2.")
+                                    .arg(target, retained));
         }
     }
     Q_EMIT finished(m_errors);
 }
 
-bool FileJob::copyPath(const QString &source, const QString &target, qint64 &done, qint64 total)
+bool FileJob::copyPath(const QString &source, const QString &target, qint64 &done, qint64 total, MoveSnapshot *move)
 {
+    if (move && !move->record(source)) {
+        m_errors.append(tr("Cannot verify the source of %1").arg(source));
+        return false;
+    }
     namespace fs = std::filesystem;
     const QFileInfo info(source);
     const fs::path from(QFile::encodeName(source).constData()), to(QFile::encodeName(target).constData());
@@ -249,7 +347,7 @@ bool FileJob::copyPath(const QString &source, const QString &target, qint64 &don
         fs::directory_iterator it(from, error);
         while (!error && it != fs::directory_iterator()) {
             const QString child = QFile::decodeName(it->path().c_str());
-            if (!copyPath(child, QDir(target).filePath(QFileInfo(child).fileName()), done, total))
+            if (!copyPath(child, QDir(target).filePath(QFileInfo(child).fileName()), done, total, move))
                 return false;
             it.increment(error);
         }
@@ -269,6 +367,11 @@ bool FileJob::copyPath(const QString &source, const QString &target, qint64 &don
         m_errors.append(tr("Could not copy %1").arg(info.fileName()));
         return false;
     }
+    struct stat opened{};
+    if (move && (::fstat(in.handle(), &opened) || !move->entries.last().matches(opened))) {
+        m_errors.append(tr("The source changed while copying %1").arg(source));
+        return false;
+    }
     while (true) {
         const QByteArray buffer = in.read(4 * 1024 * 1024);
         if (buffer.isEmpty()) {
@@ -284,7 +387,11 @@ bool FileJob::copyPath(const QString &source, const QString &target, qint64 &don
         done += buffer.size();
         Q_EMIT progress(done, total, info.fileName());
     }
-    if (!out.flush()) {
+    if (move && (::fstat(in.handle(), &opened) || !move->entries.last().matches(opened, true))) {
+        m_errors.append(tr("The source changed while copying %1").arg(source));
+        return false;
+    }
+    if (!out.flush() || (move && ::fsync(out.handle()) != 0)) {
         m_errors.append(tr("Could not finish writing %1").arg(info.fileName()));
         return false;
     }

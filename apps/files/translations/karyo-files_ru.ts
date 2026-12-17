@@ -129,8 +129,16 @@
         <translation>Нельзя скопировать %1 в саму себя</translation>
     </message>
     <message>
-        <source>Copied, but could not remove %1</source>
-        <translation>Скопировано, но не удалось удалить %1</translation>
+        <source>Copied to %1. Move incomplete. Check the remaining files at %2.</source>
+        <translation>Копия сохранена в %1. Перемещение не завершено. Проверьте оставшиеся файлы в %2.</translation>
+    </message>
+    <message>
+        <source>Cannot verify the source of %1</source>
+        <translation>Не удалось проверить источник %1</translation>
+    </message>
+    <message>
+        <source>The source changed while copying %1</source>
+        <translation>Исходный файл изменился во время копирования %1</translation>
     </message>
     <message>
         <source>Could not copy the link %1</source>
