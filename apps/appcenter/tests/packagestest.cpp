@@ -150,6 +150,24 @@ private Q_SLOTS:
         QCOMPARE(manager.updates().size(), 1);
         QCOMPARE(manager.updates().first().to, QString("1.0"));
     }
+    void mixedUpgradeRequiresReviewAndCannotBeApplied()
+    {
+        PackageManager manager;
+        put(m_root->filePath("remove-on-upgrade"), "yes");
+        manager.checkUpdates();
+        QTRY_VERIFY(!manager.checkingUpdates());
+        QVERIFY(manager.updates().isEmpty());
+        QVERIFY(manager.updatesError().contains("qa-old"));
+        manager.updateAll();
+        QTest::qWait(250);
+        for (const auto &call : calls())
+            QVERIFY(call.first() != "pkexec");
+        QVERIFY(QFile::remove(m_root->filePath("remove-on-upgrade")));
+        manager.checkUpdates();
+        QTRY_VERIFY(!manager.checkingUpdates());
+        QVERIFY(manager.updatesError().isEmpty());
+        QCOMPARE(manager.updates().size(), 1);
+    }
     void aptJobsAreSerializedAndFailuresReleaseBusyState()
     {
         PackageManager manager;

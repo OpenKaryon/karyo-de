@@ -267,6 +267,10 @@
     <context>
         <name>PackageManager</name>
         <message>
+            <source>Automatic update stopped. Review the proposed removals in APT: %1</source>
+            <translation>Автоматическое обновление остановлено. Проверьте в APT список пакетов для удаления: %1</translation>
+        </message>
+        <message>
             <source>Another package operation is still running.</source>
             <translation>Другая операция с пакетами ещё выполняется.</translation>
         </message>

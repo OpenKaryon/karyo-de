@@ -509,16 +509,24 @@ void PackageManager::checkUpdates()
             if (generation != m_updatesGeneration)
                 return;
             m_updates.clear();
+            QStringList removals;
             const QRegularExpression inst(QStringLiteral("^Inst (\\S+) (?:\\[([^\\]]+)\\] )?\\((\\S+)"));
             for (const QString &line : out.split(QLatin1Char('\n')))
             {
+                if (line.startsWith(QLatin1String("Remv ")) || line.startsWith(QLatin1String("Purg ")))
+                    removals.append(line.section(QLatin1Char(' '), 1, 1));
                 const auto match = inst.match(line);
                 if (match.hasMatch())
                     m_updates.append({ match.captured(1), upstreamVersion(match.captured(2)),
                         upstreamVersion(match.captured(3)) });
             }
             m_checkingUpdates = false;
-            m_updatesKnown = true;
+            m_updatesKnown = removals.isEmpty();
+            if (!removals.isEmpty()) {
+                m_updates.clear();
+                m_updatesError = tr("Automatic update stopped. Review the proposed removals in APT: %1")
+                                     .arg(removals.join(QStringLiteral(", ")));
+            }
             Q_EMIT updatesChanged();
         },
         [this, generation](const QString &error)
@@ -534,6 +542,8 @@ void PackageManager::checkUpdates()
 
 void PackageManager::updateAll()
 {
+    if (m_checkingUpdates || !m_updatesKnown || !m_updatesError.isEmpty() || m_updates.isEmpty())
+        return;
     CatalogApp system;
     system.id = QStringLiteral("system");
     system.source = QStringLiteral("apt");

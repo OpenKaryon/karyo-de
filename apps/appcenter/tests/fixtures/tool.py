@@ -26,6 +26,8 @@ elif program == "apt-cache":
     else:
         print("qa-found - A public test package")
 elif program == "apt-get":
+    if (root / "remove-on-upgrade").exists():
+        print("Remv qa-old [1.0]")
     print("Inst qa-installed [1:1.0-2] (1:1.0-3 Debian-Security [amd64])")
 elif program in {"pkexec", "conda"}:
     time.sleep(0.12)

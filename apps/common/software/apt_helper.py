@@ -34,6 +34,10 @@ def arguments(request):
     if operation == "update":
         return [APT, "update"]
     common = [APT, "-y", "-o", "APT::Status-Fd=1", "-o", "Dpkg::Options::=--force-confold"]
+    # The simulation is advisory. Enforce this again on the actual transaction
+    # in case the package state changed while authorization was pending.
+    if operation in {"install", "upgrade"}:
+        common.append("--no-remove")
     if operation == "upgrade":
         return common + ["full-upgrade"]
     return common + [operation, "--"] + packages

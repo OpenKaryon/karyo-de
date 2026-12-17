@@ -15,7 +15,9 @@ spec.loader.exec_module(helper)
 class AptHelperTest(unittest.TestCase):
     def test_supported_requests(self):
         self.assertEqual(helper.arguments(["update"]), ["/usr/bin/apt-get", "update"])
-        self.assertEqual(helper.arguments(["upgrade"])[-1], "full-upgrade")
+        self.assertEqual(helper.arguments(["upgrade"])[-2:], ["--no-remove", "full-upgrade"])
+        self.assertIn("--no-remove", helper.arguments(["install", "qa-new"]))
+        self.assertNotIn("--no-remove", helper.arguments(["remove", "qa-old"]))
         for action in ("install", "remove"):
             self.assertEqual(helper.arguments([action, "libfoo1:amd64", "python3-pip"])[-4:],
                              [action, "--", "libfoo1:amd64", "python3-pip"])
