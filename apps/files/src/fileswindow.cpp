@@ -91,11 +91,57 @@ QLabel *statusLabel()
     return label;
 }
 
-QString trashInfoPath(const QString &trashedFile)
+struct TrashEntry
 {
-    return QFileInfo(Places::trashPath()).absolutePath() + QStringLiteral("/info/")
-           + QFileInfo(trashedFile).fileName() + QStringLiteral(".trashinfo");
-}
+    QString metadata;
+    QString subpath;
+
+    static TrashEntry fromPath(const QString &path)
+    {
+        const QString root = Places::trashPath();
+        const QString clean = QDir::cleanPath(path);
+        if (!clean.startsWith(root + QLatin1Char('/')))
+            return {};
+        const QString relative = clean.mid(root.size() + 1);
+        const QString top = relative.section(QLatin1Char('/'), 0, 0);
+        return {QFileInfo(root).absolutePath() + QStringLiteral("/info/") + top + QStringLiteral(".trashinfo"),
+                relative.mid(top.size())};
+    }
+
+    void removed(const QString &path) const
+    {
+        const QFileInfo current(path);
+        if (!metadata.isEmpty() && subpath.isEmpty() && !current.exists() && !current.isSymLink())
+            QFile::remove(metadata);
+    }
+
+    bool restore(const QString &path) const
+    {
+        QFile info(metadata);
+        if (metadata.isEmpty() || !info.open(QIODevice::ReadOnly | QIODevice::Text))
+            return false;
+        QTextStream in(&info);
+        while (!in.atEnd()) {
+            const QString line = in.readLine();
+            if (!line.startsWith(QLatin1String("Path=")))
+                continue;
+            const QString original = QUrl::fromPercentEncoding(line.mid(5).toUtf8());
+            if (!QDir::isAbsolutePath(original) || original.contains(QChar::Null))
+                return false;
+            const QFileInfo destination(original + subpath);
+            const QString dir = destination.absolutePath();
+            if (!QDir().mkpath(dir))
+                return false;
+            const QString name = FileJob::freeName(dir, destination.fileName());
+            if (name.isEmpty() || !QFile::rename(path, QDir(dir).filePath(name)))
+                return false;
+            info.close();
+            removed(path);
+            return true;
+        }
+        return false;
+    }
+};
 
 } // namespace
 
@@ -415,7 +461,11 @@ void FilesWindow::closeTab(int index)
     syncChrome();
 }
 
-bool FilesWindow::inTrash() const { return current() && current()->path().startsWith(Places::trashPath()); }
+bool FilesWindow::inTrash() const
+{
+    return current() && (current()->path() == Places::trashPath()
+                         || current()->path().startsWith(Places::trashPath() + QLatin1Char('/')));
+}
 
 void FilesWindow::syncChrome()
 {
@@ -742,6 +792,11 @@ void FilesWindow::paste()
 void FilesWindow::runJob(int kind, const QStringList &sources, const QString &target)
 {
     FileJob *job = FileJob::start(FileJob::Kind(kind), sources, target);
+    if (kind == int(FileJob::Kind::Delete)) {
+        connect(job, &FileJob::deleted, this, [](const QString &path) {
+            TrashEntry::fromPath(path).removed(path);
+        });
+    }
     const QString verb = kind == int(FileJob::Kind::Move) ? tr("Moving") : kind == int(FileJob::Kind::Delete) ? tr("Deleting") : tr("Copying");
     connect(job, &FileJob::progress, this, [this, verb, kind](qint64 done, qint64 total, const QString &name) {
         if (kind == int(FileJob::Kind::Delete) || total <= 0)
@@ -847,35 +902,18 @@ void FilesWindow::deleteSelection()
         tr("Permanently delete %n items? This cannot be undone.", nullptr, int(paths.size())));
     if (answer != QMessageBox::Yes)
         return;
-    if (inTrash()) {
-        for (const QString &path : paths)
-            QFile::remove(trashInfoPath(path));
-    }
     runJob(int(FileJob::Kind::Delete), paths, {});
 }
 
 void FilesWindow::restoreFromTrash()
 {
+    QStringList failed;
     for (const QString &path : current()->selectedPaths()) {
-        QFile info(trashInfoPath(path));
-        QString original;
-        if (info.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            QTextStream in(&info);
-            while (!in.atEnd()) {
-                const QString line = in.readLine();
-                if (line.startsWith(QLatin1String("Path=")))
-                    original = QUrl::fromPercentEncoding(line.mid(5).toUtf8());
-            }
-            info.close();
-        }
-        if (original.isEmpty())
-            continue;
-        const QString dir = QFileInfo(original).absolutePath();
-        QDir().mkpath(dir);
-        const QString target = QDir(dir).filePath(FileJob::freeName(dir, QFileInfo(original).fileName()));
-        if (QFile::rename(path, target))
-            info.remove();
+        if (!TrashEntry::fromPath(path).restore(path))
+            failed.append(QFileInfo(path).fileName());
     }
+    if (!failed.isEmpty())
+        m_progress->setText(tr("Could not restore: %1").arg(failed.join(QStringLiteral(", "))));
 }
 
 void FilesWindow::emptyTrash()
@@ -885,12 +923,10 @@ void FilesWindow::emptyTrash()
     if (answer != QMessageBox::Yes)
         return;
     const QString files = Places::trashPath();
-    const QString info = QFileInfo(files).absolutePath() + QStringLiteral("/info");
     QStringList all;
-    for (const QString &dir : {files, info}) {
-        for (const QString &name : QDir(dir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden))
-            all.append(QDir(dir).filePath(name));
-    }
+    for (const QString &name : QDir(files).entryList(QDir::AllEntries | QDir::NoDotAndDotDot
+                                                     | QDir::Hidden | QDir::System))
+        all.append(QDir(files).filePath(name));
     runJob(int(FileJob::Kind::Delete), all, {});
 }
 

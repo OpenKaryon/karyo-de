@@ -251,7 +251,9 @@ void FileJob::run()
             Q_EMIT progress(done, qint64(m_sources.size()), info.fileName());
             const bool ok = info.isDir() && !info.isSymLink() ? QDir(source).removeRecursively()
                                                               : QFile::remove(source);
-            if (!ok)
+            if (ok)
+                Q_EMIT deleted(source);
+            else
                 m_errors.append(tr("Could not delete %1").arg(info.fileName()));
             ++done;
             continue;

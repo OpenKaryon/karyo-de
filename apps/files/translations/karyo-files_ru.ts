@@ -279,6 +279,10 @@
 <context>
     <name>FilesWindow</name>
     <message>
+        <source>Could not restore: %1</source>
+        <translation>Не удалось восстановить: %1</translation>
+    </message>
+    <message>
         <source>Files</source>
         <translation>Файлы</translation>
     </message>

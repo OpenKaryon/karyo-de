@@ -30,6 +30,7 @@ public:
 
 Q_SIGNALS:
     void progress(qint64 done, qint64 total, const QString &current);
+    void deleted(const QString &path);
     void finished(const QStringList &errors);
 
 private:

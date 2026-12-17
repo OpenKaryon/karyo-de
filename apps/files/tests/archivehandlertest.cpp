@@ -19,6 +19,61 @@ class ArchiveHandlerTest : public QObject
 {
     Q_OBJECT
 private Q_SLOTS:
+    void nestedTrashRestoreUsesTopLevelMetadata()
+    {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        const auto previous = qgetenv("XDG_DATA_HOME");
+        auto reset = qScopeGuard([&] {
+            if (previous.isNull())
+                qunsetenv("XDG_DATA_HOME");
+            else
+                qputenv("XDG_DATA_HOME", previous);
+        });
+        qputenv("XDG_DATA_HOME", root.path().toUtf8());
+        const QString files = root.filePath("Trash/files");
+        const QString info = root.filePath("Trash/info");
+        QVERIFY(QDir().mkpath(files + "/folder"));
+        QVERIFY(QDir().mkpath(info));
+        auto put = [](const QString &path, const QByteArray &bytes) {
+            QFile f(path);
+            return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+        };
+        QVERIFY(put(files + "/report", "first"));
+        QVERIFY(put(files + "/folder/report", "second"));
+        QVERIFY(put(info + "/report.trashinfo", "[Trash Info]\nPath=" + root.path().toUtf8() + "/A/report\n"));
+        QVERIFY(put(info + "/folder.trashinfo", "[Trash Info]\nPath=" + root.path().toUtf8() + "/B/folder\n"));
+        FilesWindow window;
+        window.openTab(files + "/folder");
+        window.show();
+        auto *view = window.findChildren<FolderView *>().last();
+        const auto restore = [&](const QString &path) {
+            view->selectPath(path);
+            QTRY_COMPARE(view->selectedPaths(), QStringList{path});
+            view->contextMenuRequested(QPoint(10, 10), true);
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            QVERIFY(menu);
+            for (auto *action : menu->actions()) {
+                if (action->text() == "Restore") {
+                    action->trigger();
+                    menu->close();
+                    return;
+                }
+            }
+            QFAIL("Restore action missing");
+        };
+        restore(files + "/folder/report");
+        QVERIFY(QFile::exists(root.filePath("B/folder/report")));
+        QVERIFY(QFile::exists(info + "/report.trashinfo"));
+        QVERIFY(QFile::exists(info + "/folder.trashinfo"));
+        view->setPath(files);
+        restore(files + "/report");
+        QVERIFY(QFile::exists(root.filePath("A/report")));
+        QVERIFY(!QFile::exists(info + "/report.trashinfo"));
+        QVERIFY(QFile::exists(info + "/folder.trashinfo"));
+    }
+
+
     void detailsOpenOnNavigationAndItemClick()
     {
         QTemporaryDir root;

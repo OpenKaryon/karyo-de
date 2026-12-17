@@ -132,6 +132,19 @@ private Q_SLOTS:
             : mutation == "new-child" ? QByteArray("more") : QByteArray("updated"));
         QVERIFY(!errors.isEmpty());
     }
+    void deletionReportsOnlySuccessfulEntries()
+    {
+        QTemporaryDir root;
+        const QString file = root.filePath("file");
+        put(file);
+        auto *job = FileJob::start(FileJob::Kind::Delete, {file, root.filePath("missing")});
+        QSignalSpy deleted(job, &FileJob::deleted);
+        QSignalSpy finished(job, &FileJob::finished);
+        QVERIFY(finished.wait(15000));
+        QCOMPARE(deleted.size(), 1);
+        QCOMPARE(deleted.first().first().toString(), file);
+        QCOMPARE(finished.first().first().toStringList().size(), 1);
+    }
     void movesAndDelete() {
         QTemporaryDir dir;
         const QString dest = dir.filePath("dest"); QVERIFY(QDir().mkpath(dest));
