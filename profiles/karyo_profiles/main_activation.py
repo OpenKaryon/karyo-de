@@ -81,8 +81,9 @@ def session_digest(common):
 
 
 def validate(value, module):
-    if (not isinstance(value, dict) or set(value) - {'rules_sha256'} != {'version', 'phase', 'module', 'users', 'files', 'common_sha256'}
+    if (not isinstance(value, dict) or set(value) - {'rules_sha256', 'include_families'} != {'version', 'phase', 'module', 'users', 'files', 'common_sha256'}
             or type(value['version']) is not int or value['version'] != 1 or value['module'] != str(module)
+            or type(value.get('include_families', False)) is not bool
             or value['phase'] not in ('installing', 'active', 'removing', 'inactive')
             or not isinstance(value['users'], list) or not 1 <= len(value['users']) <= 16
             or len(set(account_name(name) for name in value['users'])) != len(value['users'])
@@ -113,12 +114,15 @@ def module_ready(module):
     finally:os.close(directory)
 
 
-def policy_text(users):
-    return json.dumps({'version': 1, 'users': users}, sort_keys=True, separators=(',', ':')) + '\n'
+def policy_text(users, include_families=False):
+    policy = {'version': 1, 'users': users}
+    if include_families:
+        policy.update(version=2, include_families=True)
+    return json.dumps(policy, sort_keys=True, separators=(',', ':')) + '\n'
 
 
 def activate(operation, users, module, *, store=None, accounts=None, sessions=None,
-             command=None, pam=PAM, state=STATE, policy=POLICY, reviewed=None):
+             command=None, pam=PAM, state=STATE, policy=POLICY, reviewed=None, include_families=False):
     host_controller()
     if operation not in ('enable', 'disable'):raise ValueError('Unsupported main-login operation')
     store = ConfigStore() if store is None else store
@@ -170,10 +174,16 @@ def activate(operation, users, module, *, store=None, accounts=None, sessions=No
             for name, text in originals.items():
                 if text not in value['files'][name].values():
                     raise ValueError('LightDM PAM policy changed outside this activation')
-            expected = policy_text(list(selected))
+            previous = value.get('include_families', False)
+            extended = previous or (operation == 'enable' and include_families)
+            expected = policy_text(list(selected), extended)
+            accepted = {expected}
+            if previous != extended or value['phase'] == 'installing':
+                # Resume a one-way v1 upgrade across either atomic publication.
+                accepted.add(policy_text(list(selected)))
             try:
                 current = root_file(policy.name, dir_fd=policy_directory)
-                if current != expected:raise ValueError('Main-login policy changed outside this activation')
+                if current not in accepted:raise ValueError('Main-login policy changed outside this activation')
             except FileNotFoundError:current = None
             if operation == 'enable':
                 module_ready(module)
@@ -185,10 +195,11 @@ def activate(operation, users, module, *, store=None, accounts=None, sessions=No
                     raise ValueError('The common-session rules changed; review ordering before using '
                                      '--reviewed-common-sha256')
                 refresh = changed or 'rules_sha256' not in value
+                if extended:value['include_families'] = True
                 value.update(common_sha256=common_hash, rules_sha256=rules)
                 # Ordinary boot verifies an already active installation without
                 # rewriting PAM or policy. Only refresh the receipt if needed.
-                if (value['phase'] == 'active' and current == expected
+                if (value['phase'] == 'active' and previous == extended and current == expected
                         and all(originals[n] == value['files'][n]['installed'] for n in NAMES)):
                     if refresh:save(backup, value)
                     return {'main_login': 'active', 'users': list(selected)}
@@ -213,9 +224,12 @@ def main(module):
     parser.add_argument('operation', choices=('enable', 'disable'))
     parser.add_argument('users', nargs='*')
     parser.add_argument('--reviewed-common-sha256', dest='reviewed', metavar='DIGEST')
+    parser.add_argument('--include-families', action='store_true',
+                        help='Also manage independent owners from the workspace registry')
     args = parser.parse_args()
     try:
-        result = activate(args.operation, args.users, module, reviewed=args.reviewed)
+        result = activate(args.operation, args.users, module, reviewed=args.reviewed,
+                          include_families=args.include_families)
         print(json.dumps(result, sort_keys=True))
         return 0
     except (OSError, RuntimeError, ValueError) as error:

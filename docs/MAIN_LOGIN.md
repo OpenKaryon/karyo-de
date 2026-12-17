@@ -23,6 +23,14 @@ Replace `MAIN_ACCOUNT` with the actual existing main-account name; additional
 main accounts may be listed. This does not create accounts or change passwords.
 The administrator's existing runtime enablement controls physical forwarding.
 
+Distributions can append `--include-families` to the enable command.
+This adds the current roots of the workspace registry to the explicit selection
+at each login. Adding or removing a family takes effect on the next login.
+Children are never selected by this expansion. The opt-in persists in the
+receipt across reboot and reactivation. Upgrade the login tool and host together
+and restart the host before enabling this policy. Explicit-only installations
+retain their original version 1 policy.
+
 The main command saves an exact root-private activation receipt and original PAM
 content under `/var/lib/karyo/main_login`. It inserts only requisite `prepare`
 and `attach` session rules around LightDM's existing `common-session` include,

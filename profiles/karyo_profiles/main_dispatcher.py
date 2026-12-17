@@ -31,7 +31,7 @@ SERVICES = ("lightdm", "lightdm-autologin")
 MAGIC = 0x4b4e4554
 
 
-def managed_users(path=POLICY):
+def managed_users(path=POLICY, *, store=None):
     directory = None
     try:
         directory = trusted_directory(path.parent)
@@ -41,17 +41,27 @@ def managed_users(path=POLICY):
             raise PermissionError("Main-login policy must be a private root-owned file")
         from .dispatcher import unique_object
         value = json.loads(text, object_pairs_hook=unique_object)
-        if (not isinstance(value, dict) or set(value) != {"version", "users"}
-                or type(value["version"]) is not int or value["version"] != 1
+        if not isinstance(value, dict) or type(value.get("version")) is not int:
+            raise ValueError("Invalid main-login policy")
+        dynamic = value["version"] == 2
+        keys = {"version", "users", "include_families"} if dynamic else {"version", "users"}
+        if (set(value) != keys or value["version"] not in (1, 2)
+                or (dynamic and value["include_families"] is not True)
                 or not isinstance(value["users"], list) or not 1 <= len(value["users"]) <= 16):
             raise ValueError("Invalid main-login policy")
         users = tuple(account_name(name) for name in value["users"])
         if len(set(users)) != len(users):raise ValueError("Duplicate managed main account")
-        return users
     except FileNotFoundError:
         return ()
     finally:
         if directory is not None:os.close(directory)
+    if dynamic:
+        # Called with the ownership lock held. Resolve the current set on
+        # each prepare, including accounts created since the last boot.
+        if store is None:raise ValueError("Missing workspace registry")
+        owners = tuple(row[0] for row in store.ownership().families)
+        users = tuple(dict.fromkeys(users + owners))
+    return users
 
 
 def prepare_entry(registry, account, peer, accounts, sessions):
@@ -89,10 +99,11 @@ def prepare_entry(registry, account, peer, accounts, sessions):
 
 
 class MainDispatcher:
-    def __init__(self, registry, accounts, sessions, *, users=managed_users, prepare=prepare_entry,
+    def __init__(self, registry, accounts, sessions, *, users=None, prepare=prepare_entry,
                  program="/usr/sbin/lightdm", cgroup="/system.slice/lightdm.service", services=SERVICES):
         self.registry, self.accounts, self.sessions = registry, accounts, sessions
-        self.users, self.prepare = users, prepare
+        self.users = users if users is not None else lambda: managed_users(store=registry.store)
+        self.prepare = prepare
         # Only trusted local construction can substitute the native QA harness.
         self.program, self.cgroup, self.services = program, cgroup, services
 

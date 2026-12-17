@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from karyo_profiles import main_activation as activation
 from karyo_profiles.credentials import LocalAccount
 from karyo_profiles.model import Ownership
+from karyo_profiles.main_dispatcher import managed_users
 
 ORIGINAL = 'auth required pam_unix.so\n@include common-account\nsession required pam_limits.so\n@include common-session\n@include common-password\n'
 
@@ -98,6 +99,33 @@ class ActivationTest(unittest.TestCase):
         receipt.write_text(json.dumps(value))
         self.run_operation('enable')
         self.assertIn('rules_sha256', json.loads(receipt.read_text()))
+
+    def test_registered_main_accounts_follow_the_locked_family_registry(self):
+        def selected():
+            return managed_users(self.policy, store=self.store)
+        self.store.ownership = lambda: Ownership.parse('home desk1\nother desk2\n')
+        self.run_operation('enable')
+        self.assertEqual(selected(), ('home',))
+        self.run_operation('enable', include_families=True)
+        self.assertEqual(selected(), ('home', 'other'))
+        self.store.ownership = lambda: Ownership.parse('home desk1\nother desk2\nthird\n')
+        self.assertEqual(selected(), ('home', 'other', 'third'))
+        self.run_operation('enable', include_families=True)
+        self.store.ownership = lambda: Ownership.parse('home desk1\nthird\n')
+        self.assertEqual(selected(), ('home', 'third'))
+        self.run_operation('disable')
+        self.assertEqual(selected(), ())
+
+    def test_family_upgrade_recovers_when_policy_publication_is_interrupted(self):
+        self.run_operation('enable')
+        write = activation.atomic_write
+        def interrupted(directory, name, data, **options):
+            if name == 'main_login.conf':raise RuntimeError('interrupted')
+            write(directory, name, data, **options)
+        with patch.object(activation, 'atomic_write', side_effect=interrupted):
+            with self.assertRaises(RuntimeError):self.run_operation('enable', include_families=True)
+        self.run_operation('enable', include_families=True)
+        self.assertTrue(json.loads(self.policy.read_text())['include_families'])
 
     def test_interrupted_install_replays_only_recorded_targets(self):
         original_write = activation.atomic_write
