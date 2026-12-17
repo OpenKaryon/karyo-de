@@ -371,7 +371,8 @@ bool Buffer::writeCache(const QString &dir) const
     const QString textPath = dir + QStringLiteral("/text.txt");
     if (isModified() || m_path.isEmpty()) {
         QSaveFile text(textPath);
-        if (!text.open(QIODevice::WriteOnly) || text.write(m_shadow.toUtf8()) < 0 || !text.commit())
+        const QByteArray bytes = m_shadow.toUtf8();
+        if (!text.open(QIODevice::WriteOnly) || text.write(bytes) != bytes.size() || !text.commit())
             return false;
     } else {
         QFile::remove(textPath);
@@ -387,7 +388,7 @@ bool Buffer::writeCache(const QString &dir) const
         for (const Edit &edit : step.edits)
             out << qint32(edit.position) << edit.removed << edit.inserted;
     }
-    return file.commit();
+    return out.status() == QDataStream::Ok && file.commit();
 }
 
 bool Buffer::readCache(const QString &dir, const QString &path, QString *error)

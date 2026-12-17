@@ -117,6 +117,102 @@ private Q_SLOTS:
         QCOMPARE(QString::fromUtf8(saved.readAll()), buffer->text());
         window.close();
     }
+    void failedRecoveryWriteKeepsTheWindowAndRetries_data()
+    {
+        QTest::addColumn<QString>("blocked");
+        QTest::newRow("buffers") << QStringLiteral("buffers");
+        QTest::newRow("session") << QStringLiteral("session.json");
+    }
+    void failedRecoveryWriteKeepsTheWindowAndRetries()
+    {
+        QFETCH(QString, blocked);
+        QTemporaryDir root;
+        const QString data = dataDir(root);
+        const QString path = data + "/" + blocked;
+        if (blocked == "buffers")
+            write(path, "occupied");
+        else
+            QVERIFY(QDir().mkpath(path));
+        EditorWindow window;
+        window.newUntitled();
+        window.show();
+        auto *buffer = window.findChild<Buffer *>();
+        QVERIFY(buffer);
+        QTextCursor(buffer->document()).insertText("draft to retain");
+        QTimer dismiss;
+        dismiss.setSingleShot(true);
+        connect(&dismiss, &QTimer::timeout, &window, [] {
+            if (auto *modal = QApplication::activeModalWidget())
+                modal->close();
+        });
+        dismiss.start(0);
+        QVERIFY(!window.close());
+        QVERIFY(window.isVisible());
+        QCOMPARE(buffer->text(), QString("draft to retain"));
+        if (blocked == "buffers") {
+            QVERIFY(!QFile::exists(data + "/session.json"));
+            QVERIFY(QFile::remove(path));
+        } else {
+            QVERIFY(QDir().rmdir(path));
+        }
+        QVERIFY(window.close());
+        EditorWindow next;
+        QVERIFY(next.restoreSession());
+        QCOMPARE(next.findChildren<Buffer *>().size(), 1);
+        QCOMPARE(next.findChild<Buffer *>()->text(), QString("draft to retain"));
+        QVERIFY(next.close());
+    }
+
+    void continuousTypingStillCheckpoints()
+    {
+        QTemporaryDir root;
+        const QString data = dataDir(root);
+        EditorWindow window;
+        window.newUntitled();
+        auto *buffer = window.findChild<Buffer *>();
+        QVERIFY(buffer);
+        QTextCursor cursor(buffer->document());
+        for (int i = 0; i < 12 && !QFile::exists(data + "/session.json"); ++i) {
+            cursor.insertText("x");
+            QTest::qWait(150);
+        }
+        QVERIFY(QFile::exists(data + "/session.json"));
+        QVERIFY(window.close());
+    }
+
+    void failedIndexPreservesLastPublishedDraft()
+    {
+        QTemporaryDir root;
+        const QString data = dataDir(root);
+        EditorWindow window;
+        window.newUntitled();
+        auto *buffer = window.findChild<Buffer *>();
+        QVERIFY(buffer);
+        QTextCursor cursor(buffer->document());
+        cursor.insertText("before");
+        const QString index = data + "/session.json";
+        QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(index), 3500);
+        QVERIFY(QFile::rename(index, index + ".previous"));
+        QVERIFY(QDir().mkdir(index));
+        cursor.insertText(" after");
+        QTimer::singleShot(0, &window, [] {
+            if (auto *modal = QApplication::activeModalWidget())
+                modal->close();
+        });
+        QVERIFY(!window.close());
+        QVERIFY(QDir().rmdir(index));
+        QVERIFY(QFile::rename(index + ".previous", index));
+        {
+            EditorWindow previous;
+            QVERIFY(previous.restoreSession());
+            QCOMPARE(previous.findChild<Buffer *>()->text(), QString("before"));
+        }
+        QVERIFY(window.close());
+        EditorWindow next;
+        QVERIFY(next.restoreSession());
+        QCOMPARE(next.findChild<Buffer *>()->text(), QString("before after"));
+    }
+
     void legacyUnsavedTabsSurvivePublicIdentity()
     {
         QTemporaryDir root;

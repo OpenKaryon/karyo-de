@@ -58,6 +58,22 @@
   <context>
     <name>EditorWindow</name>
     <message>
+      <source>Could not back up your tabs. Check available disk space.</source>
+      <translation>Не удалось сохранить копии вкладок. Проверьте свободное место на диске.</translation>
+    </message>
+    <message>
+      <source>Retry</source>
+      <translation>Повторить</translation>
+    </message>
+    <message>
+      <source>Could not save your session</source>
+      <translation>Не удалось сохранить сеанс</translation>
+    </message>
+    <message>
+      <source>Your tabs could not be backed up. Free up disk space and retry, or save the current tab separately.</source>
+      <translation>Не удалось сохранить копии вкладок. Освободите место и повторите попытку или сохраните текущую вкладку отдельно.</translation>
+    </message>
+    <message>
       <source>Run with Snakemake</source>
       <translation>Запустить в Snakemake</translation>
     </message>

@@ -8,6 +8,7 @@
 
 #include <karyo/ui/window.h>
 
+#include <QHash>
 #include <QSet>
 
 class Buffer;
@@ -74,10 +75,9 @@ private:
     void updateRun();
 
     QString dataDir() const;
-    QString cacheDir(Buffer *buffer) const;
     void scheduleCache(Buffer *buffer);
-    void writeCaches();
-    void writeSession(bool clean);
+    void checkpoint();
+    bool writeSession(bool clean);
 
     Karyo::Ui::TitleTabs *m_tabs;
     QStackedWidget *m_stack;
@@ -101,6 +101,8 @@ private:
 
     QTimer *m_cacheTimer;
     QSet<Buffer *> m_dirty;
+    QHash<Buffer *, QString> m_cacheIds;
+    QSet<QString> m_closedCaches;
     bool m_wrap = false;
     qreal m_fontPixels = 14.5;
 };

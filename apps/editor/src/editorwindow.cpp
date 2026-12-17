@@ -40,6 +40,9 @@
 #include <QStandardPaths>
 #include <QTextBlock>
 #include <QTimer>
+#include <QTemporaryDir>
+#include <memory>
+#include <vector>
 #include <QUuid>
 #include <QVBoxLayout>
 
@@ -480,10 +483,7 @@ EditorWindow::EditorWindow(QWidget *parent)
 
     m_cacheTimer->setSingleShot(true);
     m_cacheTimer->setInterval(1000);
-    connect(m_cacheTimer, &QTimer::timeout, this, [this] {
-        writeCaches();
-        writeSession(false);
-    });
+    connect(m_cacheTimer, &QTimer::timeout, this, &EditorWindow::checkpoint);
     resizeToFit({1360, 860});
 }
 
@@ -660,7 +660,8 @@ void EditorWindow::showPage(int index)
     updateStatus();
     updateRun();
     checkDisk(page);
-    m_cacheTimer->start();
+    if (!m_cacheTimer->isActive())
+        m_cacheTimer->start();
 }
 
 void EditorWindow::newUntitled()
@@ -744,7 +745,8 @@ bool EditorWindow::closeTab(int index)
         }
     }
     m_dirty.remove(buffer);
-    QDir(cacheDir(buffer)).removeRecursively();
+    m_closedCaches.insert(m_cacheIds.value(buffer, buffer->id()));
+    m_cacheIds.remove(buffer);
     // The list goes first: removeTab reports the new current tab at once.
     m_pages.removeAt(index);
     m_stack->removeWidget(page);
@@ -753,7 +755,7 @@ bool EditorWindow::closeTab(int index)
     buffer->deleteLater();
     if (m_pages.isEmpty())
         newUntitled();
-    writeSession(false);
+    checkpoint();
     return true;
 }
 
@@ -868,7 +870,8 @@ void EditorWindow::setLanguage(EditorPage *page, Language language)
     updateTab(page);
     updateStatus();
     updateRun();
-    m_cacheTimer->start();
+    if (!m_cacheTimer->isActive())
+        m_cacheTimer->start();
 }
 
 void EditorWindow::showFind(bool replace)
@@ -1078,30 +1081,44 @@ QString EditorWindow::dataDir() const
     return dir;
 }
 
-QString EditorWindow::cacheDir(Buffer *buffer) const
-{
-    return dataDir() + QStringLiteral("/buffers/") + buffer->id();
-}
-
 void EditorWindow::scheduleCache(Buffer *buffer)
 {
     m_dirty.insert(buffer);
-    m_cacheTimer->start();
+    // Bound the time without a checkpoint even during continuous typing.
+    if (!m_cacheTimer->isActive())
+        m_cacheTimer->start();
 }
 
-void EditorWindow::writeCaches()
+void EditorWindow::checkpoint()
 {
-    for (Buffer *buffer : std::as_const(m_dirty))
-        buffer->writeCache(cacheDir(buffer));
-    m_dirty.clear();
+    if (!writeSession(false) && current()) {
+        current()->banner->showNotice(tr("Could not back up your tabs. Check available disk space."),
+            tr("Retry"), [this] { m_cacheTimer->start(); }, tr("Dismiss"), [] {});
+    }
 }
 
-void EditorWindow::writeSession(bool clean)
+bool EditorWindow::writeSession(bool clean)
 {
+    // Each dirty buffer gets a new directory. The old session must remain
+    // readable even if a later buffer or the index itself fails to commit.
+    const QString base = dataDir() + QStringLiteral("/buffers/");
+    auto ids = m_cacheIds;
+    auto obsolete = m_closedCaches;
+    std::vector<std::unique_ptr<QTemporaryDir>> pending;
+    if (!m_dirty.isEmpty() && !QDir().mkpath(base))
+        return false;
+    for (Buffer *buffer : std::as_const(m_dirty)) {
+        auto folder = std::make_unique<QTemporaryDir>(base + QStringLiteral("draft-XXXXXX"));
+        if (!folder->isValid() || !buffer->writeCache(folder->path()))
+            return false;
+        obsolete.insert(ids.value(buffer, buffer->id()));
+        ids.insert(buffer, QFileInfo(folder->path()).fileName());
+        pending.push_back(std::move(folder));
+    }
     QJsonArray tabs;
     for (EditorPage *page : std::as_const(m_pages)) {
         QJsonObject tab;
-        tab.insert(QStringLiteral("id"), page->buffer->id());
+        tab.insert(QStringLiteral("id"), ids.value(page->buffer, page->buffer->id()));
         tab.insert(QStringLiteral("path"), page->buffer->path());
         tab.insert(QStringLiteral("untitled"), page->buffer->untitledNumber());
         if (page->languageChosen)
@@ -1117,10 +1134,23 @@ void EditorWindow::writeSession(bool clean)
     root.insert(QStringLiteral("current"), m_tabs->currentIndex());
     root.insert(QStringLiteral("tabs"), tabs);
     QSaveFile file(dataDir() + QStringLiteral("/session.json"));
-    if (file.open(QIODevice::WriteOnly)) {
-        file.write(QJsonDocument(root).toJson());
-        file.commit();
+    const QByteArray bytes = QJsonDocument(root).toJson();
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+        return false;
+    for (auto &folder : pending)
+        folder->setAutoRemove(false);
+    m_cacheIds = ids;
+    m_dirty.clear();
+    m_closedCaches.clear();
+    for (const QString &id : std::as_const(obsolete)) {
+        const QString path = base + id;
+        if (QFileInfo(path).isSymLink())
+            continue;
+        QFile::remove(path + QStringLiteral("/text.txt"));
+        QFile::remove(path + QStringLiteral("/history.bin"));
+        QDir().rmdir(path);
     }
+    return true;
 }
 
 bool EditorWindow::restoreSession()
@@ -1201,9 +1231,21 @@ bool EditorWindow::restoreSession()
 
 void EditorWindow::closeEvent(QCloseEvent *event)
 {
-    // Nothing to ask: every tab, saved or not, waits for the next start.
-    writeCaches();
-    writeSession(true);
+    m_cacheTimer->stop();
+    while (!writeSession(true)) {
+        event->ignore();
+        QMessageBox box(QMessageBox::Warning, tr("Could not save your session"),
+                        tr("Your tabs could not be backed up. Free up disk space and retry, or save the current tab separately."),
+                        QMessageBox::Retry | QMessageBox::Cancel, this);
+        auto *copy = box.addButton(tr("Save as"), QMessageBox::ActionRole);
+        box.setDefaultButton(QMessageBox::Cancel);
+        box.exec();
+        if (box.clickedButton() == box.button(QMessageBox::Retry))
+            continue;
+        if (box.clickedButton() == copy)
+            saveAs(current());
+        return;
+    }
     event->accept();
 }
 
