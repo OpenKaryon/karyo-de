@@ -10,7 +10,7 @@ from .consoles import reserve_console
 from .credentials import LocalAccounts
 from .graphical import GraphicalIdentity,GraphicalSession,GraphicalRetained
 from .journal import JournalRetained
-from .journal_dns import JournalDNS,recover_profiles,unit_receipt
+from .journal_dns import JournalDNS,recover_profiles
 from .journal_network import JournalNetwork,restore_network,offline
 from .optional_provider import restore_optional,restore_offline_services
 from .runtime_services import refresh_network_service, restore_network_service, retire_network_service
@@ -426,6 +426,9 @@ class SessionRegistry:
         self.journal,self.store=journal,store
         self.profiles={}
         self.deferred=set()
+        # Only the in-process supervisor supplies launch inputs. Never
+        # reconstruct them from a journal, seat request or user environment.
+        self.chain_plans = {}
         self.chain_retry = {}
         self.returned=set()
         self.network_watch=None

@@ -45,7 +45,7 @@ class ChainController:
         self._retained = False
         self._assignment = self._pending_exit = None
         self._dns_required = False
-        self._dns_probe = None
+        self._dns_probe = self._dns_revision = None
 
     def install(self):
         """Install both empty tables before enabling links or starting processes."""
@@ -63,6 +63,28 @@ class ChainController:
         """A blocked path is safe for login. An unowned one is not."""
         with self._lock:
             self._require_active()
+
+    def session_path(self, policy, probe):
+        """Observe the transport and resolver generations without issuing permits.
+
+        Even a closed path is usable for local applications. Do not equate
+        a retained graph or a stale DNS process with a live workspace.
+        """
+        with self._lock:
+            self._require_active()
+            path = self._carrier.path
+            observed, revision = self._dns_probe, self._dns_revision
+            if (path.policy != policy or not self._dns_required or observed is None
+                    or observed != probe):
+                return None
+        if observed() is not True:
+            return None
+        with self._lock:
+            self._require_active()
+            if (self._carrier.path is path and self._dns_probe is observed
+                    and self._dns_revision is revision):
+                return path, revision
+            return None
 
     def _withdraw_exit(self):
         self._ticket = self._assignment = self._pending_exit = None
@@ -122,6 +144,7 @@ class ChainController:
             self._withdraw_exit()
             self._dns_required = True
             self._dns_probe = probe
+            self._dns_revision = object()
 
     def _require_active(self):
         if self._retained or not self._ready:

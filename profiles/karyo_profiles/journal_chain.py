@@ -80,11 +80,23 @@ class JournalChainNetwork(JournalNetwork):
     """Use the ordinary login and account preflight for a forwarding-only owner."""
 
     @staticmethod
+    def _check_policy(settings):
+        if settings.vpn_chain is None:
+            raise PermissionError("Missing protected gateway policy")
+
+    @staticmethod
     def _allocate(store, spec, command):
         return ChainUplink(store, spec, command)
 
     def attach(self, policy, nets, endpoints, *, uid=None, mark=None):
         before = self.journal.record(self.token)
+        store = self.network.store
+        if not store._locked:
+            raise PermissionError("Gateway attachment requires the configuration lock")
+        configured = store.settings(before['account']['name'])
+        self._check_policy(configured)
+        if configured.vpn_chain != policy:
+            raise PermissionError("The gateway policy changed before attachment")
         if 'vpn_chain' in before or before['network'] != receipt(self.network):
             raise JournalRetained('Expected an unused captured upstream')
         creating = dict(before, vpn_chain={'pending': 'create', 'proof': None})

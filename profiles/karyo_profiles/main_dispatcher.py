@@ -72,7 +72,8 @@ def prepare_entry(registry, account, peer, accounts, sessions):
     supported_resolver_layout()
     program_identity('/usr/sbin/NetworkManager');policy_loader_ready()
 
-    registry.store.settings(account.name)  # Validate retained configuration before allocating resources.
+    if registry.store.settings(account.name).vpn_chain is not None:
+        raise PermissionError("The main login requires its configured VPN chain")
     command = NetworkCommand()
     seed = initial_seed(command, physical=discover_underlay, dns=discover_dns)
     network = dns = service = policy = provider = None

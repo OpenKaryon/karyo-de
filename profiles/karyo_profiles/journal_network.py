@@ -40,6 +40,11 @@ class JournalNetwork:
         self.journal, self.network = journal, network
         self.token = network.spec.token
 
+    @staticmethod
+    def _check_policy(settings):
+        if settings.vpn_chain is not None:
+            raise PermissionError("An ordinary network cannot serve a protected VPN chain")
+
     @classmethod
     def start(cls, journal, store, account, source, *, accounts=None, sessions=None, command=None):
         if not store._locked:
@@ -56,6 +61,7 @@ class JournalNetwork:
         if ((expiry is not None and expiry <= int(time.time() // 86400))
                 or not hashed or hashed.startswith(("!", "*"))):
             raise PermissionError("The journal desktop is locked or expired")
+        cls._check_policy(store.settings(account.name))
         token = journal.begin(account, source)
         return cls._create(journal, store, account, token, command)
 
@@ -79,6 +85,7 @@ class JournalNetwork:
         if ((expiry is not None and expiry <= int(time.time() // 86400))
                 or not hashed or hashed.startswith(("!", "*"))):
             raise PermissionError("The main desktop account is locked or expired")
+        cls._check_policy(store.settings(account.name))
         token = journal.begin_main(account)
         lease = cls._create(journal, store, account, token, command)
         try:

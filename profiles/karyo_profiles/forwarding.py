@@ -163,6 +163,27 @@ class ProfileForwarding:
         self.route_snapshot = current
         self.uncertain = False
 
+    def _chain_boundary(self):
+        from .vpn_chain_uplink import ChainUplink
+        if not isinstance(self.network, ChainUplink):
+            return ''
+        # A more specific route can change the next hop without changing
+        # the device name. Check the actual route and translated source
+        # for every packet, including established connections.
+        port = self.network.indices[0]
+        link = self.physical
+        if type(port) is not int or port <= 1 or link.index <= 1 or port == link.index:
+            raise NetworkError("Invalid forwarding link identity")
+        return (' chain local_input { type filter hook input priority -10; policy accept;\n'
+                f'  meta iif {port} drop\n'
+                ' }\n'
+                ' chain boundary { type filter hook postrouting priority 110; policy accept;\n'
+                f'  meta iif {port} meta oif {link.index} rt ip nexthop {link.gateway} '
+                f'ip saddr {link.address} accept\n'
+                f'  meta iif {port} drop\n'
+                f'  meta oif {port} meta iif != {link.index} drop\n'
+                ' }\n')
+
     def _script(self):
         # All interpolations are canonical addresses or validated native names;
         # JSON quoting also makes nft string boundaries explicit. No shell.
@@ -182,10 +203,12 @@ class ProfileForwarding:
                 ' }\n'
                 ' chain source_nat { type nat hook postrouting priority 100; policy accept;\n'
                 f'  iifname {host} oifname {device} ip saddr {guest} masquerade\n'
-                ' }\n}\n').encode("ascii")
+                ' }\n' + self._chain_boundary() + '}\n').encode("ascii")
 
     def replacement_script(self, *, paused=False):
         """Replace owned chain rules atomically, retaining table/chain identities."""
+        if self._chain_boundary():
+            raise NetworkError("A protected forwarding lease cannot use ordinary route refresh")
         if paused:
             host, comment = map(json.dumps, (self.network.spec.interface,
                                              self.network.spec.alias + ':refresh'))

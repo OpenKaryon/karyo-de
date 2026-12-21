@@ -37,8 +37,10 @@ SESSIONS = SimpleNamespace(get=lambda name: SOURCE, owners=lambda uid: ())
 
 def _controller(store, channel, port, interrupt):
     with RuntimeJournal() as journal, store.locked():
-        lease = JournalChainNetwork.start(journal, store, CHILD, SOURCE, accounts=ACCOUNTS, sessions=SESSIONS)
+        from karyo_profiles.model import DesktopSettings
         policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-exit', 'direct-inner-only')
+        store.save_settings(CHILD.name, DesktopSettings(vpn='chain', vpn_chain=policy))
+        lease = JournalChainNetwork.start(journal, store, CHILD, SOURCE, accounts=ACCOUNTS, sessions=SESSIONS)
         nets = ChainSubnets(*(IPv4Network(f'10.20.{n}.0/30') for n in range(1, 5)))
         target = lease.network.spec.host
         owner, path = lease.attach(policy, nets, (('udp', IPv4Address(target), port),), mark=45678)

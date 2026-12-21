@@ -65,6 +65,12 @@ class ExistingSwitcher:
             raise SessionError("The selected desktop has ambiguous graphical sessions")
         return found[0]
 
+    def _destination_guard(self, account, settings, destination):
+        # Only the lifetime registry can recognize an isolated application login.
+        if settings.vpn_chain is not None:
+            raise ProviderUnavailable()
+        return None
+
     def switch(self, caller, target, *, reauthorize=None):
         account_name(target)
         # Share provisioning/password synchronization's lock: expired pending
@@ -88,9 +94,12 @@ class ExistingSwitcher:
             values = self.sessions.all()
             source = self.single(values, caller, active=True)
             destination = self.single(values, selected)
+            guard = self._destination_guard(selected, target_policy, destination)
             if self.identity(source) == self.identity(destination):
                 if reauthorize is not None and reauthorize() != caller:
                     raise PermissionError("The privileged desktop peer changed during selection")
+                if guard is not None:
+                    guard()
                 return {"user": selected.name, "vt": destination.vt, "changed": False}
             if destination.active or destination.vt == source.vt:
                 raise SessionError("Another desktop unexpectedly owns the active seat")
@@ -110,6 +119,8 @@ class ExistingSwitcher:
                 raise SessionError("Desktop lock readiness changed before activation")
             if reauthorize is not None and reauthorize() != caller:
                 raise PermissionError("The privileged desktop peer changed before activation")
+            if guard is not None:
+                guard()
             self.sessions.activate(destination.id, timeout=self.remaining(deadline))
             # A successful method call is not proof the VT actually changed.
             while True:

@@ -29,7 +29,9 @@ FROM toolchain AS desktopbuild
 COPY . /src
 RUN cmake -GNinja -S /src -B /build -DCMAKE_INSTALL_PREFIX=/usr \
       -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O0 -DNDEBUG" \
-      -DBUILD_TESTING=OFF -DKARYO_BUILD_APPS=OFF -DKARYO_BUILD_PROFILE_LOGIN=OFF \
+      -DBUILD_TESTING=ON -DKARYO_BUILD_APPS=OFF -DKARYO_BUILD_PROFILE_LOGIN=OFF \
+    && cmake --build /build --parallel 2 --target karyo-desktop-accounts-test \
+    && ctest --test-dir /build --no-tests=error --output-on-failure -R '^desktop-account-discovery$' \
     && cmake --build /build --parallel 2 --target karyo-shell karyo-lock karyo-style-plugin \
     && for component in session shell lock style fonts; do \
         DESTDIR=/stage cmake --install /build --component "$component-runtime" || exit 1; done

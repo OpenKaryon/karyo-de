@@ -105,6 +105,18 @@ class ProvisionTest(unittest.TestCase):
                     protection='separate', password='test-only-password', home_encryption='fscrypt')
         self.assertNotIn('lab', self.backend.accounts.users)
 
+    def test_child_chain_is_saved_before_account_activation(self):
+        from karyo_profiles.vpn_chain import ChainPolicy
+        policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-group')
+        # The fixture backend checks the persisted settings inside activate().
+        self.provision.add(1000, "Lab", name="lab", vpn_chain=policy)
+        self.assertEqual(self.store.settings("lab").vpn_chain, policy)
+        self.assertIsNone(self.store.settings("main").vpn_chain)
+        self.assertIsNone(self.store.settings("work").vpn_chain)
+        with self.assertRaises(ValueError):
+            self.provision.add(1000, "Other", name="bad", vpn_chain={})
+        self.assertNotIn("bad", self.backend.accounts.users)
+
     def test_child_creates_a_sibling_and_inherits_only_main_policy(self):
         result = self.provision.add(1001, "Тестовая среда", name="labqa", protection="home")
         self.assertEqual(result.name, "labqa")

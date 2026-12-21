@@ -311,6 +311,9 @@ def main():
         link.detach()
         link.close()
         neighbor.verify()
+    with store.locked():
+        from karyo_profiles.model import DesktopSettings
+        store.save_settings(LocalAccounts().by_uid(1003).name, DesktopSettings(vpn='chain', vpn_chain=policy))
     crash(store, policy, nets)
     crash(store, policy, nets, prepared_child)
     with store.locked():

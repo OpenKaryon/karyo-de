@@ -15,7 +15,7 @@ from karyo_profiles.credentials import LocalAccount
 from karyo_profiles.journal import JournalRetained,RuntimeJournal
 from karyo_profiles.journal_network import JournalNetwork,recover_networks
 from karyo_profiles.logind import Session
-from karyo_profiles.model import Ownership
+from karyo_profiles.model import DesktopSettings, Ownership
 from test_networks import Kernel,Lease
 
 HOME=LocalAccount("home",1001,1001,"/home/home","/bin/bash")
@@ -163,6 +163,7 @@ class NetworkJournalTest(JournalFixture,unittest.TestCase):
         super().setUp()
         self.kernels=[];self.leases=[]
         self.store=Mock();self.store._locked=True
+        self.store.settings.return_value = DesktopSettings()
         self.store.locked.side_effect=lambda:contextlib.nullcontext(self.store)
         self.store.ownership.return_value=Ownership.parse("home work labqa\n")
         self.accounts=Mock();self.accounts.by_uid.side_effect=lambda uid:{1001:HOME,1002:WORK,1003:replace(WORK,name="labqa",uid=1003)}[uid]
@@ -200,6 +201,20 @@ class NetworkJournalTest(JournalFixture,unittest.TestCase):
     def recover(self):recover_networks(self.journal,self.store,accounts=self.accounts,sessions=self.sessions)
     def crash(self):self.release_fds();self.reopen()
     def deletes(self):return [call for call in self.current.calls if "delete" in call]
+
+    def test_chain_requires_matching_network_type_before_journal_intent(self):
+        from karyo_profiles.journal_chain import JournalChainNetwork
+        from karyo_profiles.vpn_chain import ChainPolicy
+        with self.assertRaises(PermissionError):
+            JournalChainNetwork.start(self.journal, self.store, WORK, SOURCE,
+                                      accounts=self.accounts, sessions=self.sessions)
+        chain = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-group')
+        self.store.settings.return_value = DesktopSettings(vpn='chain', vpn_chain=chain)
+        for start in (self.start, self.prepare_main):
+            with self.assertRaises(PermissionError):
+                start()
+        self.assertEqual(self.journal.snapshot()["profiles"], [])
+        self.assertIsNone(self.current)
 
     def test_write_ahead_create_capture_remove_and_clear(self):
         lease=self.start();record=self.journal.record(lease.token)

@@ -45,7 +45,9 @@ class ReturnAfterExit:
             candidates=[r for r in self.sessions.all() if r.name==home and r.uid==account.uid]
             if len(candidates)>1:raise SessionError("The Home return session is ambiguous")
             greeter=False
-            if candidates and self.eligible(account):target=candidates[0]
+            # A guarded main login cannot be admitted from logind alone.
+            if candidates and self.eligible(account) and self.store.settings(home).vpn_chain is None:
+                target=candidates[0]
             else:
                 candidates=self.sessions.greeters()
                 if len(candidates)!=1:raise SessionError("A unique native Home or greeter is required for return")

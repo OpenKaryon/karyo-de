@@ -91,6 +91,13 @@ class ReturnTest(unittest.TestCase):
         self.store.settings.return_value=DesktopSettings(password="home")
         self.run_return();self.assertEqual(self.calls,[("lock","h1"),("activate","h1")])
 
+    def test_guarded_main_login_without_a_live_admission_uses_the_greeter(self):
+        from karyo_profiles.vpn_chain import ChainPolicy
+        policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-group')
+        self.store.settings.return_value = DesktopSettings(vpn='chain', vpn_chain=policy)
+        self.assertTrue(self.run_return()['greeter'])
+        self.assertEqual(self.calls, [('activate', 'g1')])
+
     def test_missing_home_uses_verified_native_greeter_without_a_fixed_console(self):
         self.sessions.all.return_value=[];self.sessions.all.side_effect=None
         result=self.run_return();self.assertTrue(result["greeter"]);self.assertEqual(result["vt"],4)

@@ -42,7 +42,8 @@ DesktopSettings DesktopSettings::parse(const QString &text)
     const QHash<QString, QSet<QString>> allowed {
         { QStringLiteral("PASSWORD"),
             { QStringLiteral("none"), QStringLiteral("home"), QStringLiteral("separate") } },
-        { QStringLiteral("VPN"), { QStringLiteral("none") } },
+        { QStringLiteral("VPN"), { QStringLiteral("none"), QStringLiteral("chain") } },
+        { QStringLiteral("VPN_OUTER_LOSS"), { QStringLiteral("block"), QStringLiteral("direct-inner-only") } },
         { QStringLiteral("WORKSTATION"), { QStringLiteral("yes"), QStringLiteral("no") } },
         { QStringLiteral("HOME_ENCRYPTION"), { QStringLiteral("none"), QStringLiteral("fscrypt") } },
         { QStringLiteral("ON_LEAVE"), { QStringLiteral("keep"), QStringLiteral("close") } }
@@ -64,7 +65,13 @@ DesktopSettings DesktopSettings::parse(const QString &text)
             values.insert(key, value);
             continue;
         }
-        if (separator < 0 || values.contains(key) || !allowed.value(key).contains(value))
+        static const QRegularExpression declaration(
+            QStringLiteral("\\A[a-z][a-z0-9]*(?:\\.[A-Za-z][A-Za-z0-9_-]*){2,7}\\z"));
+        static const QRegularExpression group(QStringLiteral("\\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\\z"));
+        const bool chainField = ((key == QLatin1String("VPN_OUTER") || key == QLatin1String("VPN_INNER"))
+                && value.size() <= 160 && declaration.match(value).hasMatch())
+            || (key == QLatin1String("VPN_EXIT_GROUP") && group.match(value).hasMatch());
+        if (separator < 0 || values.contains(key) || (!chainField && !allowed.value(key).contains(value)))
         {
             result.m_valid = false;
             return result;
@@ -73,6 +80,20 @@ DesktopSettings DesktopSettings::parse(const QString &text)
     }
     result.m_password = values.value(QStringLiteral("PASSWORD"), QStringLiteral("none"));
     result.m_vpn = values.value(QStringLiteral("VPN"), QStringLiteral("none"));
+    const auto outer = values.value(QStringLiteral("VPN_OUTER"));
+    const auto inner = values.value(QStringLiteral("VPN_INNER"));
+    result.m_vpnExitGroup = values.value(QStringLiteral("VPN_EXIT_GROUP"));
+    result.m_vpnOuterLoss = values.value(QStringLiteral("VPN_OUTER_LOSS"));
+    if (result.m_vpn == QLatin1String("chain"))
+    {
+        if (outer.isEmpty() || inner.isEmpty() || outer == inner || result.m_vpnExitGroup.isEmpty())
+            result.m_valid = false;
+        if (result.m_vpnOuterLoss.isEmpty())
+            result.m_vpnOuterLoss = QStringLiteral("block");
+    }
+    else if (!outer.isEmpty() || !inner.isEmpty() || !result.m_vpnExitGroup.isEmpty()
+        || !result.m_vpnOuterLoss.isEmpty())
+        result.m_valid = false;
     result.m_workstation = values.value(QStringLiteral("WORKSTATION")) == QLatin1String("yes");
     result.m_applicationRole = values.value(QStringLiteral("APPLICATION_ROLE"));
     result.m_homeEncryption = values.value(QStringLiteral("HOME_ENCRYPTION"), QStringLiteral("none"));

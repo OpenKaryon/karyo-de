@@ -6,7 +6,11 @@ import os
 from pathlib import Path
 import re
 import stat
+from typing import TYPE_CHECKING
 import unicodedata
+
+if TYPE_CHECKING:
+    from .vpn_chain import ChainPolicy
 
 CONFIG = Path("/etc/karyo/desktops.conf")
 LEGACY_CONFIG = Path("/etc/openkaryon/desktops.conf")
@@ -138,15 +142,22 @@ class DesktopSettings:
     home_encryption: str = "none"
     on_leave: str = "keep"
     application_role: str = ""
+    vpn_chain: "ChainPolicy | None" = None
 
     def __post_init__(self):
         if (not isinstance(self.password, str) or self.password not in {"none", "home", "separate"}
-                or not isinstance(self.vpn, str) or self.vpn not in {"none"}
+                or not isinstance(self.vpn, str) or self.vpn not in {"none", "chain"}
                 or type(self.workstation) is not bool
                 or not isinstance(self.home_encryption, str) or self.home_encryption not in {"none", "fscrypt"}
                 or not isinstance(self.on_leave, str) or self.on_leave not in {"keep", "close"}
                 or (self.home_encryption != "none" and self.password != "separate")):
             raise ValueError("Invalid desktop protection, VPN or workstation policy")
+        if self.vpn == "chain":
+            from .vpn_chain import ChainPolicy
+            if type(self.vpn_chain) is not ChainPolicy:
+                raise ValueError("Missing workspace VPN chain policy")
+        elif self.vpn_chain is not None:
+            raise ValueError("Unexpected VPN chain on an ordinary workspace")
         if self.application_role:
             application_role(self.application_role)
         elif self.application_role != "":
@@ -155,7 +166,9 @@ class DesktopSettings:
     @classmethod
     def parse(cls, text):
         values = {}
-        allowed = {"PASSWORD": {"none", "home", "separate"}, "VPN": {"none"},
+        chain_fields = {"VPN_OUTER": "outer", "VPN_INNER": "inner",
+                        "VPN_EXIT_GROUP": "exit_group", "VPN_OUTER_LOSS": "outer_loss"}
+        allowed = {"PASSWORD": {"none", "home", "separate"}, "VPN": {"none", "chain"},
                    "WORKSTATION": {"yes", "no"},
                    "HOME_ENCRYPTION": {"none", "fscrypt"}, "ON_LEAVE": {"keep", "close"}}
         for line in bounded_text(text).splitlines():
@@ -166,16 +179,23 @@ class DesktopSettings:
             key, value = key.strip(), value.strip()
             if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
                 value = value[1:-1]
+            if key in chain_fields and separator and key not in values:
+                values[key] = value
+                continue
             if key == "APPLICATION_ROLE" and separator and key not in values:
                 values[key] = application_role(value)
                 continue
             if not separator or key in values or key not in allowed or value not in allowed[key]:
                 raise ValueError("Invalid, duplicate or unsupported desktop setting")
             values[key] = value
+        chain = None
+        if values.get("VPN") == "chain" or values.keys() & chain_fields.keys():
+            from .vpn_chain import ChainPolicy
+            chain = ChainPolicy.parse({field: values[key] for key, field in chain_fields.items() if key in values})
         return cls(values.get("PASSWORD", "none"), values.get("VPN", "none"),
                    values.get("WORKSTATION", "no") == "yes",
                    values.get("HOME_ENCRYPTION", "none"), values.get("ON_LEAVE", "keep"),
-                   values.get("APPLICATION_ROLE", ""))
+                   values.get("APPLICATION_ROLE", ""), chain)
 
     @property
     def protected(self):
@@ -192,6 +212,10 @@ class DesktopSettings:
             text += f"ON_LEAVE={self.on_leave}\n"
         if self.application_role:
             text += f"APPLICATION_ROLE={self.application_role}\n"
+        if self.vpn_chain is not None:
+            chain = self.vpn_chain
+            text += (f"VPN_OUTER={chain.outer}\nVPN_INNER={chain.inner}\n"
+                     f"VPN_EXIT_GROUP={chain.exit_group}\nVPN_OUTER_LOSS={chain.outer_loss}\n")
         if type(self.workstation) is not bool:
             raise ValueError("Workstation marker must be boolean")
         self.parse(text)

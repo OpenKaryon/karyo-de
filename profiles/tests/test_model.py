@@ -64,6 +64,26 @@ class SettingsTest(unittest.TestCase):
     def test_existing_default_serialization_remains_stable(self):
         self.assertEqual(DesktopSettings().serialize(), "PASSWORD=none\nVPN=none\nWORKSTATION=no\n")
 
+    def test_chain_fields_are_atomic_and_loss_defaults_to_block(self):
+        from karyo_profiles.vpn_chain import ChainPolicy
+        fields = ("VPN_OUTER=org.example.Outer\nVPN_INNER=org.example.Inner\n"
+                  "VPN_EXIT_GROUP=qa-group\n")
+        text = "VPN=chain\n" + fields
+        policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-group')
+        self.assertEqual(DesktopSettings.parse(text), DesktopSettings(vpn='chain', vpn_chain=policy))
+        for mode in ('block', 'direct-inner-only'):
+            settings = DesktopSettings.parse(text + 'VPN_OUTER_LOSS=' + mode + '\n')
+            self.assertEqual(settings.vpn_chain.outer_loss, mode)
+            self.assertEqual(DesktopSettings.parse(settings.serialize()), settings)
+        for bad in (fields, 'VPN=none\n' + fields, 'VPN=chain\n', text + 'VPN_OUTER_LOSS=direct',
+                    text + fields, text.replace('.Inner', '.Outer'), text.replace('qa-group', 'wrong group'),
+                    text.replace('VPN_INNER=', '#VPN_INNER='), 'VPN_OUTER_LOSS=block'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                DesktopSettings.parse(bad)
+        for bad in (dict(vpn_chain=policy), dict(vpn='chain'), dict(vpn='chain', vpn_chain={})):
+            with self.assertRaises(ValueError):
+                DesktopSettings(**bad)
+
     def test_encrypted_home_shares_separate_entry_password(self):
         for leave in ("keep", "close"):
             value = DesktopSettings(password="separate", home_encryption="fscrypt", on_leave=leave)

@@ -15,7 +15,7 @@ from .logind import SessionError
 from .model import account_name
 from .networks import NetworkCommand
 from .runtime_policy import enabled, forwarding_ready
-from .switching import DesktopStopped, ExistingSwitcher
+from .switching import DesktopStopped, ExistingSwitcher, ProviderUnavailable
 from .graphical import GraphicalPending
 from .user_manager import ManagerPending
 from .underlay import discover_underlay
@@ -28,6 +28,10 @@ class RuntimeSwitcher(ExistingSwitcher):
         if registry.store is not store:
             raise ValueError("The desktop runtime must share its registry configuration lock")
         self.registry = registry
+
+    def _destination_guard(self, account, settings, destination):
+        from .chain_admission import destination_guard
+        return destination_guard(self.registry, account, settings, destination)
 
     def switch(self, caller, target, *, reauthorize=None):
         leaving = None
@@ -87,7 +91,13 @@ class RuntimeSwitcher(ExistingSwitcher):
             if not enabled():
                 raise DesktopStopped("Private desktop startup has not been enabled by the administrator")
 
-            self.store.settings(target)  # Refuse unsupported retained configuration before startup.
+            settings = self.store.settings(target)
+            if settings.vpn_chain is not None:
+                from .chain_start import ChainLaunch, start_child
+                plan = self.registry.chain_plans.get(selected.uid)
+                if type(plan) is not ChainLaunch or plan.account != selected or plan.policy != settings.vpn_chain:
+                    raise ProviderUnavailable()
+                return start_child(self, caller, source, settings, plan, reauthorize)
             forwarding_ready()
             supported_resolver_layout()
             program_identity('/usr/sbin/NetworkManager');policy_loader_ready()

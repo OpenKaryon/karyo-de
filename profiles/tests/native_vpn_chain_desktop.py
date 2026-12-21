@@ -177,19 +177,70 @@ def logout(registry):
     print('PASS active login and its manager retired through the registry', flush=True)
 
 
-def activate(child, source, network, neighbor):
+def activate(registry, source, neighbor):
+    from dataclasses import replace
+    from ipaddress import IPv4Address, IPv4Network
+    from karyo_profiles.chain_start import ChainLaunch
+    from karyo_profiles.model import DesktopSettings
+    from karyo_profiles.runtime_policy import ENABLED, POLICY
+    from karyo_profiles.runtime_switching import RuntimeSwitcher
+    from karyo_profiles.switching import ProviderUnavailable
+    from karyo_profiles.vpn_chain import ChainPolicy
+    from karyo_profiles.vpn_chain_dns import ChainDNS
+    from karyo_profiles.vpn_chain_topology import ChainSubnets
+
+    store = registry.store
+    switcher = RuntimeSwitcher(store, registry=registry)
+    caller = switcher.accounts.by_uid(source.uid)
+    account = switcher.accounts.by_uid(1003)
+    policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-exit')
+    nets = ChainSubnets(*(IPv4Network(f'10.20.{n}.0/30') for n in range(1, 4)))
+    view = ChainDNS('workspace.test', IPv4Address('198.51.100.4'),
+                    (('peer.workspace.test', IPv4Address('192.0.2.9')),))
+    plan = ChainLaunch(account, policy, nets, view, (('udp', IPv4Address('198.51.100.5'), 45678),),
+                       mark=45678)
+    from native_vpn_chain_physical import selected, verify
+    plan = replace(plan, physical=selected())
+    with store.locked():
+        store.save_settings(account.name, DesktopSettings(vpn='chain', vpn_chain=policy))
+        with POLICY.open('x') as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(ENABLED)
+    before = registry.journal.snapshot()
+    for stale in (None, replace(plan, policy=replace(policy, exit_group='stale'))):
+        if stale is not None:
+            registry.chain_plans[account.uid] = stale
+        try:
+            switcher.switch(caller, account.name)
+        except ProviderUnavailable:
+            require(registry.journal.snapshot() == before and not registry.profiles
+                    and switcher.sessions.seat_active() == source.id, 'Mutated the seat before validation')
+        else:
+            raise AssertionError('Accepted missing or stale gateway inventory')
+    print('PASS stored group mismatch refused before gateway creation', flush=True)
+    registry.chain_plans[account.uid] = plan
     apps = Path('/usr/share/applications')
     apps.mkdir(exist_ok=True)
     (apps / 'qaorbit.desktop').write_text(
         '[Desktop Entry]\nType=Application\nName=Qaorbit\nExec=/usr/bin/python3 -I /lab/probe.py\n')
     Path('/lab/probe.py').write_text(PROBE)
+    result = switcher.switch(caller, account.name)
+    require(result['changed'] and result['starting'], 'Seat was not activated from a cold start')
+    with store.locked():
+        child, = registry.profiles.values()
+        wait(child.graph.compositor_ready, 'The seat did not start labwc')
+        print('PASS cold switch and compositor identity', flush=True)
+        wait(lambda: shell(1003), 'No shell on the user bus')
+        child.verify_consumers()
+        exercise_application(child, child.dns.files.network, neighbor)
+        path, _ = child.chain_forwarder.session_path(policy)
+        if plan.physical is not None:
+            verify(child, path, plan)
+        return path
+
+
+def exercise_application(child, network, neighbor):
     counters = observe(network)
-    caller = LocalAccounts().by_uid(source.uid)
-    require(child.enter(caller)['changed'], 'Seat was not activated')
-    wait(child.graph.compositor_ready, 'The seat did not start labwc')
-    print('PASS seat activation and compositor identity', flush=True)
-    wait(lambda: shell(1003), 'No shell on the user bus')
-    child.verify_consumers()
     # ToggleStart answers on the user bus once the Qt event loop is serving
     # requests. Allow the first frame and keyboard focus to settle under TCG.
     time.sleep(2)
@@ -205,3 +256,37 @@ def activate(child, source, network, neighbor):
     check_neighbor(neighbor)
     child.verify_consumers()
     print('PASS active shell and menu application used the guarded network', flush=True)
+
+
+def revisit(registry, source, neighbor, path):
+    from karyo_profiles.runtime_switching import RuntimeSwitcher
+    from karyo_profiles.switching import ProviderUnavailable
+
+    child, = registry.profiles.values()
+    account = child.manager.account
+    sessions, accounts = Sessions(), LocalAccounts()
+    primary = accounts.by_uid(source.uid)
+    switcher = RuntimeSwitcher(registry.store, registry=registry, accounts=accounts, sessions=sessions)
+    original = child.graph.identity
+    network = child.dns.files.network
+    require(switcher.switch(account, primary.name)['changed'], 'Could not leave the guarded seat')
+    require(sessions.seat_active() == source.id, 'Original workspace did not resume')
+    with registry.store.locked():
+        check_neighbor(neighbor)
+        network.owner.controller.application_dns()
+    try:
+        switcher.switch(primary, account.name)
+    except ProviderUnavailable:
+        require(sessions.seat_active() == source.id, 'The seat moved despite resolver withdrawal')
+    else:
+        raise AssertionError('The gateway lost its resolver publication but admitted the seat')
+    print('PASS withdrawn resolver prevented a seat switch', flush=True)
+    with registry.store.locked():
+        child.chain_forwarder.publish(path)
+    require(switcher.switch(primary, account.name)['changed'], 'Could not resume the guarded seat')
+    require(sessions.seat_active() == original.login.id, 'Changed login on return')
+    with registry.store.locked():
+        require(child.graph.identity == original and child.graph.compositor_ready(), 'Changed compositor')
+        (HOME / 'response.json').unlink()
+        exercise_application(child, network, neighbor)
+    print('PASS returned to the same guarded session with its original resolver and proxy', flush=True)

@@ -86,6 +86,12 @@ class JournalForwarder:
         except (OSError, ValueError):
             return False
 
+    def session_path(self, policy):
+        owner = self.dns.files.network.owner
+        if owner.retired or owner.uncertain or owner.controller is None:
+            return None
+        return owner.controller.session_path(policy, self._live)
+
     def publish(self, path):
         self.verify()
         self.dns.files.network.owner.controller.application_dns(path, self._live)

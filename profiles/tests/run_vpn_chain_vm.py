@@ -106,6 +106,7 @@ def login_inputs(archive, desktop):
         spec.size = len(data)
         archive.addfile(spec, io.BytesIO(data))
     if desktop:
+        archive.add(HERE / 'native_vpn_chain_physical.py', arcname='lab/native_vpn_chain_physical.py')
         archive.add(HERE / 'native_vpn_chain_desktop.py', arcname='lab/native_vpn_chain_desktop.py')
     archive.add(HERE / 'native_vpn_chain_services.py', arcname='lab/native_vpn_chain_services.py')
 
@@ -169,7 +170,10 @@ def main():
     parser.add_argument('--login', action='store_true', help='Exercise the inactive child login through PAM')
     parser.add_argument('--crash', action='store_true', help='Lose the login controller before seat activation')
     parser.add_argument('--desktop', action='store_true', help='Activate the compositor and launch from Start')
+    parser.add_argument('--uplink', action='store_true', help='Connect two guest NICs to a private QEMU hub')
     args = parser.parse_args()
+    if args.uplink and not args.desktop:
+        parser.error('The private hub requires --desktop')
     if args.desktop:
         if args.crash or args.login:
             parser.error('Choose one login scenario')
@@ -188,6 +192,12 @@ def main():
         boot = boot.replace('-display none', '-device VGA -display none').replace('1536M', '2304M')
     if args.desktop:
         boot = boot.replace('2304M', '3072M').replace('timeout 240', 'timeout 330')
+    if args.uplink:
+        # Only hub ports. Neither a host interface nor user-mode networking.
+        ports = ' '.join(f'-netdev hubport,id=p{i},hubid=0 '
+                         f'-device virtio-net-pci,netdev=p{i},mac=52:54:00:41:52:0{i}'
+                         for i in (1, 2))
+        boot = boot.replace('-nic none', ports).replace('rdinit=/init', 'karyo_test_hub=1 rdinit=/init')
     command = [
         'docker', 'run', '--rm', '--pull=never', '--network=none', '--read-only',
         '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=64',
@@ -203,11 +213,21 @@ def main():
         required = ('PASS timed-out PAM login and its manager retired after owner loss' if args.crash
                     else 'PASS natural manager exit and cleanup after inactive PAM login')
         if args.desktop:
-            required = 'PASS active shell and menu application used the guarded network'
+            required = 'PASS returned to the same guarded session with its original resolver and proxy'
+            if ('PASS cold switch and compositor identity' not in lines
+                    or lines.count('PASS active shell and menu application used the guarded network') != 2
+                    or 'PASS withdrawn resolver prevented a seat switch' not in lines):
+                raise SystemExit('Missing live cross-workspace application and resolver observations')
             if 'PASS original desktop regained the seat and exchanged data' not in lines:
                 raise SystemExit('Missing live neighbor observation')
+        if 'PASS stored group mismatch refused before gateway creation' not in lines:
+            raise SystemExit('Missing stored policy verification')
         if required not in lines:
             raise SystemExit('Missing requested PAM lifetime observation')
+    if args.uplink and ('PASS closed startup and restricted recovery across isolated NICs' not in lines
+                        or 'PASS existing carrier socket could not follow a different next hop' not in lines
+                        or 'PASS original host routes and firewall inventory' not in lines):
+        raise SystemExit('Missing guest physical forwarding observation')
     if result.returncode or lines.count('QA_PASS') != 1 or 'QA_FAIL' in lines or 'VERSION_CODENAME=' + args.dist not in lines:
         raise SystemExit('Guest acceptance failed')
 

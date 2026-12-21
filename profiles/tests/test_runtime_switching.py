@@ -97,6 +97,53 @@ class RuntimeSwitchTest(unittest.TestCase):
         self.policy.release_handles.assert_called_once_with()
         self.assertFalse(self.store.held)
 
+    def test_protected_target_cannot_use_an_ordinary_or_existing_login(self):
+        from karyo_profiles.model import DesktopSettings
+        from karyo_profiles.logind import Session
+        from karyo_profiles.vpn_chain import ChainPolicy
+        self.setup()
+        chain = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-group')
+        self.store.policies["work"] = DesktopSettings(vpn="chain", vpn_chain=chain)
+        with self.assertRaises(runtime.ProviderUnavailable):
+            self.switcher.start(HOME, "work")
+        self.sessions.rows["w2"] = Session("w2", "work", 1001, 8, False)
+        with self.assertRaises(runtime.ProviderUnavailable):
+            self.switcher.switch(HOME, "work")
+        self.assertFalse(any(call[0] == "activate" for call in self.sessions.calls))
+        self.assertEqual(self.events, [])
+
+    def test_recheck_after_locks_and_caller_validation_precedes_activation(self):
+        from karyo_profiles.logind import Session
+        from karyo_profiles.model import DesktopSettings
+        from karyo_profiles.vpn_chain import ChainPolicy
+        self.setup()
+        chain = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-group')
+        self.store.policies['work'] = DesktopSettings(vpn='chain', vpn_chain=chain, password='home')
+        self.sessions.rows['w2'] = Session('w2', 'work', 1001, 8, False)
+        authorize = Mock(return_value=HOME)
+
+        def lost():
+            self.assertTrue(self.store.held)
+            self.assertTrue(self.sessions.rows['w2'].locked)
+            self.assertEqual(authorize.call_count, 2)
+            raise runtime.ProviderUnavailable()
+
+        with patch.object(self.switcher, '_destination_guard', return_value=lost):
+            with self.assertRaises(runtime.ProviderUnavailable):
+                self.switcher.switch(HOME, 'work', reauthorize=authorize)
+        self.assertFalse(any(call[0] == 'activate' for call in self.sessions.calls))
+        self.assertEqual(self.events, [])
+
+    def test_retained_gateway_is_not_an_ordinary_target_after_settings_removal(self):
+        from karyo_profiles.logind import Session
+        self.setup()
+        self.sessions.rows['w2'] = Session('w2', 'work', 1001, 8, False)
+        self.registry.journal.snapshot.return_value = {
+            'profiles': [{'account': {'uid': WORK.uid}, 'vpn_chain': {}}]}
+        with self.assertRaises(runtime.ProviderUnavailable):
+            self.switcher.switch(HOME, 'work')
+        self.assertFalse(any(call[0] == 'activate' for call in self.sessions.calls))
+
     def test_running_session_does_not_allocate_or_require_networking_policy(self):
         self.setup()
         from karyo_profiles.logind import Session

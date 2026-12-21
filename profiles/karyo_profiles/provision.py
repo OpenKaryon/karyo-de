@@ -171,14 +171,15 @@ class AccountProvisioner:
         raise ValueError("The desktop name, group, metadata or home directory is already in use")
 
     def add(self, caller_uid, caption, *, name="", protection="none", password=None,
-            home_encryption="none", on_leave="keep", application_role=""):
+            home_encryption="none", on_leave="keep", application_role="", vpn_chain=None):
         if os.geteuid() != 0:
             raise PermissionError("Only the privileged desktop helper creates users")
         caption = label(caption)
         if not isinstance(name, str):
             raise ValueError("Desktop login must be text")
         settings = DesktopSettings(password=protection, home_encryption=home_encryption,
-                                   on_leave=on_leave, application_role=application_role)
+                                   on_leave=on_leave, application_role=application_role,
+                                   vpn="chain" if vpn_chain is not None else "none", vpn_chain=vpn_chain)
         if settings.password == "separate":
             if (not isinstance(password, str) or not 1 <= len(password.encode("utf-8")) <= 1024
                     or any(c in password for c in "\0\r\n")):

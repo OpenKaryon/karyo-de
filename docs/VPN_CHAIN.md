@@ -1,8 +1,56 @@
 # Two-stage workspace VPN policy
 
 This is the decision model for a future opt-in network mode. The installed
-controller still permits a single VPN per workspace. No configuration file
-or desktop setting enables chaining at this stage.
+controller still permits a single VPN per workspace. It can store a chain
+policy but refuses ordinary network allocation for such a target. Only
+the isolated guest tests currently start the guarded network.
+
+## Persisted workspace settings
+
+The trusted child provisioning API accepts a validated `ChainPolicy` as
+`vpn_chain`. It saves the complete settings before account activation under
+the same configuration lock. The workspace settings file uses `VPN=chain`
+with `VPN_OUTER`, `VPN_INNER`, `VPN_EXIT_GROUP` and `VPN_OUTER_LOSS`.
+The last field defaults to `block` when omitted. Serialization writes it
+explicitly. A partial definition, repeated key or combination with
+`VPN=none` fails validation. Ordinary settings retain their original bytes.
+
+The plain network allocator checks the target before journal creation.
+The guarded allocator requires a stored policy and checks the exact
+policy again before creating downstream interfaces. Changing settings
+does not retrofit a running session. An existing session cannot be
+selected as a protected target by its login name alone. Do not provision
+a protected workspace on an installed system until the supervisor can
+also bring up both provider contexts.
+
+## First entry
+
+The host switcher accepts a protected child only with an in-process
+`ChainLaunch` inventory for that exact account and stored policy.
+The registry starts empty. Switch requests cannot supply plans and a
+restart cannot recover them from journal data. A strict plan has no
+direct service link. An explicitly configured fallback requires one.
+The switcher builds the closed gateway and private DNS, publishes the
+resolver and starts the PAM child behind its filtered bus. Registration
+precedes seat activation. The caller, plan and DNS publication must
+remain current through the final activation check. Any failure leaves
+ordinary startup disabled for this target.
+
+## Returning to a running child
+
+The host switcher requires a single acknowledged child session in its
+live registry. Check its login, console, compositor, namespace consumers,
+gateway links, private resolver and filtered bus before asking for locks.
+The configured policy must still match the controller. After locking and
+caller confirmation, check the captured transport and DNS publications,
+journal, process handles and compositor view again before moving the seat.
+Withdrawal or republication during the switch invalidates the first check.
+
+A closed internet gate permits local work with a live resolver. Selecting
+a workspace never renews transport or application permits. An old journal
+after an owner restart can only authorize cleanup. If a departing child
+has a protected primary account without a verified return path, use the
+existing native greeter selection rules.
 
 ## Ownership
 
@@ -116,6 +164,25 @@ detaching any of the three. Once all consumers are gone, detach the domains,
 wait for the captured virtual links to disappear, stop host forwarding,
 then close the uplink. Unknown identities and timeouts retain the lifetime.
 The installed login path still needs separate service and session integration.
+
+An optional physical identity in the supervisor inventory activates the
+ordinary journaled forwarding lease before the downstream domains exist.
+Discovery must match a second time before any allocation. The physical
+subnet must be disjoint from the workspace pool and the internal links.
+A protected host forwarding table also drops locally addressed input
+from the workspace port. After source translation, packets from that
+port must match the captured physical interface index, IPv4 next hop
+and translated source. This includes established traffic and prevents
+a newly preferred route via another gateway on the same adapter from
+silently carrying a recovery socket. Directly connected destinations
+without that next hop are unavailable. A changed uplink requires a
+fresh protected binding. Never apply the ordinary route refresh template
+to the protected table.
+
+The administrator must already have enabled forwarding and configured
+network service cooperation. The application DNS view never receives the
+physical resolver seed. Without a physical identity the login only sets
+up the internal topology and does not request host forwarding.
 
 The diskless test uses a real profile link and a separate ordinary profile.
 A local receiver in the guest observes the recovery source and sends a
@@ -443,10 +510,34 @@ compositor. The normal session registry must return to the original
 login and release the child manager policy and all journal entries.
 
 This scenario exercises a closed application gate without an exit. The
-test supplies the chain policy directly to the network owner. The first
-seat uses a test service for its PAM entry. Installed policy selection,
-provider authorization and successful internet delivery through an exit
-remain separate checks.
+first seat uses a test service for its PAM entry. The guest stores a
+policy and checks that the host switcher refuses missing and mismatched
+inventories before allocation. The guest then supplies the matching
+supervisor inventory and uses the same switcher for first entry and
+return. Installed inventory discovery, provider authorization and
+successful internet delivery through an exit remain separate checks.
+
+## Emulated physical link
+
+Add `--uplink` to the desktop test to exercise the host forwarding path.
+QEMU connects two PCI network adapters to an internal hub. Neither port
+has an external backend. Only in this disposable guest the fixture
+enables IPv4 forwarding and places the second adapter in a separate
+receiver namespace. The normal host discovery code selects the first
+adapter and the switcher installs its per-profile routes and firewall.
+
+The receiver checks that an outer recovery datagram cannot arrive before
+an explicit renewal. After renewal it must see the address of the first
+adapter and send a reply back to the carrier. An application must still
+be unable to reach the same endpoint. The guest inserts a more specific
+route via a second address on the same receiver. Two counters before
+and after the host filter must observe one and zero packets respectively.
+The same recovery socket must work after route restoration.
+
+The fixture checks the original
+routing rules, main routes, firewall table inventory and forwarding
+setting again after both sessions exit. This uses synthetic recovery
+traffic. It does not exercise a live VPN client or an internet endpoint.
 
 ## Installed acceptance still required
 

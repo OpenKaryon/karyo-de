@@ -31,11 +31,19 @@ from karyo_profiles.vpn_chain_topology import ChainSubnets
 from native_vpn_chain_services import query, require
 
 
+def hub():
+    return 'karyo_test_hub=1' in Path('/proc/cmdline').read_text().split()
+
+
 def install():
     require('karyo_chain_test=disposable' in Path('/proc/cmdline').read_text().split()
             and Path('/proc/1/comm').read_text().strip() == 'systemd' and os.getuid() == 0
-            and socket.if_nameindex() == [(1, 'lo')] and Path('/lab/main.py').samefile(__file__)
+            and (hub() or socket.if_nameindex() == [(1, 'lo')]) and Path('/lab/main.py').samefile(__file__)
             and Path('/dev/tty0').is_char_device(), 'Requires the isolated guest with virtual consoles')
+    if hub():
+        from native_vpn_chain_physical import setup
+        require(sys.argv[1:] == ['--desktop'], 'Hub requires a desktop')
+        setup()
     directory = Path('/usr/libexec/karyo')
     desktop = sys.argv[1:] == ['--desktop']
     directory.mkdir(parents=True, exist_ok=desktop)
@@ -54,18 +62,25 @@ def install():
     print('PASS native login entry installed in the diskless guest', flush=True)
 
 
-def exercise(store, journal, channel=None, *, source=None, neighbor=None, registry=None):
+def exercise(store, journal, channel=None):
     account = LocalAccounts().by_uid(1003)
-    if source is None:
-        # Inactive waiter tests do not require a second graphical login.
-        token = journal.begin(account, SimpleNamespace(id='qa1', name='owner', uid=1002, vt=2))
-        lease = JournalChainNetwork._create(journal, store, account, token, None)
-    else:
-        lease = JournalChainNetwork.start(journal, store, account, source)
-        token = lease.token
+    from karyo_profiles.model import DesktopSettings
     policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-exit')
+    store.save_settings(account.name, DesktopSettings(vpn='chain', vpn_chain=policy))
+    # Inactive waiter tests do not require a second graphical login.
+    token = journal.begin(account, SimpleNamespace(id='qa1', name='owner', uid=1002, vt=2))
+    lease = JournalChainNetwork._create(journal, store, account, token, None)
     nets = ChainSubnets(*(IPv4Network(f'10.20.{n}.0/30') for n in range(1, 4)))
     endpoints = (('udp', IPv4Address(lease.network.spec.host), 45678),)
+    from dataclasses import replace
+    before = journal.record(token)
+    try:
+        lease.attach(replace(policy, exit_group='stale'), nets, endpoints, mark=45678)
+    except PermissionError:
+        require(before == journal.record(token), 'Unexpected gateway mutation')
+    else:
+        raise AssertionError('Accepted the wrong exit group')
+    print('PASS stored group mismatch refused before gateway creation', flush=True)
     controller, path = lease.attach(policy, nets, endpoints, mark=45678)
     dns = JournalDNS.start(journal, lease, DNSSeed(None, ()), service_view='chain-applications')
     view = ChainDNS('workspace.test', IPv4Address('198.51.100.4'),
@@ -79,11 +94,6 @@ def exercise(store, journal, channel=None, *, source=None, neighbor=None, regist
     query(child.host_bus.scope, dns.files.network, '192.0.2.9', user_unit=True)
     require(child.graph.waiting(), 'The inactive login did not remain in the waiter')
     print('PASS PAM child and manager inherited private application network and bus', flush=True)
-    if source is not None:
-        from native_vpn_chain_desktop import activate
-        registry.profiles[child.token] = child
-        activate(child, source, dns.files.network, neighbor)
-        return
     if channel is not None:
         channel.sendall(token.encode('ascii'))
         signal.pause()
@@ -161,11 +171,11 @@ def main():
     if sys.argv[1:] == ['--crash']:
         crash(store)
     elif sys.argv[1:] == ['--desktop']:
-        from native_vpn_chain_desktop import login, logout
+        from native_vpn_chain_desktop import activate, login, logout, revisit
         with RuntimeJournal() as journal, login(store, neighbor) as source:
             registry = SessionRegistry(journal, store)
-            with store.locked():
-                exercise(store, journal, source=source, neighbor=neighbor, registry=registry)
+            path = activate(registry, source, neighbor)
+            revisit(registry, source, neighbor, path)
             logout(registry)
     else:
         with RuntimeJournal() as journal, store.locked():
@@ -173,6 +183,9 @@ def main():
     with store.locked():
         neighbor.verify()
         neighbor.close()
+    if hub():
+        from native_vpn_chain_physical import cleanup
+        cleanup()
     require(not list(Path('/run/netns').iterdir()), 'Leftover login network')
     print('PASS neighbor and namespace cleanup', flush=True)
 

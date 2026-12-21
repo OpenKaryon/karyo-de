@@ -128,6 +128,32 @@ class ControllerTest(unittest.TestCase):
         self.assertTrue(self.owner.renew(path, lambda: proof))
         return b'add element inet karyo_chain permit_' in self.events[-1][1]
 
+    def test_seat_observations_do_not_open_a_closed_path_or_accept_republished_dns(self):
+        path = self.path
+
+        def healthy():
+            return True
+
+        self.assertIsNone(self.owner.session_path(path.policy, healthy))
+        self.owner.application_dns(path, healthy)
+        self.events.clear()
+        before = self.owner.session_path(path.policy, healthy)
+        self.assertIs(before[0], path)
+        self.assertIsNone(self.owner.session_path(replace(path.policy, exit_group='stale'), healthy))
+        self.assertIsNone(self.owner.session_path(path.policy, lambda: True))
+        self.assertEqual(self.events, [])
+        self.owner.application_dns(path, healthy)
+        self.assertNotEqual(before, self.owner.session_path(path.policy, healthy))
+
+        def withdrawn():
+            self.owner.application_dns()
+            return True
+
+        self.owner.application_dns(path, withdrawn)
+        self.assertIsNone(self.owner.session_path(path.policy, withdrawn))
+        self.assertIsNone(self.owner.session_path(path.policy, healthy))
+        self.assertFalse(any(b'add element' in batch for _, batch in self.events))
+
     def test_only_current_members_can_share_an_exit_device(self):
         path = self.change(self.path, OuterState.UP)
         proof = self.publish(path, ('test-member', 'backup'))

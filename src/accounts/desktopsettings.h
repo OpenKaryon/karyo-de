@@ -17,6 +17,8 @@ public:
     bool protectedEntry() const { return !m_valid || m_password != QLatin1String("none"); }
     QString passwordMode() const { return m_password; }
     QString vpn() const { return m_vpn; }
+    QString vpnExitGroup() const { return m_vpnExitGroup; }
+    QString vpnOuterLoss() const { return m_vpnOuterLoss; }
     QString applicationRole() const { return m_applicationRole; }
     QString homeEncryption() const { return m_homeEncryption; }
     QString onLeave() const { return m_onLeave; }
@@ -26,6 +28,8 @@ private:
     bool m_valid = true;
     QString m_password = QStringLiteral("none");
     QString m_vpn = QStringLiteral("none");
+    QString m_vpnExitGroup;
+    QString m_vpnOuterLoss;
     bool m_workstation = false;
     QString m_homeEncryption = QStringLiteral("none");
     QString m_onLeave = QStringLiteral("keep");

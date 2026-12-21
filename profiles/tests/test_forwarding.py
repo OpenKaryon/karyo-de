@@ -106,6 +106,30 @@ class ForwardingTest(unittest.TestCase):
     def deletes(self):
         return [args for args, data in self.kernel.calls if "delete" in args]
 
+    def test_protected_gateway_rechecks_the_physical_path_after_nat(self):
+        from karyo_profiles.vpn_chain_uplink import ChainUplink
+
+        uplink = ChainUplink(None, self.spec, self.kernel)
+        uplink.indices = (7, 2)
+        gateway = ProfileForwarding(uplink, PHYSICAL)
+        batch = gateway._script()
+        self.assertIn(b'meta iif 7 meta oif 2 rt ip nexthop 192.0.2.1 ip saddr 192.0.2.2 accept', batch)
+        self.assertIn(b'meta oif 7 meta iif != 2 drop', batch)
+        self.assertEqual(batch.count(b'meta iif 7 drop'), 2)
+        for paused in (False, True):
+            with self.assertRaises(NetworkError):
+                gateway.replacement_script(paused=paused)
+        for index in (True, 1, PHYSICAL.index):
+            uplink.indices = (index, 2)
+            with self.assertRaises(NetworkError):
+                gateway._script()
+
+    def test_ordinary_profiles_keep_their_existing_refresh_policy(self):
+        gateway = ProfileForwarding(self.network, PHYSICAL)
+        self.assertNotIn(b'rt ip nexthop', gateway._script())
+        self.assertIn(b'flush chain', gateway.replacement_script())
+        self.assertIn(b'flush chain', gateway.replacement_script(paused=True))
+
     def test_gateway_pins_both_directions_and_deletes_only_captured_objects(self):
         original = copy.deepcopy(self.kernel.rules)
         self.gateway.create().verify()
