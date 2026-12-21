@@ -3,6 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 import os
 from ipaddress import IPv4Address, IPv4Network
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -10,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from karyo_profiles.vpn_chain import ChainPolicy, ExitBinding, OuterState, PathGeneration, Transport
 from karyo_profiles.vpn_chain_controller import ChainController
-from karyo_profiles.vpn_chain_kernel import NetworkPin, kernel_controller
+from karyo_profiles.vpn_chain_kernel import InnerWatch, NetworkPin, kernel_controller
 from karyo_profiles.vpn_chain_topology import ChainNetworks, ChainSubnets
 from karyo_profiles.networks import NetworkError
 from karyo_profiles.vpn_chain_recovery import RecoveryGate
@@ -127,6 +128,82 @@ class ControllerTest(unittest.TestCase):
     def grants(self, path, proof):
         self.assertTrue(self.owner.renew(path, lambda: proof))
         return b'add element inet karyo_chain permit_' in self.events[-1][1]
+
+    def test_inner_process_exit_during_a_live_sample_retires_both_gates(self):
+        with subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE) as child:
+            fd = os.pidfd_open(child.pid)
+            try:
+                watch = InnerWatch(self.owner, self.path, fd)
+            finally:
+                os.close(fd)
+            try:
+                live = self.change(self.path, OuterState.UP)
+                direct = self.change(live, OuterState.LOST)
+                proof = self.publish(direct)
+                self.assertTrue(self.grants(direct, proof))
+                self.events.clear()
+
+                def late():
+                    child.kill()
+                    child.wait(3)
+                    watch._thread.join(3)
+                    self.assertFalse(watch._thread.is_alive())
+                    return proof
+
+                self.assertFalse(self.owner.renew(direct, late))
+                self.assertEqual([hop for hop, _ in self.events], ['service', 'carrier'])
+                self.assertIn(b'flush set inet karyo_chain transport_', self.events[0][1])
+                self.assertIn(b'flush set inet karyo_chain recovery', self.events[1][1])
+                self.assertTrue(all(b'add element' not in batch for _, batch in self.events))
+                self.assertIsNone(self.owner.session_path(self.policy, lambda: True))
+                with self.assertRaises(RuntimeError):
+                    self.owner.renew(direct, lambda: proof)
+                with self.assertRaises(RuntimeError):
+                    self.change(direct, OuterState.UP)
+            finally:
+                watch.close()
+            self.assertEqual(len(self.events), 2)
+
+    def test_release_joins_inner_observer_without_stopping_the_daemon(self):
+        fd = os.pidfd_open(os.getpid())
+        try:
+            watch = InnerWatch(self.owner, self.path, fd)
+            with self.assertRaises(RuntimeError):
+                InnerWatch(self.owner, replace(self.path), fd)
+            watch.close()
+            self.assertFalse(watch._thread.is_alive())
+            os.fstat(fd)
+        finally:
+            os.close(fd)
+        self.owner.retire()
+        with self.assertRaises(RuntimeError):
+            self.owner.check_admission()
+
+    def test_already_exited_process_cannot_bind_a_transport(self):
+        with subprocess.Popen([sys.executable, '-c', 'pass']) as child:
+            fd = os.pidfd_open(child.pid)
+            try:
+                child.wait(3)
+                with self.assertRaises(NetworkError):
+                    InnerWatch(self.owner, self.path, fd)
+            finally:
+                os.close(fd)
+
+    def test_failed_retirement_is_not_an_idempotent_success(self):
+        self.fail_once = 'service'
+        with self.assertRaises(OSError):
+            self.owner.retire()
+        with self.assertRaises(RuntimeError):
+            self.owner.retire()
+
+    def test_initial_service_start_is_bound_to_the_actual_closed_path(self):
+        self.owner.check_service_start(self.path)
+        with self.assertRaises(RuntimeError):
+            self.owner.check_service_start(replace(self.path))
+        new = self.change(self.path, OuterState.UP)
+        for previous in (self.path, new):
+            with self.assertRaises(RuntimeError):
+                self.owner.check_service_start(previous)
 
     def test_seat_observations_do_not_open_a_closed_path_or_accept_republished_dns(self):
         path = self.path

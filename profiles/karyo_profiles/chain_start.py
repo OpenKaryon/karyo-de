@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network
 import os
+import re
 
 from .credentials import LocalAccount
 from .dns import DNSSeed
@@ -33,6 +34,7 @@ class ChainLaunch:
     endpoints: tuple[tuple[str, IPv4Address, int], ...]
     mark: int | None = None
     physical: PhysicalUnderlay | None = None
+    inner_digest: str | None = None
 
     @property
     def transport_uid(self):
@@ -42,6 +44,9 @@ class ChainLaunch:
         if (type(self.account) is not LocalAccount or type(self.policy) is not ChainPolicy
                 or type(self.nets) is not ChainSubnets or type(self.dns) is not ChainDNS):
             raise ValueError('Missing protected workspace inventory')
+        if self.inner_digest is not None and (
+                not isinstance(self.inner_digest, str) or not re.fullmatch('[a-f0-9]{64}', self.inner_digest)):
+            raise ValueError('Expected the installed inner service digest')
         nets = self.nets
         if (nets.direct is not None) != (self.policy.outer_loss == 'direct-inner-only'):
             raise ValueError('Service link does not match the loss policy')
@@ -93,6 +98,8 @@ def start_child(switcher, caller, source, settings, plan, reauthorize):
         dns = JournalDNS.start(journal, lease, DNSSeed(None, ()), accounts=switcher.accounts,
                                service_view='chain-applications')
         dns.start_transports()
+        if plan.inner_digest is not None:
+            dns.start_inner(path, plan.inner_digest)
         forwarder = JournalForwarder.start(journal, dns, plan.dns)
         forwarder.publish(path)
         binding = forwarder.session_path(plan.policy)

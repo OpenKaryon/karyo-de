@@ -11,7 +11,7 @@ import os
 import time
 
 from .networks import NetworkError, NetworkRetained, ProfileNetwork, pin_namespace
-from .vpn_chain_kernel import NetworkPin
+from .vpn_chain_kernel import InnerWatch, NetworkPin
 from .vpn_chain_topology import ChainNetworks, _links, _native
 
 
@@ -67,7 +67,7 @@ class ChainUplink(ProfileNetwork):
         self.domains = {}
         self.ports = {}
         self.application_pair = None
-        self.roles = self.controller = None
+        self.roles = self.controller = self.inner_watch = None
         self.started = self.retired = False
         self.uncertain = False
 
@@ -127,6 +127,17 @@ class ChainUplink(ProfileNetwork):
                 self.controller.retire()
             raise NetworkRetained(self) from error
 
+    def watch_inner(self, path, pidfd):
+        self._guard()
+        if self.uncertain or self.retired or self.controller is None or self.inner_watch is not None:
+            raise NetworkError('Unexpected inner daemon binding')
+        self.inner_watch = InnerWatch(self.controller, path, pidfd)
+
+    def close_watch(self):
+        if self.inner_watch is not None:
+            self.inner_watch.close()
+            self.inner_watch = None
+
     def retire(self):
         """Close access even while consumers still hold the domain handles."""
         self._guard()
@@ -136,6 +147,7 @@ class ChainUplink(ProfileNetwork):
             raise NetworkRetained(self)
         self.uncertain = True
         self.controller.retire()
+        self.close_watch()
         self.retired = True
         self.uncertain = False
 

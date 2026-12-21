@@ -162,6 +162,28 @@ def build(dist, tag, services, login, desktop):
     subprocess.run([*args, '-t', tag, '-'], input=recipe, check=True, timeout=1200)
 
 
+def guest_command(tag, *, services, login, desktop, uplink):
+    boot = BOOT.replace('timeout 240', 'timeout 385') if services else BOOT
+    if login:
+        # Keep room for both the cpio archive and the unpacked graphics libraries.
+        boot = boot.replace('-display none', '-device VGA -display none').replace('1536M', '2304M')
+    if desktop:
+        boot = boot.replace('2304M', '3072M')
+    if uplink:
+        # Only hub ports. Neither a host interface nor user-mode networking.
+        ports = ' '.join(f'-netdev hubport,id=p{i},hubid=0 '
+                         f'-device virtio-net-pci,netdev=p{i},mac=52:54:00:41:52:0{i}'
+                         for i in (1, 2))
+        boot = boot.replace('-nic none', ports).replace('rdinit=/init', 'karyo_test_hub=1 rdinit=/init')
+    return [
+        'docker', 'run', '--rm', '--pull=never', '--network=none', '--read-only',
+        '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=64',
+        '--memory=5g' if desktop else '--memory=4g' if login else '--memory=3g',
+        '--tmpfs', '/tmp:rw,noexec,size=1600m,mode=1777', '-w', '/tmp',
+        '-i', tag, 'sh', '-ec', boot,
+    ]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('dist', choices=('trixie', 'resolute'))
@@ -186,25 +208,7 @@ def main():
     tag = ('karyo-qa-desktop:' if args.desktop else 'karyo-qa-login:' if args.login else 'karyo-qa-services:' if services else 'karyo-qa-vm:') + args.dist
     if args.build:
         build(args.dist, tag, services, args.login, args.desktop)
-    boot = BOOT.replace('timeout 240', 'timeout 385') if services else BOOT
-    if args.login:
-        # Keep room for both the cpio archive and the unpacked graphics libraries.
-        boot = boot.replace('-display none', '-device VGA -display none').replace('1536M', '2304M')
-    if args.desktop:
-        boot = boot.replace('2304M', '3072M')
-    if args.uplink:
-        # Only hub ports. Neither a host interface nor user-mode networking.
-        ports = ' '.join(f'-netdev hubport,id=p{i},hubid=0 '
-                         f'-device virtio-net-pci,netdev=p{i},mac=52:54:00:41:52:0{i}'
-                         for i in (1, 2))
-        boot = boot.replace('-nic none', ports).replace('rdinit=/init', 'karyo_test_hub=1 rdinit=/init')
-    command = [
-        'docker', 'run', '--rm', '--pull=never', '--network=none', '--read-only',
-        '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=64',
-        '--memory=5g' if args.desktop else '--memory=4g' if args.login else '--memory=3g',
-        '--tmpfs', '/tmp:rw,noexec,size=1600m,mode=1777', '-w', '/tmp',
-        '-i', tag, 'sh', '-ec', boot,
-    ]
+    command = guest_command(tag, services=services, login=args.login, desktop=args.desktop, uplink=args.uplink)
     payload = inputs(services, login=args.login, crash=args.crash, desktop=args.desktop)
     result = subprocess.run(command, input=payload, stdout=subprocess.PIPE, timeout=410 if services else 265)
     lines = result.stdout.decode('utf-8', 'replace').replace('\r', '').splitlines()
@@ -234,6 +238,8 @@ def main():
                         or 'PASS inspection distinguished the application network from the physical peer' not in lines
                         or 'PASS original host routes and firewall inventory' not in lines):
         raise SystemExit('Missing guest physical forwarding observation')
+    if not services and 'PASS closed TCP recovery socket released its gateway port' not in lines:
+        raise SystemExit('Missing orphaned TCP transport cleanup observation')
     if result.returncode or lines.count('QA_PASS') != 1 or 'QA_FAIL' in lines or 'VERSION_CODENAME=' + args.dist not in lines:
         raise SystemExit('Guest acceptance failed')
 

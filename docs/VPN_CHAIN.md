@@ -545,6 +545,62 @@ finally the application resolver. Recover incomplete creation only when
 ownership has been acknowledged. The services guest checks the recorded
 processes on both sides of application exit.
 
+## Owner-controlled inner service
+
+A trusted launcher may supply an installed declaration digest in
+`ChainLaunch.inner_digest`. The workspace policy selects the inner ID.
+The supervisor checks the digest against the exact declaration bytes in
+`/usr/share/karyo/inner-services/<id>.json`. A workspace cannot supply
+an executable, environment or command line. Existing single-service
+declarations use a separate directory and continue to use schema 1.
+
+Schema 2 requires the usual ID, executable, arguments, socket basename
+and workstation policy. At most 16 fixed arguments are accepted and the
+socket placeholder is required. The optional state directory maps one
+native directory under `/var/lib` to persistent workspace state. Two
+additional fields are required.
+
+* `environment` maps service options to booleans or the exact
+  `{state}` and `{runtime}` placeholders. Use an empty object for none.
+* `empty_config` names a single directory under `/etc` to mask with
+  an empty read-only mount. Use an empty string for none. This prevents
+  legacy configuration import by a daemon on its first start.
+
+Startup follows creation of both private resolver pairs and precedes
+application DNS publication and PAM. The gateway must still be in its
+original blocked generation. The daemon runs in the inner network. Its
+control socket lives under a root-only directory from the first bind.
+Applications receive no operator access. The runtime journal uses schema
+29 when this service is present. It records the declaration digest,
+state directory identity, unit, private network and socket identities.
+
+The forwarder checks the original process handles for both resolver
+pairs and the daemon on each readiness probe. A missing dependency
+invalidates the session binding. On logout the owner revokes the gateway
+before service teardown. Recovery can retire the captured instance but
+cannot grant access or resume it from disk.
+
+The launch owner duplicates the captured inner process descriptor. A
+dedicated observer waits for process exit independently of DNS checks and
+renewals. Exit retires both gates under the controller lock, discards pending
+observations and closes recovery even if the kernel tunnel survives. The
+same rule applies while the inner service has a direct recovery path.
+Releasing the observer also retires the gates before the owner can release
+namespace descriptors. An incomplete transaction stays retained. A fresh
+workspace network is required to restart after daemon death.
+
+This internal launch path exercises offline startup and ownership.
+It supplies neither an interactive enrollment broker nor authoritative
+exit membership. An acknowledged daemon or a pending connection never
+grants application traffic on its own.
+
+When a gateway closes before the last transport process exits, its
+filter can also drop the final TCP segment. The two dedicated service
+namespaces set `tcp_orphan_retries` to 1 at creation to bound retransmission
+for sockets whose owners have already gone. Application and upstream
+namespaces retain their ordinary settings. Cleanup still verifies that
+the captured links disappear and retains any uncertain resources.
+
 ## Network inspection
 
 The current login and its resolver report the application namespace.

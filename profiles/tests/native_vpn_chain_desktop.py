@@ -177,7 +177,7 @@ def logout(registry):
     print('PASS active login and its manager retired through the registry', flush=True)
 
 
-def activate(registry, source, neighbor):
+def activate(registry, source, neighbor, *, inner_digest=None):
     from dataclasses import replace
     from ipaddress import IPv4Address, IPv4Network
     from karyo_profiles.chain_start import ChainLaunch
@@ -200,9 +200,10 @@ def activate(registry, source, neighbor):
     plan = ChainLaunch(account, policy, nets, view, (('udp', IPv4Address('198.51.100.5'), 45678),),
                        mark=45678)
     from native_vpn_chain_physical import selected, verify
-    plan = replace(plan, physical=selected())
+    plan = replace(plan, physical=selected(), inner_digest=inner_digest)
     with store.locked():
-        store.save_settings(account.name, DesktopSettings(vpn='chain', vpn_chain=policy))
+        store.save_settings(account.name, DesktopSettings(
+            vpn='chain', vpn_chain=policy, workstation=inner_digest is not None))
         with POLICY.open('x') as stream:
             os.fchmod(stream.fileno(), 0o600)
             stream.write(ENABLED)

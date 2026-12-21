@@ -26,6 +26,12 @@ class JournalForwarder:
         self.journal, self.dns, self.token = journal, dns, dns.token
         self.unit = ForwarderUnit(dns.files)
         self.proof = None
+        # Bind the original process handles once, before publishing. A
+        # replacement in a mutable observer must not renew this generation.
+        self.dependencies = tuple(unit for observer in dns.transports.values()
+                                  for unit in (observer.services.bus, observer.services.resolver))
+        if dns.inner_service is not None:
+            self.dependencies += (dns.inner_service.scope.unit,)
 
     def _proof(self):
         return unit_receipt(self.dns.files, 'dns-forwarder', self.unit)
@@ -75,7 +81,7 @@ class JournalForwarder:
     def _live(self):
         # The fast path runs outside the controller lock. Keep it bounded
         # and recheck the pinned processes after reading the socket table.
-        units = (self.unit, self.dns.services.bus, self.dns.services.resolver)
+        units = (self.unit, self.dns.services.bus, self.dns.services.resolver, *self.dependencies)
 
         def running():
             return all(not unit.closed and unit.pidfd is not None

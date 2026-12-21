@@ -14,6 +14,7 @@ from .storage import trusted_directory
 from .worker_declaration import IDENTIFIER
 
 DIRECTORY = Path('/usr/share/karyo/workspace-services')
+INNER_DIRECTORY = Path('/usr/share/karyo/inner-services')
 FIELDS = {'state', 'runtime', 'socket', 'gid'}
 
 
@@ -32,6 +33,8 @@ class ServiceDeclaration:
     workstation_only: bool
     digest: str
     state_directory: str = ""
+    environment: tuple = ()
+    empty_config: str = ""
 
     def render(self, *, state, runtime, socket, gid):
         return tuple(arg.format_map({'state': str(state), 'runtime': str(runtime), 'socket': str(socket), 'gid': str(gid)})
@@ -39,6 +42,32 @@ class ServiceDeclaration:
 
 
 def load(name, *, directory=DIRECTORY, expected=None):
+    return _load(name, directory, expected, inner=False)
+
+
+def load_inner(name, *, expected, directory=INNER_DIRECTORY):
+    if not isinstance(expected, str) or not re.fullmatch('[a-f0-9]{64}', expected):
+        raise ValueError('Expected the installed service digest')
+    return _load(name, directory, expected, inner=True)
+
+
+def _environment(options):
+    if not isinstance(options, dict) or len(options) > 12:
+        raise ValueError('Expected fixed service environment settings')
+    result = []
+    for key, value in sorted(options.items()):
+        if (not re.fullmatch(r'[A-Z][A-Z0-9]{1,23}_[A-Z][A-Z0-9_]{0,47}', key)
+                or key.startswith(('DBUS_', 'LD_', 'SYSTEMD_', 'XDG_', 'LISTEN_', 'NOTIFY_'))):
+            raise ValueError('Invalid service option name')
+        if type(value) is bool:
+            value = 'true' if value else 'false'
+        elif value not in ('{state}', '{runtime}'):
+            raise ValueError('Only boolean flags and owned directories may be exported')
+        result.append(key + '=' + value)
+    return tuple(result)
+
+
+def _load(name, directory, expected, *, inner):
     name = identifier(name)
     fd = trusted_directory(directory)
     try:
@@ -47,9 +76,11 @@ def load(name, *, directory=DIRECTORY, expected=None):
         import os
         os.close(fd)
     value = json.loads(text, object_pairs_hook=unique_object)
-    if (not isinstance(value, dict) or set(value) not in ({'schema', 'id', 'executable', 'arguments', 'socket', 'workstation_only'},
-                {'schema', 'id', 'executable', 'arguments', 'socket', 'workstation_only', 'state_directory'})
-            or type(value['schema']) is not int or value['schema'] != 1 or value['id'] != name
+    fields = {'schema', 'id', 'executable', 'arguments', 'socket', 'workstation_only'}
+    if inner:
+        fields.update(('environment', 'empty_config'))
+    if (not isinstance(value, dict) or set(value) not in (fields, fields | {'state_directory'})
+            or type(value['schema']) is not int or value['schema'] != (2 if inner else 1) or value['id'] != name
             or type(value['workstation_only']) is not bool):
         raise ValueError('Invalid installed service declaration')
     executable = value['executable']
@@ -75,7 +106,14 @@ def load(name, *, directory=DIRECTORY, expected=None):
         raise ValueError('A private native state directory must select one fixed /var/lib child')
     if state_directory in ('/var/lib/karyo', '/var/lib/systemd', '/var/lib/dpkg', '/var/lib/apt'):
         raise ValueError('A service cannot shadow owner or package-manager state')
+    options = _environment(value.get('environment', {}))
+    config = value.get('empty_config', '')
+    if not isinstance(config, str) or config and not re.fullmatch(r'[a-z][a-z0-9_-]{0,62}', config):
+        raise ValueError('Expected a single configuration directory name')
+    if inner and (len(arguments) > 16 or not any('{socket}' in item for item in arguments)):
+        raise ValueError('A protected daemon needs the captured socket')
     digest = hashlib.sha256(text.encode()).hexdigest()
     if expected is not None and digest != expected:
         raise ValueError('The active installed service declaration changed')
-    return ServiceDeclaration(name, executable, tuple(arguments), socket, value['workstation_only'], digest, state_directory)
+    return ServiceDeclaration(name, executable, tuple(arguments), socket, value['workstation_only'], digest, state_directory,
+                              options, config)

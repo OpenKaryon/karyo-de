@@ -45,7 +45,7 @@ def ready(scope):
     if 'cold_network' in record:
         raise NetworkError('The private desktop is waiting for a physical uplink')
     for role in ('dns', 'forwarding', 'session', 'main_login', 'provider',
-                 'vpn_chain', 'chain_dns', 'outer_dns', 'inner_dns'):
+                 'vpn_chain', 'chain_dns', 'outer_dns', 'inner_dns', 'inner_service'):
         value = record.get(role, {})
         if value.get('pending') is not None or 'refresh' in value:
             raise NetworkError('A desktop transition is still in progress')

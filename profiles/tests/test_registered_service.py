@@ -6,10 +6,9 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from karyo_profiles.service_declaration import load
+from karyo_profiles.service_declaration import load, load_inner
 from karyo_profiles.stock_services import validate_stock
 from karyo_profiles.dispatcher import operation
 from test_stock_services import StockJournal
@@ -35,6 +34,34 @@ class InstalledServiceTest(unittest.TestCase):
             value.pop('state_directory')
             value['arguments']=['--state={caller_selected_path}'];path.write_text(json.dumps(value))
             with self.assertRaises(ValueError):load('org.example.Vpn',directory=path.parent)
+
+    def test_inner_service_has_separate_declarations_and_typed_options(self):
+        import hashlib
+        with tempfile.TemporaryDirectory(dir='/root') as temporary:
+            path = Path(temporary) / 'org.example.Inner.json'
+            options = {'QA_CACHE': False, 'QA_STATE': '{state}', 'QA_RUNTIME': '{runtime}'}
+            value = dict(schema=2, id=path.stem, executable='/usr/bin/python3',
+                         arguments=['--socket={socket}'], socket='api.sock', workstation_only=True,
+                         environment=options, empty_config='example')
+
+            def publish(data):
+                path.write_text(json.dumps(data))
+                return hashlib.sha256(path.read_bytes()).hexdigest()
+
+            digest = publish(value)
+            definition = load_inner(path.stem, directory=path.parent, expected=digest)
+            self.assertEqual(definition.environment, ('QA_CACHE=false', 'QA_RUNTIME={runtime}', 'QA_STATE={state}'))
+            with self.assertRaises(ValueError):
+                load(path.stem, directory=path.parent)
+            publish(dict(value, workstation_only=False))
+            with self.assertRaises(ValueError):
+                load_inner(path.stem, directory=path.parent, expected=digest)
+            for updates in (dict(environment={'DBUS_SYSTEM_BUS_ADDRESS': False}),
+                            dict(environment={'QA_STATE': '/var/lib/example'}),
+                            dict(environment={'QA_CACHE': 0}), dict(empty_config='../etc'),
+                            dict(arguments=['--socket=/run/demo.sock']), dict(schema=1)):
+                with self.subTest(change=updates), self.assertRaises(ValueError):
+                    load_inner(path.stem, directory=path.parent, expected=publish(dict(value, **updates)))
 
     def test_current_native_operation_does_not_accept_a_selected_account(self):
         self.assertEqual(operation({'version':1,'operation':'service-start','id':'org.example.Vpn'}),

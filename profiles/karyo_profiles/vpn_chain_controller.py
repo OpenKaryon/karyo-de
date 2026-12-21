@@ -41,7 +41,7 @@ class ChainController:
         self._state = OuterState.STARTING
         self._index = None
         self._ticket = None
-        self._ready = False
+        self._ready = self._closed = False
         self._retained = False
         self._assignment = self._pending_exit = None
         self._dns_required = False
@@ -64,6 +64,13 @@ class ChainController:
         with self._lock:
             self._require_active()
 
+    def check_service_start(self, path):
+        with self._lock:
+            self._require_active()
+            if (self._carrier.path is not path or self._state is not OuterState.STARTING
+                    or self._ticket is not None or path.transport is not Transport.BLOCKED):
+                raise RuntimeError('Transport startup requires the original closed gateway')
+
     def session_path(self, policy, probe):
         """Observe the transport and resolver generations without issuing permits.
 
@@ -71,6 +78,8 @@ class ChainController:
         a retained graph or a stale DNS process with a live workspace.
         """
         with self._lock:
+            if self._closed:
+                return None
             self._require_active()
             path = self._carrier.path
             observed, revision = self._dns_probe, self._dns_revision
@@ -80,6 +89,8 @@ class ChainController:
         if observed() is not True:
             return None
         with self._lock:
+            if self._closed:
+                return None
             self._require_active()
             if (self._carrier.path is path and self._dns_probe is observed
                     and self._dns_revision is revision):
@@ -275,7 +286,12 @@ class ChainController:
     def retire(self):
         """Close both paths before tearing down either namespace."""
         with self._lock:
+            # The process watcher and the normal owner may race. Only a
+            # confirmed close is idempotent. An uncertain write stays retained.
+            if self._closed:
+                return
             self._require_active()
             self._ready = False
             self._dns_probe = None
             self._close_both()
+            self._closed = True

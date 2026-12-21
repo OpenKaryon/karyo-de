@@ -221,18 +221,31 @@ def profile_uplink():
         sysctl.symlink_to('/usr/bin/busybox')
     store = ConfigStore()
     original = snapshot()
+    retries = Path('/proc/sys/net/ipv4/tcp_orphan_retries')
+    initial = retries.read_text()
     with store.locked():
         neighbor = create_network(store, 1002)
         baseline = snapshot()
         link = ChainUplink(store, NetworkSpec(1003, uuid.uuid4().hex)).create()
         policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-exit', 'direct-inner-only')
         nets = ChainSubnets(*(IPv4Network(f'10.20.{n}.0/30') for n in range(1, 5)))
-        with socket.socket(type=socket.SOCK_DGRAM) as receiver:
+        with socket.socket(type=socket.SOCK_DGRAM) as receiver, socket.socket() as listener:
+            listener.bind((link.spec.host, 0))
+            listener.listen()
+            listener.settimeout(3)
             receiver.settimeout(.35)
             receiver.bind((link.spec.host, 0))
             target = receiver.getsockname()
-            owner, path = link.attach(policy, nets, (('udp', IPv4Address(target[0]), target[1]),),
-                                      mark=45678)
+            endpoints = (('udp', IPv4Address(target[0]), target[1]),
+                         ('tcp', IPv4Address(target[0]), listener.getsockname()[1]))
+            owner, path = link.attach(policy, nets, endpoints, mark=45678)
+            for role in ('inner', 'outer'):
+                with namespace(link.domains[role].name):
+                    check(retries.read_text().strip() == '1', 'Unbounded orphaned transport retries')
+            for name in (link.name, neighbor.name, link.domains['apps'].name):
+                with namespace(name):
+                    check(retries.read_text() == initial, 'Non-transport TCP settings changed')
+            check(retries.read_text() == initial, 'Host TCP settings changed')
             neighbor.verify()
             link.verify()
             with namespace(link.domains['outer'].name):
@@ -261,6 +274,17 @@ def profile_uplink():
                 check(sender.recvfrom(1024) == (nonce, target), 'Recovery reply missing')
             print('PASS profile uplink admitted recovery only after renewal', flush=True)
             files = application_view(link, target, receiver)
+            owner.renew(path)
+            with namespace(link.domains['outer'].name):
+                transport = socket.socket()
+                transport.settimeout(3)
+                transport.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, 45678)
+                transport.connect(listener.getsockname())
+            accepted, peer = listener.accept()
+            check(peer[0] == link.spec.guest, 'TCP recovery used a different uplink')
+            transport.sendall(nonce)
+            accepted.settimeout(3)
+            check(accepted.recv(len(nonce), socket.MSG_WAITALL) == nonce, 'Missing recovery payload')
             with namespace(link.domains['apps'].name):
                 child = subprocess.Popen(['/usr/bin/sleep', '30'])
             try:
@@ -301,7 +325,12 @@ def profile_uplink():
             finally:
                 child.terminate()
                 child.wait(3)
+                # The recovery filter is already closed. No FIN can reach
+                # the receiver, even after the last socket owner exits.
+                transport.close()
+                accepted.close()
             link.detach()
+            print('PASS closed TCP recovery socket released its gateway port', flush=True)
             link.detach()  # A repeated release must not touch the neighboring lease.
             link.close()
         neighbor.verify()

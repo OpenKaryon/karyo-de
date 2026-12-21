@@ -22,14 +22,14 @@ def runtime_paths(files,role):
     return (paths[1],) if role=="bus" else (paths[0],paths[2])
 
 
-def runtime_identity(path,uid,gid):
+def runtime_identity(path,uid,gid,*,mode=0o750):
     parent=trusted_directory(Path(path).parent)
     try:
         fd=os.open(Path(path).name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=parent)
     finally:os.close(parent)
     try:
         info=os.fstat(fd)
-        if info.st_uid!=uid or info.st_gid!=gid or stat.S_IMODE(info.st_mode)!=0o750:
+        if info.st_uid!=uid or info.st_gid!=gid or stat.S_IMODE(info.st_mode)!=mode:
             raise JournalRetained("Private DNS runtime directory ownership changed")
         return [info.st_dev,info.st_ino]
     finally:os.close(fd)
@@ -125,6 +125,7 @@ class JournalDNS:
         self.files,self.services=files,services
         self.token=network.token
         self.transports = {}
+        self.inner_service = None
         role = getattr(files.plan, 'transport', '')
         self.key = role + '_dns' if role in ('inner', 'outer') else 'dns'
 
@@ -136,6 +137,13 @@ class JournalDNS:
             self.transports[role] = JournalDNS.start(
                 self.journal, self.network, DNSSeed(None, ()), accounts=self.files.accounts,
                 service_view='chain-' + role)
+
+    def start_inner(self, path, digest):
+        from .chain_inner import InnerService
+        self.verify_transports()
+        if self.inner_service is not None:
+            raise JournalRetained('An inner transport is already running')
+        self.inner_service = InnerService.start(self.transports['inner'], path, digest)
 
     def verify_transports(self):
         record = self.journal.record(self.token)
@@ -151,6 +159,11 @@ class JournalDNS:
                 if value[name] != _verified_receipt(observer.files, name, getattr(observer.services, name)):
                     raise JournalRetained('Transport DNS process changed')
 
+        if 'inner_service' in record or self.inner_service is not None:
+            if self.inner_service is None or self.inner_service.owner is not self.transports['inner']:
+                raise JournalRetained('Lost the captured inner transport')
+            self.inner_service.verify()
+
     def _close_transports(self):
         for role in ('inner', 'outer'):
             if role + '_dns' not in self.journal.record(self.token):
@@ -160,6 +173,18 @@ class JournalDNS:
             if role not in self.transports:
                 self.transports[role] = JournalDNS.restore_observers(
                     self.journal, self.network, accounts=self.files.accounts, transport=role)
+            if role == 'inner' and 'inner_service' in self.journal.record(self.token):
+                # Recover even after an unexpected daemon exit. A stale
+                # observer may still have the original process descriptor.
+                from .chain_inner import InnerService
+                if self.inner_service is not None:
+                    self.inner_service.scope.release_handles()
+                    self.inner_service = None
+                observed = InnerService.restore(self.transports[role])
+                try:
+                    observed.close()
+                finally:
+                    observed.scope.release_handles()
             self.transports[role].close()
             self.transports.pop(role).release_handles()
 
@@ -287,6 +312,8 @@ class JournalDNS:
 
     def release_handles(self):
         # Detaching observers is never permission to destroy native resources.
+        if self.inner_service is not None:
+            self.inner_service.scope.release_handles()
         for scope in self.transports.values():
             scope.release_handles()
         for unit in (self.services.resolver,self.services.bus):

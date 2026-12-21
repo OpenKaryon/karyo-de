@@ -135,6 +135,11 @@ class ChainNetworks:
         for pin in local:
             _native(pin, '/usr/bin/tee', '/proc/sys/net/ipv6/conf/all/disable_ipv6',
                     '/proc/sys/net/ipv6/conf/default/disable_ipv6', data=b'1\n')
+        # A closed gate also drops the final FIN from an exiting transport.
+        # Bound retries on orphaned TCP sockets in the two disposable
+        # service networks. Leave applications and the physical host alone.
+        for pin in (self.outer, self.inner):
+            _native(pin, '/usr/bin/tee', '/proc/sys/net/ipv4/tcp_orphan_retries', data=b'1\n')
         for pair in pairs:
             pair.create()
         inventory = self._inventory()

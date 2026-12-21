@@ -24,6 +24,8 @@ class TailscaleUnit(OwnedUnit):
 
 
 class TailscaleScope:
+    runtime_mode = 0o750
+
     def __init__(self, dns, *, state_root=STATE_ROOT):
         self.dns, self.files = dns, dns.files
         self.network = self.files.network
@@ -41,7 +43,7 @@ class TailscaleScope:
         return (
             'User=root', 'Group=' + str(plan.gid),
             'NetworkNamespacePath=' + self.network.path,
-            'RuntimeDirectory=' + self.runtime, 'RuntimeDirectoryMode=0750', 'UMask=0077',
+            'RuntimeDirectory=' + self.runtime, f'RuntimeDirectoryMode={self.runtime_mode:04o}', 'UMask=0077',
             'Environment=DBUS_SYSTEM_BUS_ADDRESS=' + plan.bus_address,
             'BindReadOnlyPaths=/run/' + plan.runtime_name + ':/run/systemd/resolve '
                 '/run/' + plan.bus_name + '/bus:/run/dbus/system_bus_socket',
@@ -99,7 +101,7 @@ class TailscaleScope:
         parent = trusted_directory(self.directory)
         try:
             info = os.fstat(parent)
-            if info.st_gid != self.files.plan.gid or stat.S_IMODE(info.st_mode) != 0o750:
+            if info.st_gid != self.files.plan.gid or stat.S_IMODE(info.st_mode) != self.runtime_mode:
                 raise ServiceRetained(self.unit)
             info = os.stat(self.socket.name, dir_fd=parent, follow_symlinks=False)
             if not stat.S_ISSOCK(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1:

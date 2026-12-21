@@ -155,7 +155,8 @@ def change_route(child, path, carrier, receiver):
 
 
 def verify(child, path, plan):
-    require(child.journal.snapshot()['schema'] == 28, 'Transport services were not journaled')
+    schema = 29 if plan.inner_digest is not None else 28
+    require(child.journal.snapshot()['schema'] == schema, 'Transport services were not journaled')
     child.dns.verify_transports()
     for role in ('outer', 'inner'):
         target = child.dns.transports[role].files.network

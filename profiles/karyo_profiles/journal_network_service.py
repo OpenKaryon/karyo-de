@@ -47,7 +47,8 @@ def unit_receipt(scope):
     unit = scope.unit
     return {'invocation': unit.identity.invocation, 'pid': unit.identity.pid, 'start': unit.identity.start,
             'exe': list(unit.executable), 'namespace': list(scope.network.identity),
-            'runtime': [runtime_identity(scope.directory, 0, scope.files.plan.gid)]}
+            'runtime': [runtime_identity(scope.directory, 0, scope.files.plan.gid,
+                                         mode=getattr(scope, 'runtime_mode', 0o750))]}
 
 
 class JournalNetworkService:

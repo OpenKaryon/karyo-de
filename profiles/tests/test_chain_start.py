@@ -15,6 +15,37 @@ from karyo_profiles.vpn_chain_topology import ChainSubnets
 from test_switching import HOME, WORK
 
 
+class ChainDependenciesTest(unittest.TestCase):
+    def test_dead_or_replaced_transport_cannot_renew_the_original_publication(self):
+        def unit():
+            handle = Mock(closed=False, pidfd=9)
+            handle.process.exited.return_value = False
+            return handle
+
+        dns = Mock()
+        dns.services.bus, dns.services.resolver = unit(), unit()
+        dns.transports = {'outer': Mock(), 'inner': Mock()}
+        for observer in dns.transports.values():
+            observer.services.bus, observer.services.resolver = unit(), unit()
+        original = dns.inner_service.scope.unit = unit()
+        with patch("karyo_profiles.journal_forwarder.ForwarderUnit", return_value=unit()), \
+                patch("karyo_profiles.journal_forwarder._listeners", return_value=True) as listeners:
+            forwarder = start.JournalForwarder(Mock(), dns)
+            self.assertTrue(forwarder._live())
+            dns.transports['outer'].services.bus.closed = True
+            self.assertFalse(forwarder._live())
+            dns.transports['outer'].services.bus.closed = False
+            dns.inner_service.scope.unit = unit()
+
+            def died_during_probe(pid):
+                original.process.exited.return_value = True
+                return True
+
+            listeners.side_effect = died_during_probe
+            self.assertFalse(forwarder._live())
+            self.assertFalse(forwarder._live())
+
+
 class ChainStartTest(unittest.TestCase):
     def setUp(self):
         self.policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa')
@@ -60,7 +91,7 @@ class ChainStartTest(unittest.TestCase):
         for invalid in [dict(policy=fallback), dict(nets=full), dict(endpoints=()),
                         dict(endpoints=(('tcp', plan.nets.applications[1], 443),)),
                         dict(nets=replace(plan.nets, carrier=start.DesktopAddress.for_uid(WORK.uid).subnet)),
-                        dict(mark=0)]:
+                        dict(mark=0), dict(inner_digest='bad'), dict(inner_digest=True)]:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 replace(plan, **invalid)
         self.assertIsNone(replace(plan, policy=fallback, nets=full, mark=35).transport_uid)
@@ -94,6 +125,23 @@ class ChainStartTest(unittest.TestCase):
         self.lease.attach.assert_called_once()
         self.assertEqual(start.JournalDNS.start.call_args.args[2], start.DNSSeed(None, ()))
         self.controller.renew.assert_not_called()
+
+    def test_service_uses_the_captured_path_before_starting_any_application(self):
+        self.plan = replace(self.plan, inner_digest='c' * 64)
+        self.registry.chain_plans[WORK.uid] = self.plan
+
+        def stop(path, digest):
+            self.dns.start_transports.assert_called_once_with()
+            self.assertIs(path, self.path)
+            self.assertEqual(digest, self.plan.inner_digest)
+            raise RuntimeError('No service')
+
+        self.dns.start_inner.side_effect = stop
+        with self.assertRaisesRegex(RuntimeError, 'No service'):
+            self.launch()
+        start.JournalSession.start.assert_not_called()
+        self.controller.renew.assert_not_called()
+        self.dns.release_handles.assert_called_once_with()
 
     def test_forwarding_failure_never_attaches_or_starts_pam(self):
         self.select_physical()

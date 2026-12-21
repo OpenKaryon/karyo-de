@@ -9,7 +9,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import fcntl
 import os
+import select
 import subprocess
+import threading
 
 from .networks import NetworkError
 from .vpn_chain_controller import ChainController
@@ -60,6 +62,49 @@ class NetworkPin:
                 env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C'}, cwd='/',
                 timeout=2, check=True,
             )
+
+
+class InnerWatch:
+    """Revoke both gateway permits even if a kernel tunnel outlives its daemon.
+
+    Only the captured launch may supply the process handle. The observer
+    performs no journal or account operations and never switches routes.
+    The main owner joins it before releasing any namespace descriptors.
+    """
+
+    def __init__(self, controller, path, pidfd):
+        controller.check_service_start(path)
+        self._stop = threading.Event()
+        self._controller = controller
+        self._thread = threading.Thread(target=self._observe, name='gateway-exit', daemon=True)
+        self._fd = os.dup(pidfd)
+        try:
+            self._poll = select.poll()
+            self._poll.register(self._fd, select.POLLIN)
+            if self._poll.poll(0):
+                raise NetworkError('Service exited during protected startup')
+            self._thread.start()
+        except BaseException:
+            os.close(self._fd)
+            raise
+
+    def _observe(self):
+        try:
+            # A pidfd event wakes poll immediately. The timeout bounds the
+            # wait on ordinary teardown when the service is still running.
+            while not self._stop.is_set() and not self._poll.poll(200):
+                pass
+        finally:
+            os.close(self._fd)
+            self._controller.retire()
+
+    def close(self):
+        self._stop.set()
+        self._thread.join(6)
+        if self._thread.is_alive():
+            raise NetworkError('Service observer has not finished revocation')
+        # Verify the transaction even if the observer's write failed.
+        self._controller.retire()
 
 
 def kernel_controller(service, carrier, recovery, *, applications, inner, outer):

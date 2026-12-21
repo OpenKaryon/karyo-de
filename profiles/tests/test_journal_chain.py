@@ -97,7 +97,7 @@ class JournalChainTest(JournalFixture, unittest.TestCase):
         with self.assertRaises(JournalRetained):
             restore_network(None, current)
 
-    def test_transport_inventories_are_disjoint_and_retire_inside_out(self):
+    def stage_transports(self):
         from test_journal_dns import configuration, proof
 
         def view(role, index):
@@ -114,6 +114,35 @@ class JournalChainTest(JournalFixture, unittest.TestCase):
         active = dict(current, dns=apps, outer_dns=outer, inner_dns=inner)
         self.journal.change(current, active)
         self.reopen()
+        return current, active
+
+    def test_inner_service_requires_its_own_resolver_and_closed_control_plane(self):
+        from test_journal_dns import proof
+        current, active = self.stage_transports()
+        service = dict(pending=None, declaration='org.example.Service', digest='c' * 64,
+                       state={'directory': [9, 1], 'stamp': [9, 2], 'home': [9, 3]},
+                       socket=[9, 4], unit=dict(proof(), namespace=PROOF['domains']['inner']))
+        running = dict(active, inner_service=service)
+        self.journal.change(active, running)
+        self.reopen()
+        data = self.journal.snapshot()
+        self.assertEqual(data['schema'], 29)
+        with self.assertRaises(ValueError):
+            self.journal.validate(dict(data, schema=28))
+        for change in (dict(pending='operator-prepare'), dict(digest='stale'),
+                       dict(unit=dict(service['unit'], namespace=PROOF['domains']['apps'])),
+                       dict(unit=dict(service['unit'], pid=active['outer_dns']['bus']['pid']))):
+            with self.assertRaises(ValueError):
+                self.journal.change(running, dict(running, inner_service=dict(service, **change)))
+        for invalid in (dict(current, inner_service=service),
+                        dict(running, inner_dns=dict(active['inner_dns'], pending='resolver-stop'))):
+            with self.assertRaises(ValueError):
+                self.journal.change(running, invalid)
+        self.journal.change(running, active)
+
+    def test_transport_inventories_are_disjoint_and_retire_inside_out(self):
+        current, active = self.stage_transports()
+        apps, outer, inner = (active[k] for k in ('dns', 'outer_dns', 'inner_dns'))
         data = self.journal.snapshot()
         self.assertEqual(data['schema'], 28)
         with self.assertRaises(ValueError):

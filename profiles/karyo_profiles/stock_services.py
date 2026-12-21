@@ -191,9 +191,12 @@ class StockService:
             self.scope.close()
         if self.scope.unit.info()['LoadState'] != 'not-found' or os.path.lexists(self.scope.directory):
             raise JournalRetained('Retain the workspace until the stock worker is collected')
+        self.remove_record()
+        self.scope.release_handles()
+
+    def remove_record(self):
         value = self.owner.journal.record(self.owner.token)['network_service'].copy()
         value.pop('stock')
         before = self.owner.journal.record(self.owner.token)
         self.owner.journal.change(before, dict(before, network_service=value))
         if self.owner.stock is self:self.owner.stock = None
-        self.scope.release_handles()
