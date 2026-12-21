@@ -20,6 +20,33 @@ PROOF = {'domains': {'outer': [4, 202], 'inner': [4, 203], 'apps': [4, 204]},
 
 
 class RecordTest(unittest.TestCase):
+    def test_quarantined_login_does_not_repeat_gateway_inspection_each_host_tick(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock, patch
+        from karyo_profiles.journal_session import SessionRegistry
+        from karyo_profiles.user_manager import ManagerPending
+
+        token = 'ab' * 16
+        store, journal = Mock(), Mock()
+        store.locked.side_effect = lambda: nullcontext(store)
+        journal.record.return_value = dict(token=token, vpn_chain={})
+        registry = SessionRegistry(journal, store)
+        registry.deferred.add(token)
+        with (patch('karyo_profiles.journal_session.time.monotonic', return_value=2) as clock,
+              patch.object(registry, 'restore_child', side_effect=[ManagerPending('Busy'), False]) as check,
+              patch('karyo_profiles.journal_session.recover_profiles') as cleanup):
+            registry.poll()
+            clock.return_value = 6
+            registry.poll()
+            self.assertEqual(check.call_count, 1)
+            cleanup.assert_not_called()
+            clock.return_value = 7
+            registry.poll()
+            self.assertEqual(check.call_count, 2)
+            cleanup.assert_called_once()
+            self.assertFalse(registry.chain_retry)
+            self.assertFalse(registry.deferred)
+
     def test_strict_and_optional_direct(self):
         for pending in (None, 'remove'):
             validate_chain(dict(pending=pending, proof=PROOF), NETWORK)
@@ -110,12 +137,29 @@ class JournalChainTest(JournalFixture, unittest.TestCase):
         self.assertEqual(data['schema'], 26)
         with self.assertRaises(ValueError):
             self.journal.validate(dict(data, schema=25))
+        self.check_child_manager(running, active)
         self.journal.change(running, active)
         ordinary = dict(active)
         del ordinary['vpn_chain']
         with self.assertRaises(ValueError):
             self.journal.change(active, ordinary)
         self.assertEqual(self.journal.record(active['token']), active)
+
+    def check_child_manager(self, running, active):
+        manager = dict(pending='manager-prepare', manager=None, graphical=None, bus_view='host-proxy')
+        child = dict(running, session=manager)
+        for invalid in (dict(child, entry='main', source=None), dict(active, session=manager),
+                        dict(child, chain_dns=dict(child['chain_dns'], pending='stop')),
+                        dict(child, session={k: v for k, v in manager.items() if k != 'bus_view'})):
+            with self.assertRaises(ValueError):
+                self.journal.change(running, invalid)
+        self.journal.change(running, child)
+        self.reopen()
+        data = self.journal.snapshot()
+        self.assertEqual(data['schema'], 27)
+        with self.assertRaises(ValueError):
+            self.journal.validate(dict(data, schema=26))
+        self.journal.change(child, running)
 
     def test_pending_domain_mutation_blocks_new_allocation(self):
         self.stage('create')

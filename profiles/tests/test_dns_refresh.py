@@ -145,6 +145,20 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(self.messages), 1)
         self.apply.assert_not_called()
 
+    def test_application_view_never_receives_physical_refresh(self):
+        plan = self.scope.dns.files.plan
+        plan.service_view = 'chain-applications'
+        plan.seed = DNSSeed(None, ())
+        self.monitor.poll(self.profiles, self.store)
+        self.read.assert_not_called()
+        self.apply.assert_not_called()
+        ordinary = SimpleNamespace(graph=self.scope.graph, forwarding=None, journal=Journal(),
+            dns=SimpleNamespace(files=SimpleNamespace(plan=SimpleNamespace(seed=OLD),
+                network=self.scope.dns.files.network)))
+        self.monitor.poll({'isolated': self.scope, SPEC.token: ordinary}, self.store)
+        self.apply.assert_called_once()
+        self.assertIs(self.apply.call_args.args[0], ordinary.dns)
+
     def test_closed_desktops_do_not_trigger_discovery(self):
         self.scope.graph.closed = True
         self.monitor.poll(self.profiles, self.store)

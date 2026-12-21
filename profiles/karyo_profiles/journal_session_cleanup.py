@@ -47,9 +47,9 @@ def baseline_policy(manager,rows):
             and manager_exec_start(manager.command,manager.account.uid)==BASE_MANAGER)
 
 
-def removing_manager(files,proof,*,allow_missing,provider=False,catalog=False,host_bus=False,network_client=False,stock_clients=False):
+def removing_manager(files,proof,*,allow_missing,provider=False,catalog=False,host_bus=False,network_client=False,stock_clients=False,draining=False):
     """Restore full policy or finish its captured empty/absent removal directory."""
-    manager=UserManagerScope(files,provider=provider,catalog=catalog,host_bus=host_bus,network_client=network_client,stock_clients=stock_clients)
+    manager=UserManagerScope(files,provider=provider,catalog=catalog,host_bus=host_bus,network_client=network_client,stock_clients=stock_clients,draining=draining)
     manager.initial_dropins=frozenset(proof["dropins"])
     manager.directory_identity=tuple(proof["directory"]);manager.file_identity=tuple(proof["file"])
     manager.created=True

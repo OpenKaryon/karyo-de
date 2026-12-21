@@ -118,13 +118,102 @@ class ControllerTest(unittest.TestCase):
             self.events.append(('routes', path.transport))
         return self.owner.transition(previous, state, configure, tunnel_index=index, policy=policy)
 
+    def publish(self, path, members=('test-member',)):
+        ticket = self.owner.begin_exit_change(path)
+        assignment = self.owner.publish_exits(path, ticket, group='qa-group',
+                                              members=frozenset(members), tunnel_index=9)
+        return ExitBinding(path, 'qa-group', 'test-member', True, True, True, True, 9, assignment)
+
+    def grants(self, path, proof):
+        self.assertTrue(self.owner.renew(path, lambda: proof))
+        return b'add element inet karyo_chain permit_' in self.events[-1][1]
+
+    def test_only_current_members_can_share_an_exit_device(self):
+        path = self.change(self.path, OuterState.UP)
+        proof = self.publish(path, ('test-member', 'backup'))
+        self.assertTrue(self.grants(path, proof))
+        self.assertTrue(self.grants(path, replace(proof, peer='backup')))
+        self.assertFalse(self.grants(path, replace(proof, peer='unassigned')))
+        self.assertFalse(self.grants(path, proof))
+        proof = self.publish(path)
+        self.assertFalse(self.grants(path, replace(proof, tunnel_index=14)))
+        proof = self.publish(path)
+        self.assertFalse(self.grants(path, replace(proof, assignment=None)))
+        proof = self.publish(path)
+        self.assertFalse(self.grants(path, replace(proof, assignment=replace(proof.assignment))))
+
+    def test_assignment_replacement_closes_even_on_same_path_group_and_device(self):
+        path = self.change(self.path, OuterState.UP)
+        old = self.publish(path)
+        self.assertTrue(self.grants(path, old))
+        self.events.clear()
+        self.owner.begin_exit_change(path)
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(self.events[0][0], 'service')
+        self.assertTrue(self.events[0][1].startswith(b'flush set inet karyo_chain permit_'))
+        self.assertFalse(self.grants(path, old))
+        current = self.publish(path)
+        self.assertTrue(self.grants(path, current))
+        self.assertFalse(self.grants(path, old))
+        self.assertFalse(self.grants(path, current))
+
+    def test_late_member_inventory_cannot_revive_a_withdrawn_exit(self):
+        path = self.change(self.path, OuterState.UP)
+        args = dict(group='qa-group', members=frozenset(('test-member',)), tunnel_index=9)
+        stale = self.owner.begin_exit_change(path)
+        fresh = self.owner.begin_exit_change(path)
+        with self.assertRaises(ValueError):
+            self.owner.publish_exits(path, stale, **args)
+        self.owner.publish_exits(path, fresh, **args)
+        with self.assertRaises(ValueError):
+            self.owner.publish_exits(path, fresh, **args)
+        for withdraw in (self.owner.application_dns, lambda: self.owner.renew(path)):
+            stale = self.owner.begin_exit_change(path)
+            withdraw()
+            with self.assertRaises(ValueError):
+                self.owner.publish_exits(path, stale, **args)
+        stale = self.owner.begin_exit_change(path)
+        replacement = self.change(path, OuterState.UP)
+        with self.assertRaises(ValueError):
+            self.owner.publish_exits(replacement, stale, **args)
+
+    def test_publication_during_observation_and_invalid_replacements(self):
+        path = self.change(self.path, OuterState.UP)
+        old = self.publish(path)
+        fresh = []
+
+        def racing():
+            fresh.append(self.publish(path))
+            self.events.clear()
+            return old
+
+        self.assertFalse(self.owner.renew(path, racing))
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.grants(path, fresh[0]))
+        for bad in (dict(group='wrong'), dict(members=frozenset()), dict(members={'test-member'}),
+                    dict(members=frozenset((None,))), dict(tunnel_index=7), dict(tunnel_index=10),
+                    dict(tunnel_index=11), dict(tunnel_index=True)):
+            proof = self.publish(path)
+            args = dict(group='qa-group', members=frozenset(('test-member',)), tunnel_index=9)
+            with self.assertRaises(ValueError):
+                self.owner.publish_exits(path, self.owner.begin_exit_change(path), **(args | bad))
+            self.assertFalse(self.grants(path, proof))
+        self.owner.begin_exit_change(path)
+        with self.assertRaises(ValueError):
+            self.publish(self.path)
+        self.fail_once = 'service'
+        with self.assertRaises(OSError):
+            self.publish(path)
+        with self.assertRaises(RuntimeError):
+            self.owner.renew(path)
+
     def test_order_and_refusal_of_late_renewals(self):
         path = self.change(self.path, OuterState.UP)
         self.assertEqual([hop for hop, _ in self.events], ['service', 'carrier', 'routes', 'carrier', 'service'])
         for idx in (0, 1):
             self.assertNotIn(b'add element', self.events[idx][1])
         self.assertNotIn(b'add element inet karyo_chain permit_', self.events[-1][1])
-        proof = ExitBinding(path, 'qa-group', 'test-member', True, True, True, True, 9)
+        proof = self.publish(path)
         self.assertTrue(self.owner.renew(path, lambda: proof))
         self.assertIn(b'add element inet karyo_chain permit_', self.events[-1][1])
         fallback = self.change(path, OuterState.LOST)
@@ -154,7 +243,7 @@ class ControllerTest(unittest.TestCase):
 
     def test_pending_observation_cannot_undo_a_newer_decision(self):
         path = self.change(self.path, OuterState.UP)
-        proof = ExitBinding(path, 'qa-group', 'test-member', True, True, True, True, 9)
+        proof = self.publish(path)
 
         def stale():
             self.assertTrue(self.owner.renew(path))
@@ -163,6 +252,8 @@ class ControllerTest(unittest.TestCase):
 
         self.assertFalse(self.owner.renew(path, stale))
         self.assertEqual(self.events, [])
+
+        proof = self.publish(path)
 
         def interrupted():
             self.change(path, OuterState.STOPPED)
@@ -175,24 +266,26 @@ class ControllerTest(unittest.TestCase):
     def test_required_dns_is_live_and_scoped_to_one_transport_generation(self):
         self.owner.application_dns()
         path = self.change(self.path, OuterState.UP)
-        proof = ExitBinding(path, 'qa-group', 'test-member', True, True, True, True, 9)
+        proof = self.publish(path)
         grant = b'add element inet karyo_chain permit_'
         self.owner.renew(path, lambda: proof)
         self.assertNotIn(grant, self.events[-1][1])
         for result in (False, None, 1, True):
             self.owner.application_dns(path, lambda: result)
             self.assertNotIn(grant, self.events[-1][1])
+            proof = self.publish(path)
             self.owner.renew(path, lambda: proof)
             self.assertEqual(grant in self.events[-1][1], result is True)
         fallback = self.change(path, OuterState.LOST)
         with self.assertRaises(ValueError):
             self.owner.application_dns(path, lambda: True)
-        self.owner.renew(fallback, lambda: replace(proof, path=fallback))
-        self.assertNotIn(grant, self.events[-1][1])
+        # A new valid assignment must still wait for this path's resolver.
+        self.assertFalse(self.grants(fallback, self.publish(fallback)))
+        self.owner.application_dns(fallback, lambda: True)
+        self.assertTrue(self.grants(fallback, self.publish(fallback)))
 
     def test_replacing_a_zone_invalidates_an_inflight_exit_observation(self):
         path = self.change(self.path, OuterState.UP)
-        proof = ExitBinding(path, 'qa-group', 'test-member', True, True, True, True, 9)
 
         def delayed():
             self.owner.application_dns()
@@ -201,6 +294,7 @@ class ControllerTest(unittest.TestCase):
             return True
 
         self.owner.application_dns(path, delayed)
+        proof = self.publish(path)
         self.assertFalse(self.owner.renew(path, lambda: proof))
         self.assertEqual(self.events, [])
 
@@ -221,7 +315,7 @@ class ControllerTest(unittest.TestCase):
     def test_stalled_observer_expires_before_publication(self):
         path = self.change(self.path, OuterState.UP)
         self.events.clear()
-        proof = ExitBinding(path, 'qa-group', 'test-member', True, True, True, True, 9)
+        proof = self.publish(path)
         with patch('karyo_profiles.vpn_chain_controller._now', side_effect=[100, 101, 110]):
             with self.assertRaises(TimeoutError):
                 self.owner.renew(path, lambda: proof)

@@ -189,6 +189,7 @@ class JournalSession:
         self.network=dns.network;self.token=dns.token
         self.forwarding,self.provider=forwarding,provider
         self.network_service = network_service
+        self.chain_forwarder = None
         self.host_bus = host_bus
         self.closed = False
         from .worker_collection import WorkerCollection
@@ -199,8 +200,37 @@ class JournalSession:
         self.journal.change(before,dict(before,session=dict(before["session"],**values)))
 
     @classmethod
-    def start(cls,journal,dns,*,host_bus=False):
+    def start(cls,journal,dns,*,host_bus=False,chain_forwarder=None):
+        scope = cls.prepare(journal, dns, host_bus=host_bus, chain_forwarder=chain_forwarder)
+        try:
+            if chain_forwarder is not None:
+                _consumer_network(scope)
+                scope.host_bus.verify()
+            scope.graph = GraphicalSession(scope.manager, host_bus=scope.host_bus)
+            with reserve_console(scope.manager.network.store) as console:
+                scope.graph.start(console)
+                scope.update(pending=None, manager=manager_receipt(scope.manager),
+                             graphical=graphical_receipt(scope.graph))
+            return scope
+        except BaseException:
+            scope.release_handles()
+            raise
+
+    @classmethod
+    def prepare(cls, journal, dns, *, host_bus=False, chain_forwarder=None):
+        from .journal_forwarder import JournalForwarder
+        from .journal_chain import JournalChainNetwork
         record=journal.record(dns.token)
+        if 'vpn_chain' in record:
+            if (not isinstance(dns.network, JournalChainNetwork) or not host_bus
+                    or not isinstance(chain_forwarder, JournalForwarder)
+                    or chain_forwarder.journal is not journal or chain_forwarder.dns is not dns
+                    or 'entry' in record or 'host_bus' in record):
+                raise JournalRetained('A chained child needs its own DNS and a fresh filtered proxy')
+            chain_forwarder.verify()
+        elif chain_forwarder is not None or isinstance(dns.network, JournalChainNetwork):
+            raise JournalRetained('Unexpected gateway on an ordinary child')
+
         if "session" in record or record["dns"]["pending"] is not None:
             raise JournalRetained("Session startup requires its acknowledged DNS resources")
         dns.services.verify()
@@ -211,6 +241,7 @@ class JournalSession:
         network_client=record.get('network_service',{}).get('clients',False)
         manager=UserManagerScope(dns.files,provider="provider" in record,catalog="provider" in record,host_bus=host_bus,network_client=network_client,stock_clients=network_client)
         scope=cls(journal,dns,manager,forwarding=forwarding)
+        scope.chain_forwarder = chain_forwarder
         try:
             scope.provider=restore_optional(journal,dns)
             scope.network_service = restore_network_service(journal, dns)
@@ -223,10 +254,6 @@ class JournalSession:
             scope.update(pending=None,manager=manager_receipt(manager))
             scope.update(pending="login-start")
             if host_bus:scope.host_bus=JournalHostBus.start(journal,dns)
-            scope.graph=GraphicalSession(manager,host_bus=scope.host_bus)
-            with reserve_console(manager.network.store) as console:
-                scope.graph.start(console)
-                scope.update(pending=None,manager=manager_receipt(manager),graphical=graphical_receipt(scope.graph))
             return scope
         except BaseException:
             scope.release_handles()
@@ -308,6 +335,8 @@ class JournalSession:
 
     def close(self):
         if self.closed:return
+        if self.chain_forwarder is not None:
+            self.network.network.retire()
         from .host_network_policy import retire_host_network_policy
         if 'session' not in self.journal.record(self.token):
             retire_host_network_policy(self.journal,self.network.network,
@@ -337,6 +366,9 @@ class JournalSession:
 
     def release_handles(self):
         self.workers.release_handles()
+        if self.chain_forwarder is not None:
+            self.chain_forwarder.release_handles()
+            self.network.release_domains()
         if self.provider is not None:self.provider.release_handles()
         if self.network_service is not None:self.network_service.release_handles()
         if self.host_bus is not None:self.host_bus.release_handles()
@@ -394,6 +426,7 @@ class SessionRegistry:
         self.journal,self.store=journal,store
         self.profiles={}
         self.deferred=set()
+        self.chain_retry = {}
         self.returned=set()
         self.network_watch=None
         self.network_service_watch=None
@@ -415,6 +448,10 @@ class SessionRegistry:
             raise
 
     def restore_child(self, record):
+        if 'vpn_chain' in record:
+            from .journal_chain_session import retire_child
+            retire_child(self.journal, self.store, record)
+            return False
         from .journal_session_cleanup import recover_closed_session
         if recover_closed_session(self.journal,self.store,record):return False
         if recover_prepared_session(self.journal,self.store,record):return False
@@ -431,9 +468,19 @@ class SessionRegistry:
         self.main.poll()
         recovered = False
         for token in tuple(self.deferred):
+            if time.monotonic() < self.chain_retry.get(token, 0):
+                continue
             with self.store.locked():
-                try:live = self.restore_child(self.journal.record(token))
-                except (NetworkServicePending,HostBusPending,ManagerPending,WorkerPending):continue
+                record = self.journal.record(token)
+                try:
+                    live = self.restore_child(record)
+                except (NetworkServicePending, HostBusPending, ManagerPending, WorkerPending):
+                    # The child is already quarantined. Avoid pinning all
+                    # gateways on every host bus tick while its login exits.
+                    if 'vpn_chain' in record:
+                        self.chain_retry[token] = time.monotonic() + 5
+                    continue
+                self.chain_retry.pop(token, None)
                 self.deferred.remove(token)
                 recovered |= not live
         if recovered:
@@ -452,7 +499,14 @@ class SessionRegistry:
                     observer = scope.network_service;scope.network_service = None
                     retire_network_service(self.journal, scope.dns, observer)
                 except (GraphicalPending,ManagerPending,NetworkServicePending,HostBusPending,WorkerPending):continue
-                scope.dns.close()
+                if scope.chain_forwarder is not None:
+                    # An encrypted home may defer retirement beyond DNS shutdown.
+                    if 'chain_dns' in self.journal.record(scope.token):
+                        scope.chain_forwarder.close()
+                    if 'dns' in self.journal.record(scope.token):
+                        scope.dns.close()
+                else:
+                    scope.dns.close()
                 if self.store.settings(scope.manager.account.name).home_encryption == "fscrypt":
                     from .encrypted_home import EncryptedHomes, HomeBusy
                     try:
@@ -466,6 +520,8 @@ class SessionRegistry:
                 from .cold_network import ColdNetwork
                 if 'cold_network' in self.journal.record(scope.token):
                     ColdNetwork.restore(self.journal, scope.network).close()
+                if scope.chain_forwarder is not None and 'vpn_chain' in self.journal.record(scope.token):
+                    scope.network.detach()
                 scope.network.close()
                 scope.release_handles()
                 del self.profiles[token];self.returned.discard(token)
@@ -483,4 +539,5 @@ class SessionRegistry:
         for profile in self.profiles.values():profile.release_handles()
         self.profiles.clear()
         self.deferred.clear()
+        self.chain_retry.clear()
         self.returned.clear()

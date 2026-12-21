@@ -37,6 +37,10 @@ class DNSRefreshMonitor:
 
     def poll(self, profiles, store):
         def running(scope):
+            # Physical DNS and route refresh belong to the uplink owner.
+            # The application resolver has no physical seed, even on reconnect.
+            if getattr(scope.dns.files.plan, 'service_view', None) == 'chain-applications':
+                return False
             if getattr(scope, 'is_main', False) is True:
                 return (not scope.closed and scope.peer is not None
                         and scope.journal.record(scope.token)['main_login']['pending'] is None)

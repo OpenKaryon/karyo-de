@@ -90,19 +90,48 @@ du -h image
 timeout 240 qemu-system-x86_64 -machine pc,accel=tcg -cpu max -smp 2 -m 1536M -nodefaults -display none -nic none -serial stdio -monitor none -no-reboot -kernel /guest/linux -initrd image -append 'console=ttyS0 quiet panic=-1 karyo_chain_test=disposable rdinit=/init loglevel=3 random.trust_cpu=on'"""
 
 
-def inputs(services=False):
+def login_inputs(archive, desktop):
+    # Install actual entry scripts and the dedicated account/session PAM stack
+    # only in the anonymous guest.
+    for source, name in (
+            (HERE.parent / 'session-entry.in', 'profile-session-entry'),
+            (HERE.parent / 'session-wait.in', 'profile-session-wait'),
+            (HERE.parents[1] / 'session/karyo-session.in', 'karyo-session'),
+            (HERE.parent / 'pam.d/karyo-desktop', 'karyo-desktop')):
+        body = source.read_text(encoding='utf-8')
+        for field, path in (('LIBEXECDIR', '/usr/libexec'), ('BINDIR', '/usr/bin'), ('DATADIR', '/usr/share')):
+            body = body.replace('@CMAKE_INSTALL_FULL_' + field + '@', path)
+        data = body.encode('utf-8')
+        spec = tarfile.TarInfo('lab/' + name)
+        spec.size = len(data)
+        archive.addfile(spec, io.BytesIO(data))
+    if desktop:
+        archive.add(HERE / 'native_vpn_chain_desktop.py', arcname='lab/native_vpn_chain_desktop.py')
+    archive.add(HERE / 'native_vpn_chain_services.py', arcname='lab/native_vpn_chain_services.py')
+
+
+def inputs(services=False, *, login=False, crash=False, desktop=False):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode='w') as archive:
         data = (SYSTEM_INIT if services else INIT).encode('ascii')
+        if desktop:
+            data = data.replace(b'TimeoutStartSec=180', b'TimeoutStartSec=260')
         init = tarfile.TarInfo('init')
         init.size = len(data)
         archive.addfile(init, io.BytesIO(data))
         if services:
-            data = GUEST.encode('ascii')
+            script_text = GUEST.replace('python3 -B main.py', 'python3 -B main.py --crash') if crash else GUEST
+            if desktop:
+                script_text = GUEST.replace('python3 -B main.py', 'python3 -B main.py --desktop').replace(
+                    'journalctl --no-pager -n 12', 'journalctl --no-pager -n 28\n    journalctl --no-pager -u qa-origin.service -n 12\n    tail -n 25 /home/qa*/.local/state/karyo/session.log')
+            data = script_text.encode('ascii')
             script = tarfile.TarInfo('lab/guest.sh')
             script.size = len(data)
             archive.addfile(script, io.BytesIO(data))
-            archive.add(HERE / 'native_vpn_chain_services.py', arcname='lab/main.py')
+            if login:
+                login_inputs(archive, desktop)
+            test = 'native_vpn_chain_login.py' if login else 'native_vpn_chain_services.py'
+            archive.add(HERE / test, arcname='lab/main.py')
         else:
             archive.add(HERE / 'native_vpn_chain_joined.py', arcname='lab/main.py')
         archive.add(HERE / 'native_vpn_chain_recovery.py', arcname='lab/native_vpn_chain_recovery.py')
@@ -111,26 +140,74 @@ def inputs(services=False):
     return buf.getvalue()
 
 
+def build(dist, tag, services, login, desktop):
+    args = ['docker', 'build', '--build-arg', 'DIST=' + dist]
+    if services:
+        args.extend(['--build-arg', 'SERVICES=yes'])
+    if login:
+        args.extend(['--build-arg', 'LOGIN=yes'])
+    recipe = (HERE / 'vpn_chain.Dockerfile').read_bytes()
+    if desktop:
+        # Never pass the working directory (including local artifacts) to Docker.
+        # Build the committed graphical components, overlay live profile code at boot.
+        context = io.BytesIO(subprocess.check_output(
+            ['git', 'archive', '--format=tar', 'HEAD'], cwd=HERE.parents[1]))
+        with tarfile.open(fileobj=context, mode='a') as archive:
+            spec = tarfile.TarInfo('qa.Dockerfile')
+            spec.size = len(recipe)
+            archive.addfile(spec, io.BytesIO(recipe))
+        recipe = context.getvalue()
+        args.extend(['--build-arg', 'PAYLOAD=desktop', '-f', 'qa.Dockerfile'])
+    subprocess.run([*args, '-t', tag, '-'], input=recipe, check=True, timeout=1200)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('dist', choices=('trixie', 'resolute'))
     parser.add_argument('--build', action='store_true', help='Build the QA image from distribution packages')
     parser.add_argument('--services', action='store_true', help='Boot a service manager and private DNS units')
+    parser.add_argument('--login', action='store_true', help='Exercise the inactive child login through PAM')
+    parser.add_argument('--crash', action='store_true', help='Lose the login controller before seat activation')
+    parser.add_argument('--desktop', action='store_true', help='Activate the compositor and launch from Start')
     args = parser.parse_args()
-    tag = ('karyo-qa-services:' if args.services else 'karyo-qa-vm:') + args.dist
+    if args.desktop:
+        if args.crash or args.login:
+            parser.error('Choose one login scenario')
+        args.login = True
+    if args.crash and not args.login:
+        parser.error('--crash requires --login')
+    if args.login and args.services:
+        parser.error('Choose one guest scenario')
+    services = args.services or args.login
+    tag = ('karyo-qa-desktop:' if args.desktop else 'karyo-qa-login:' if args.login else 'karyo-qa-services:' if services else 'karyo-qa-vm:') + args.dist
     if args.build:
-        extra = ['--build-arg', 'SERVICES=yes'] if args.services else []
-        subprocess.run(['docker', 'build', '--build-arg', 'DIST=' + args.dist, *extra, '-t', tag, '-'],
-                       input=(HERE / 'vpn_chain.Dockerfile').read_bytes(), check=True, timeout=900)
+        build(args.dist, tag, services, args.login, args.desktop)
+    boot = BOOT
+    if args.login:
+        # Keep room for both the cpio archive and the unpacked graphics libraries.
+        boot = boot.replace('-display none', '-device VGA -display none').replace('1536M', '2304M')
+    if args.desktop:
+        boot = boot.replace('2304M', '3072M').replace('timeout 240', 'timeout 330')
     command = [
         'docker', 'run', '--rm', '--pull=never', '--network=none', '--read-only',
         '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=64',
-        '--memory=3g', '--tmpfs', '/tmp:rw,noexec,size=1100m,mode=1777', '-w', '/tmp',
-        '-i', tag, 'sh', '-ec', BOOT,
+        '--memory=5g' if args.desktop else '--memory=4g' if args.login else '--memory=3g',
+        '--tmpfs', '/tmp:rw,noexec,size=1600m,mode=1777', '-w', '/tmp',
+        '-i', tag, 'sh', '-ec', boot,
     ]
-    result = subprocess.run(command, input=inputs(args.services), stdout=subprocess.PIPE, timeout=265)
+    payload = inputs(services, login=args.login, crash=args.crash, desktop=args.desktop)
+    result = subprocess.run(command, input=payload, stdout=subprocess.PIPE, timeout=355 if args.desktop else 265)
     lines = result.stdout.decode('utf-8', 'replace').replace('\r', '').splitlines()
     print('\n'.join(lines))
+    if args.login:
+        required = ('PASS timed-out PAM login and its manager retired after owner loss' if args.crash
+                    else 'PASS natural manager exit and cleanup after inactive PAM login')
+        if args.desktop:
+            required = 'PASS active shell and menu application used the guarded network'
+            if 'PASS original desktop regained the seat and exchanged data' not in lines:
+                raise SystemExit('Missing live neighbor observation')
+        if required not in lines:
+            raise SystemExit('Missing requested PAM lifetime observation')
     if result.returncode or lines.count('QA_PASS') != 1 or 'QA_FAIL' in lines or 'VERSION_CODENAME=' + args.dist not in lines:
         raise SystemExit('Guest acceptance failed')
 

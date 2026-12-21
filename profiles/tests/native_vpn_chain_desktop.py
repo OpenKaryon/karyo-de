@@ -1,0 +1,207 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Active seat exercise inside the private, diskless test guest."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import time
+
+from karyo_profiles.credentials import LocalAccounts
+from karyo_profiles.logind import Sessions
+from karyo_profiles.model import Ownership
+from native_vpn_chain_services import require
+
+
+HOME = Path('/home/qauser')
+ENV = 'WLR_BACKENDS=headless\nWLR_RENDERER=pixman\nWLR_HEADLESS_OUTPUTS=1\nWLR_LIBINPUT_NO_DEVICES=1\nQT_LOGGING_RULES=karyo.desktop.launch.debug=true\n'
+
+
+def wait(check, reason, seconds=25):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(.25)
+    raise RuntimeError(reason)
+
+
+def as_user(*argv, uid=1003, check=True):
+    runtime = '/run/user/' + str(uid)
+    home = '/home/qaowner' if uid == 1002 else str(HOME)
+    return subprocess.run(['setpriv', f'--reuid={uid}', f'--regid={uid}', '--clear-groups',
+                           'env', 'HOME=' + home, 'XDG_RUNTIME_DIR=' + runtime,
+                           'DBUS_SESSION_BUS_ADDRESS=unix:path=' + runtime + '/bus',
+                           'WAYLAND_DISPLAY=wayland-0', *argv],
+                          timeout=15, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=check)
+
+
+def shell(uid):
+    return not as_user('busctl', '--user', '--no-pager', 'status', 'org.karyo.Shell',
+                       uid=uid, check=False).returncode
+
+
+ECHO = """
+import socket, sys
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+    receiver.bind((sys.argv[1], 45833))
+    while True:
+        message, address = receiver.recvfrom(64)
+        if address[0] == sys.argv[2]:
+            receiver.sendto(message, address)
+"""
+
+
+def check_neighbor(neighbor):
+    require(shell(1002), 'Lost the original shell')
+    neighbor.verify()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.settimeout(4)
+        client.connect((neighbor.spec.guest, 45833))
+        nonce = secrets.token_bytes(32)
+        client.send(nonce)
+        require(client.recv(64) == nonce, 'Missing original session response')
+
+
+@contextmanager
+def login(store, neighbor):
+    # Both logins have real headless compositors and separate user buses.
+    for file, line in [('passwd', 'qaowner:x:1002:1002::/home/qaowner:/bin/sh'),
+                       ('group', 'qaowner:x:1002:'), ('shadow', 'qaowner:!:19000:0:99999:7:::')]:
+        with Path('/etc', file).open('a') as stream:
+            stream.write(line + '\n')
+    subprocess.run(['chpasswd'], input=b'qaowner:' + secrets.token_hex(32).encode() + b'\n', check=True)
+    Path('/home/qaowner').mkdir()
+    os.chown('/home/qaowner', 1002, 1002)
+    with store.locked():
+        store.save_ownership(Ownership((('qaowner', 'qauser'),)))
+    Path('/lab/echo.py').write_text(ECHO)
+    echo = f'/usr/bin/python3 -I /lab/echo.py {neighbor.spec.guest} {neighbor.spec.host} &\n'
+    for home, uid, extra in [(HOME, 1003, ''), (Path('/home/qaowner'), 1002, echo)]:
+        config = home / '.config/karyo'
+        config.mkdir(parents=True)
+        (config / 'session.env').write_text(ENV + extra)
+        for entry in (config.parent, config, config / 'session.env'):
+            os.chown(entry, uid, uid)
+    require(Path('/sys/class/tty/tty0/active').read_text().strip() == 'tty1', 'Unexpected foreground VT')
+    subprocess.run(['systemd-run', '--quiet', '--collect', '--unit=qa-origin.service',
+                    '--uid=1002', '--gid=1002', '-p', 'PAMName=karyo-desktop',
+                    '-p', 'NetworkNamespacePath=' + neighbor.path, '-p', 'StandardInput=tty-fail',
+                    '-p', 'TTYPath=/dev/tty1', '--setenv=XDG_SEAT=seat0', '--setenv=XDG_VTNR=1',
+                    '--setenv=XDG_SESSION_TYPE=wayland', '--setenv=XDG_SESSION_CLASS=user',
+                    '--setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1002/bus',
+                    '--setenv=HOME=/home/qaowner', '-p', 'WorkingDirectory=/home/qaowner',
+                    '--', '/usr/libexec/karyo/profile-session-entry'], check=True, timeout=15)
+    sessions = Sessions()
+    source = wait(lambda: next((s for s in sessions.all() if s.uid == 1002 and s.active), None),
+                  'Source did not acquire the initial seat')
+    try:
+        wait(lambda: shell(1002), 'The original shell did not start')
+        with store.locked():
+            check_neighbor(neighbor)
+        yield source
+        require(sessions.get(source.id).active and sessions.seat_active() == source.id,
+                'The registry did not return to the original seat')
+        with store.locked():
+            check_neighbor(neighbor)
+        print('PASS original desktop regained the seat and exchanged data', flush=True)
+    finally:
+        if any(s.id == source.id for s in sessions.owners(1002)):
+            sessions.command.run('terminate-session', source.id, timeout=5)
+        wait(lambda: not sessions.owners(1002), 'Source did not retire')
+
+
+# The launched program receives no namespace arguments or special privileges.
+# The destination is on the adjacent carrier segment. There is a connected
+# route even before the default route or either client is installed.
+PROBE = """
+import json, os, socket
+from pathlib import Path
+def identity(path):
+    stat = os.stat(path)
+    return [stat.st_dev, stat.st_ino]
+answer = socket.gethostbyname('peer.workspace.test.')
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+    sender.sendto(b'qa', ('10.20.2.1', 45832))
+result = Path.home() / 'response'
+result.write_text(json.dumps([os.getuid(), identity('/proc/self/ns/net'),
+                              identity('/run/dbus/system_bus_socket'), answer,
+                              os.environ['WAYLAND_DISPLAY'], int(os.environ['LABWC_PID'])]))
+result.rename(result.with_suffix('.json'))
+"""
+
+
+def observe(network):
+    prefix = ['ip', 'netns', 'exec', network.owner.name + '-inner', 'nft']
+    rules = b"""
+table inet qa {
+    chain before {
+        type filter hook forward priority -20; policy accept;
+        iifname "apps" ip daddr 10.20.2.1 udp dport 45832 counter
+    }
+    chain after {
+        type filter hook forward priority 20; policy accept;
+        iifname "apps" ip daddr 10.20.2.1 udp dport 45832 counter
+    }
+}
+"""
+    subprocess.run([*prefix, '-f', '-'], input=rules, check=True, timeout=5)
+
+    def verify():
+        data = subprocess.check_output([*prefix, '-j', 'list', 'table', 'inet', 'qa'], timeout=5)
+        counts = {entry['rule']['chain']: expr['counter']['packets']
+                  for entry in json.loads(data)['nftables'] if 'rule' in entry
+                  for expr in entry['rule']['expr'] if 'counter' in expr}
+        require(counts == {'before': 1, 'after': 0}, f'Unexpected forwarding counters {counts}')
+        subprocess.run([*prefix, 'delete', 'table', 'inet', 'qa'], check=True, timeout=5)
+    return verify
+
+
+def logout(registry):
+    # Match the environment used by the shell's Sign out action.
+    child, = registry.profiles.values()
+    with registry.store.locked():
+        require(child.graph.compositor_ready(), 'No captured compositor at logout')
+        as_user('env', 'LABWC_PID=' + str(child.graph.pid), 'labwc', '--exit')
+    deadline = time.monotonic() + 55
+    while registry.profiles:
+        registry.poll()
+        require(time.monotonic() < deadline, 'Active desktop did not retire')
+        if registry.profiles:
+            time.sleep(.5)
+    require(not registry.journal.snapshot()['profiles'], 'Stale active login receipts')
+    require(not Path('/run/systemd/system/user@1003.service.d').exists(), 'Manager policy remained')
+    print('PASS active login and its manager retired through the registry', flush=True)
+
+
+def activate(child, source, network, neighbor):
+    apps = Path('/usr/share/applications')
+    apps.mkdir(exist_ok=True)
+    (apps / 'qaorbit.desktop').write_text(
+        '[Desktop Entry]\nType=Application\nName=Qaorbit\nExec=/usr/bin/python3 -I /lab/probe.py\n')
+    Path('/lab/probe.py').write_text(PROBE)
+    counters = observe(network)
+    caller = LocalAccounts().by_uid(source.uid)
+    require(child.enter(caller)['changed'], 'Seat was not activated')
+    wait(child.graph.compositor_ready, 'The seat did not start labwc')
+    print('PASS seat activation and compositor identity', flush=True)
+    wait(lambda: shell(1003), 'No shell on the user bus')
+    child.verify_consumers()
+    # ToggleStart answers on the user bus once the Qt event loop is serving
+    # requests. Allow the first frame and keyboard focus to settle under TCG.
+    time.sleep(2)
+    as_user('karyo-shell', '--start')
+    print('PASS Start toggle acknowledged', flush=True)
+    as_user('wtype', '-s', '3000', '-d', '210', 'qaorbit', '-s', '3000', '-k', 'Return')
+    result = HOME / 'response.json'
+    wait(result.is_file, 'Start menu application did not report back')
+    require(json.loads(result.read_text()) == [1003, list(network.identity),
+            list(child.host_bus.scope.socket_identity), '192.0.2.9', 'wayland-0', child.graph.pid],
+            'Unexpected desktop application identity or DNS')
+    counters()
+    check_neighbor(neighbor)
+    child.verify_consumers()
+    print('PASS active shell and menu application used the guarded network', flush=True)

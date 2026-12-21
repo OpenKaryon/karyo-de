@@ -46,6 +46,37 @@ It must not expose that source to applications or their DNS lookups.
    a client-supplied binding as evidence. The model alone does not filter
    packets or close races between an observation and a kernel change.
 
+## Changing the exit group membership
+
+Only the trusted owner of an exclusively managed service may publish its
+assignment. The controller does not discover server policy. An adapter
+must prevent selection of an unrelated exit for the entire permit lifetime,
+including changes between observations. This includes more specific routes
+to other peers. If a service can automatically accept an unrelated route
+on the same tunnel without advance notice, leave application access closed.
+Polling the current selection can detect this after traffic has already
+passed.
+
+1. Call `begin_exit_change(path)` before editing the assignment or starting
+   asynchronous discovery. Wait for the application permit to be flushed.
+   This leaves the service transport and local DNS observer in place.
+   Discard the returned ticket for a withdrawal without a replacement.
+2. While the gate is closed, validate the exclusive routing policy, exact
+   group, complete set of allowed peer identities and captured inner tunnel
+   index. Pass these to `publish_exits(path, ticket, group=..., members=...,
+   tunnel_index=...)`. Use a nonempty frozenset of peer IDs. Publication
+   consumes the ticket and leaves the gate closed.
+3. On each renewal, observe the actual service and supply an `ExitBinding`
+   referencing that exact assignment object. A peer switch within the same
+   published set is permitted. A different interface or an unlisted peer
+   invalidates the assignment. A successful renewal call can mean the
+   controller applied a closed policy.
+4. Repeat discovery after any withdrawal, transport transition, change
+   to the DNS observer or failed readiness check. Pending discoveries and
+   old observations cannot restore a revoked assignment, even when the
+   group, interface and peers are unchanged. Keep both tickets and
+   assignments in the owner process only.
+
 ## Cold startup
 
 `ChainNetworks.start` takes three fresh workspace namespaces and a fourth
@@ -110,8 +141,9 @@ the chain receipt before the existing host forwarding and network recovery.
 The diskless tests kill a separate controller process during recovery traffic
 and after unlinking the first domain. A replacement with the same name must
 survive untouched. These tests use synthetic account and login records.
-The chain receipt currently excludes ordinary DNS, service and login records
-to prevent attaching those consumers to the forwarding-only uplink.
+The chain receipt excludes the ordinary uplink resolver, network clients,
+worker collection and main login. An application-side child preparation
+uses a separate DNS projection and a filtered bus.
 
 ## Kernel transactions
 
@@ -332,6 +364,89 @@ A live application keeps the services and journal in place. Once it exits,
 recovery stops the captured proxy and private DNS before removing links.
 The guest checks this sequence by killing its own controller, keeping a
 consumer alive for the first recovery pass and retrying after it exits.
+
+### Child session lifetime
+
+Schema 27 allows an originating login to prepare a child against the
+captured application network. Supply the acknowledged forwarder to
+`JournalSession.start` with the filtered bus enabled. The preparation
+phase installs the user manager policy before starting the proxy. The
+graphical launcher checks the current application network and proxy
+again before entering PAM. Ordinary physical DNS refresh skips this
+projection. The gateway owner must handle physical path changes separately.
+
+After controller loss the registry pins the recorded domains and disables
+their application and upstream links before examining the manager. A live
+manager or graphical process keeps its journal and policy. Once they have
+exited, recovery verifies the original policy and stops the proxy before
+removing the manager drop-in. Only then can it retire private DNS and
+the network. An incomplete manager preparation without a receipt needs
+review. Recovery cannot reissue an internet permit.
+
+The service guest supplies a synthetic source login and starts the actual
+user manager and an ordinary client after preparation. It tests normal
+shutdown and kills the controller with the manager still running. This
+covers the interval before graphical login. The fixture does not start
+the compositor or perform a seat switch.
+
+### Inactive graphical login
+
+Build the optional login guest and run both cases on each base.
+
+```sh
+for base in trixie resolute
+do
+    python3 profiles/tests/run_vpn_chain_vm.py "$base" --login --build
+    python3 profiles/tests/run_vpn_chain_vm.py "$base" --login --crash
+done
+```
+
+This guest uses the packaged compositor executable for identity checks
+and installs the production session templates and PAM stack in memory.
+Its synthetic source record stands in for the originating login. The
+child has a fresh local account and no external network. The test starts
+the real PAM child on a free inactive console, checks the waiting process,
+and launches a DNS client through its user manager. Both must inherit
+the application network and filtered host bus.
+
+The normal run closes the inactive login and waits for logind to release
+its manager. The crash run interrupts only the owner. The replacement
+registry must quarantine the child without adopting it, then wait for
+the original entry timeout and natural manager exit before retirement.
+Neither case activates the console or runs the desktop shell.
+
+## Active graphical login
+
+```sh
+for base in trixie resolute
+do
+    python3 profiles/tests/run_vpn_chain_vm.py "$base" --desktop --build
+done
+```
+
+The desktop image compiles the shell, lock and style from the local DE
+commit. The test runner supplies the current profile modules and login
+templates when booting the guest. Rebuild after changing graphical
+components. The guest has no external network adapter, persistent disk
+or display on the host.
+
+Two ordinary test users run separate headless compositors. The first
+login starts on the foreground console with a private network and a UDP
+responder. The second uses the journaled child startup and seat switch.
+Start launches a temporary desktop entry by search. Its process reports
+the UID, namespace, system bus socket, private DNS answer and display.
+Two independent counters check that its datagram to the adjacent carrier
+segment reaches the forwarding filter and stops there. The first session
+must still answer fresh challenges while the second is active, after its
+shutdown and on return to the original seat. The second user exits the
+compositor. The normal session registry must return to the original
+login and release the child manager policy and all journal entries.
+
+This scenario exercises a closed application gate without an exit. The
+test supplies the chain policy directly to the network owner. The first
+seat uses a test service for its PAM entry. Installed policy selection,
+provider authorization and successful internet delivery through an exit
+remain separate checks.
 
 ## Installed acceptance still required
 

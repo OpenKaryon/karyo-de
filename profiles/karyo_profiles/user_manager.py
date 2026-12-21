@@ -73,13 +73,21 @@ def manager_exec_start(command, uid):
 
 
 class UserManagerScope:
-    def __init__(self, files, *, sessions=None, command=None, process=None, provider=False, catalog=False, host_bus=False, network_client=False, stock_clients=False):
+    def __init__(self, files, *, sessions=None, command=None, process=None, provider=False, catalog=False, host_bus=False, network_client=False, stock_clients=False, draining=False):
         if type(provider) is not bool or type(catalog) is not bool or catalog and not provider:
             raise ValueError("The provider launch policy must be explicit")
         self.files, self.network = files, files.network
         if type(host_bus) is not bool:raise ValueError('The host-service bus view must be explicit')
         from .dns import check_application_admission
-        check_application_admission(files, filtered=host_bus)
+        if draining:
+            from .vpn_chain_uplink import ApplicationNetwork
+            if (not host_bus or not isinstance(files.network, ApplicationNetwork)
+                    or files.plan.service_view != 'chain-applications'
+                    or not files.network.owner.retired or files.network.owner.controller is not None):
+                raise ServiceError('Only a quarantined application network can restore a manager for removal')
+            files.network.verify()
+        else:
+            check_application_admission(files, filtered=host_bus)
         self.host_bus_view = host_bus
         self.catalog = catalog
         if provider or catalog:

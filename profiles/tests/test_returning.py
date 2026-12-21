@@ -144,7 +144,7 @@ class PollTest(unittest.TestCase):
         scope.forwarding=scope.provider=None
         registry.journal.record.return_value={}
         scope.token="token"
-        scope.network_service=None
+        scope.network_service=scope.chain_forwarder=None
         registry.profiles={"token":scope}
         return registry,scope
 
@@ -184,6 +184,27 @@ class PollTest(unittest.TestCase):
         with patch("karyo_profiles.returning.ReturnAfterExit"):registry.poll()
         closes=[str(call).split("(",1)[0] for call in order.mock_calls if str(call).endswith(".close()")]
         self.assertEqual(closes,["call.dns.close","call.forwarding.close","call.network.close"])
+
+    def test_chain_retirement_removes_dns_before_links_and_does_not_repeat_closed_layers(self):
+        for dns_live in (True, False):
+            with self.subTest(dns_live=dns_live):
+                registry, scope = self.fixture()
+                registry.returned.add(scope.token)
+                scope.graph.closed = True
+                scope.chain_forwarder = Mock()
+                receipt = {'vpn_chain': {}}
+                if dns_live:
+                    receipt.update(chain_dns={}, dns={})
+                registry.journal.record.return_value = receipt
+                order = Mock()
+                order.attach_mock(scope.chain_forwarder, 'forwarder')
+                order.attach_mock(scope.dns, 'dns')
+                order.attach_mock(scope.network, 'network')
+                registry.poll()
+                expected = ['forwarder.close', 'dns.close'] if dns_live else []
+                self.assertEqual([call[0] for call in order.mock_calls],
+                                 expected + ['network.detach', 'network.close'])
+                self.assertFalse(registry.profiles)
 
     def test_unknown_close_failure_preserves_lower_resources(self):
         registry,scope=self.fixture();scope.graph.process.exited.return_value=True;scope.close.side_effect=RuntimeError("Unknown")

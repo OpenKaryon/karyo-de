@@ -17,7 +17,7 @@ from karyo_profiles.journal import JournalRetained, RuntimeJournal
 from karyo_profiles.journal_chain import JournalChainNetwork
 from karyo_profiles.journal_dns import JournalDNS, recover_profiles
 from karyo_profiles.journal_host_bus import JournalHostBus
-from karyo_profiles.journal_session import verify_namespace_consumers
+from karyo_profiles.journal_session import JournalSession, SessionRegistry, verify_namespace_consumers
 from karyo_profiles.journal_forwarder import JournalForwarder
 from karyo_profiles.host_bus import HostBusScope
 from karyo_profiles.networks import NetworkSpec, create_network
@@ -170,23 +170,90 @@ def spawn_consumer(name):
                             stdout=subprocess.PIPE)
 
 
-def crash(store, policy, nets):
+def prepared_child(store, channel, accounts, sessions, policy, nets):
+    # Synthetic source login only. No PAM session is created for the child.
+    source = SimpleNamespace(id='qa1', name='owner', uid=1002, vt=2)
+    account = accounts.by_uid(1003)
+    with RuntimeJournal() as journal, store.locked():
+        token = journal.begin(account, source)
+        lease = JournalChainNetwork._create(journal, store, account, token, None)
+        target = IPv4Address(lease.network.spec.host)
+        controller, path = lease.attach(policy, nets, (('udp', target, 45678),), mark=45678)
+        dns = JournalDNS.start(journal, lease, DNSSeed(None, ()), service_view='chain-applications')
+        view = ChainDNS('workspace.test', IPv4Address('198.51.100.4'),
+                        (('peer.workspace.test', IPv4Address('192.0.2.9')),))
+        forwarder = JournalForwarder.start(journal, dns, view)
+        forwarder.publish(path)
+        controller.renew(path)
+        before = journal.snapshot()
+        for options in ({'host_bus': True}, {'chain_forwarder': forwarder}):
+            try:
+                JournalSession.prepare(journal, dns, **options)
+            except JournalRetained:
+                require(journal.snapshot() == before, 'Partial login altered the journal')
+            else:
+                raise RuntimeError('Incomplete application preparation was accepted')
+        child = JournalSession.prepare(journal, dns, host_bus=True, chain_forwarder=forwarder)
+        child.host_bus.verify()
+        subprocess.run(['systemctl', 'start', child.manager.name], check=True, timeout=30)
+        child.manager.verify_policy(child.manager.info())
+        query(child.host_bus.scope, dns.files.network, '192.0.2.9', user_unit=True)
+        if channel is None:
+            subprocess.run(['systemctl', 'stop', child.manager.name, 'user-runtime-dir@1003.service'],
+                           check=True, timeout=30)
+            child.close()
+            require(lease.network.retired, 'Child shutdown did not revoke the gateway')
+            forwarder.close()
+            dns.close()
+            lease.detach()
+            lease.close()
+            child.release_handles()
+            require(not journal.snapshot()['profiles'], 'Normal child retirement retained the journal')
+            print('PASS normal protected manager retirement', flush=True)
+            return
+        channel.sendall(token.encode('ascii'))
+        signal.pause()
+
+
+def check_prepared_crash(store, token):
+    policy = Path('/run/systemd/system/user@1003.service.d/90-karyo-profile.conf')
+    with RuntimeJournal() as journal:
+        before = journal.snapshot()
+        require(before['schema'] == 27 and policy.is_file(), 'Missing protected session policy')
+        registry = SessionRegistry(journal, store).restore()
+        require(registry.deferred == {token} and not registry.profiles, 'Busy manager was adopted')
+        require(before == journal.snapshot() and policy.is_file(), 'Busy manager lost its policy')
+        name = 'karyo-' + token + '-apps'
+        link = json.loads(subprocess.check_output(['ip', '-n', name, '-j', 'link', 'show', 'eth0']))[0]
+        require('UP' not in link['flags'], 'Manager retained an application uplink after owner loss')
+        # Only the disposable guest controls this isolated user manager.
+        subprocess.run(['systemctl', 'stop', 'user@1003.service', 'user-runtime-dir@1003.service'],
+                       check=True, timeout=30)
+        registry.poll()
+        require(not registry.deferred and not journal.snapshot()['profiles'], 'Stale child session')
+        require(not policy.parent.exists(), 'Prepared user manager policy was retained')
+        print('PASS owner loss quarantined the active manager and retired it after exit', flush=True)
+
+
+def crash(store, policy, nets, owner=service_owner):
     # The fixture has no login or password database for the disposable user.
     accounts = SimpleNamespace(by_uid=LocalAccounts().by_uid, expiry_day=lambda name: None,
                                password_hash=lambda name: 'test')
     sessions = SimpleNamespace(owners=lambda uid: ())
+    if owner is prepared_child:
+        prepared_child(store, None, accounts, sessions, policy, nets)
     parent, channel = socket.socketpair(type=socket.SOCK_SEQPACKET)
     pid = os.fork()
     if pid == 0:
         parent.close()
         try:
-            service_owner(store, channel, accounts, sessions, policy, nets)
+            owner(store, channel, accounts, sessions, policy, nets)
         except BaseException:
             traceback.print_exc()
         os._exit(1)
     channel.close()
     try:
-        parent.settimeout(65)
+        parent.settimeout(90)
         token = parent.recv(64).decode('ascii')
         require(len(token) == 32, 'No service owner receipt')
     finally:
@@ -195,6 +262,8 @@ def crash(store, policy, nets):
         _, status = os.waitpid(pid, 0)
     require(os.waitstatus_to_exitcode(status) == -signal.SIGKILL, 'Owner was not killed')
 
+    if owner is prepared_child:
+        return check_prepared_crash(store, token)
     name = 'karyo-' + token + '-apps'
     with RuntimeJournal() as journal:
         before = journal.snapshot()
@@ -243,6 +312,7 @@ def main():
         link.close()
         neighbor.verify()
     crash(store, policy, nets)
+    crash(store, policy, nets, prepared_child)
     with store.locked():
         neighbor.verify()
         neighbor.close()

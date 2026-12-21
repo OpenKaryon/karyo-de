@@ -89,6 +89,31 @@ class PathGeneration:
                 and observation.ipv6_protected is True)
 
 
+@dataclass(frozen=True, eq=False)
+class ExitAssignment:
+    """One trusted publication. Even an identical replacement is a new revision."""
+
+    path: PathGeneration
+    group: str
+    members: frozenset[str]
+    tunnel_index: int
+
+    def __post_init__(self):
+        if (not isinstance(self.path, PathGeneration) or self.path.transport is Transport.BLOCKED
+                or type(self.group) is not str or self.group != self.path.policy.exit_group
+                or type(self.members) is not frozenset or not self.members
+                or any(type(peer) is not str or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', peer)
+                       for peer in self.members)
+                or type(self.tunnel_index) is not int or not 1 < self.tunnel_index < 2**31):
+            raise ValueError('Expected the active exit group, its members and captured tunnel')
+
+    def allows(self, binding):
+        return (type(binding) is ExitBinding and binding.assignment is self
+                and binding.path == self.path and binding.exit_group == self.group
+                and type(binding.peer) is str and binding.peer in self.members
+                and binding.tunnel_index == self.tunnel_index)
+
+
 @dataclass(frozen=True)
 class ExitBinding:
     """Owner evidence. An unsupported address family must be blocked.
@@ -105,3 +130,4 @@ class ExitBinding:
     ipv4_protected: bool
     ipv6_protected: bool
     tunnel_index: int
+    assignment: ExitAssignment | None = None

@@ -11,7 +11,7 @@ from threading import Lock
 import time
 from uuid import uuid4
 
-from .vpn_chain import OuterState, PathGeneration, Transport
+from .vpn_chain import ExitAssignment, OuterState, PathGeneration, Transport
 from .vpn_chain_guard import CarrierGate, LEASE_SECONDS
 from .vpn_chain_service import ServiceGate
 from .vpn_chain_recovery import RecoveryGate
@@ -43,6 +43,7 @@ class ChainController:
         self._ticket = None
         self._ready = False
         self._retained = False
+        self._assignment = self._pending_exit = None
         self._dns_required = False
         self._dns_probe = None
 
@@ -63,6 +64,48 @@ class ChainController:
         with self._lock:
             self._require_active()
 
+    def _withdraw_exit(self):
+        self._ticket = self._assignment = self._pending_exit = None
+        try:
+            self._write_service(self._service.applications.close())
+        except BaseException:
+            self._close_both()
+            raise
+
+    def begin_exit_change(self, path):
+        """Close before any membership edit or asynchronous discovery.
+
+        Keep both the returned ticket and the eventual assignment inside the
+        trusted owner. A withdrawal can simply discard the new ticket.
+        """
+        with self._lock:
+            self._require_active()
+            if path != self._carrier.path:
+                raise ValueError('Obsolete exit assignment')
+            self._withdraw_exit()
+            self._pending_exit = object()
+            return self._pending_exit
+
+    def publish_exits(self, path, ticket, *, group, members, tunnel_index):
+        """Publish the exclusively controlled service's confirmed membership.
+
+        Each ticket can be used once. Another change or a new transport or
+        resolver invalidates outstanding discovery. A fresh observation is
+        still required to authorize application traffic.
+        """
+        with self._lock:
+            self._require_active()
+            if path != self._carrier.path or ticket is None or ticket is not self._pending_exit:
+                raise ValueError('Missing or obsolete exit publication')
+            self._pending_exit = self._ticket = None
+            assignment = ExitAssignment(path, group, members, tunnel_index)
+            service = self._service
+            if (tunnel_index in (service.carrier.index, service.applications.app_index)
+                    or service.direct is not None and tunnel_index == service.direct.index):
+                raise ValueError('The exit cannot be a workspace link')
+            self._assignment = assignment
+            return assignment
+
     def application_dns(self, path=None, probe=None):
         """Require a live private resolver for this and all subsequent paths.
 
@@ -76,14 +119,8 @@ class ChainController:
             self._require_active()
             if path is not None and path != self._carrier.path:
                 raise ValueError('Obsolete application DNS generation')
-            self._ticket = None
+            self._withdraw_exit()
             self._dns_required = True
-            self._dns_probe = None
-            try:
-                self._write_service(self._service.applications.close())
-            except BaseException:
-                self._close_both()
-                raise
             self._dns_probe = probe
 
     def _require_active(self):
@@ -95,7 +132,7 @@ class ChainController:
         # renewals, close both known sets and retain the network for cleanup.
         # If a replacement did commit, its sets were empty on creation.
         self._retained = True
-        self._ticket = None
+        self._ticket = self._assignment = self._pending_exit = None
         try:
             self._write_service(self._service.close())
         finally:
@@ -125,7 +162,7 @@ class ChainController:
             self._require_active()
             if previous != self._carrier.path:
                 raise ValueError('Obsolete transport event')
-            self._ticket = None
+            self._ticket = self._assignment = self._pending_exit = None
             self._dns_probe = None
             try:
                 current = previous.policy
@@ -172,7 +209,7 @@ class ChainController:
                 return False
             if observe is None:
                 # A withdrawal must commit before another sampler can start.
-                self._ticket = None
+                self._ticket = self._assignment = self._pending_exit = None
                 try:
                     self._write_service(self._service.update(self._state, None))
                     self._refresh_carrier(path)
@@ -180,12 +217,15 @@ class ChainController:
                     self._close_both()
                     raise
                 return True
+            assignment = self._assignment
             dns_required, probe = self._dns_required, self._dns_probe
             ticket = self._ticket = object()
             deadline = _now() + LEASE_SECONDS
 
         try:
             binding = observe()
+            if assignment is None or not assignment.allows(binding):
+                binding = None
             if binding is not None and dns_required and (probe is None or probe() is not True):
                 binding = None
         except BaseException:
@@ -201,6 +241,8 @@ class ChainController:
             try:
                 if _now() >= deadline:
                     raise TimeoutError('Expired gateway observation')
+                if not path.permits_internet(self._state, binding):
+                    self._assignment = binding = None
                 self._apply(binding, deadline)
             except BaseException:
                 self._close_both()

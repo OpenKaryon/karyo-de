@@ -109,6 +109,12 @@ class JournalChainNetwork(JournalNetwork):
             return ApplicationNetwork.draining(self.network)
         return ApplicationNetwork(self.network)
 
+    def release_domains(self):
+        # Drop only our borrowed handles. Named namespaces remain journaled.
+        domains = self.network.domains
+        for role in tuple(domains):
+            os.close(domains.pop(role).pin.fd)
+
     def detach(self):
         before = self.journal.record(self.token)
         self.network.retire()
