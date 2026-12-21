@@ -7,8 +7,8 @@ from .journal import JournalRetained, validate_account
 from .journal_network import JournalNetwork, namespace_processes, offline, receipt
 from .networks import NetworkSpec, pin_namespace
 from .vpn_chain_kernel import NetworkPin
-from .vpn_chain_topology import _ip, _links
-from .vpn_chain_uplink import ChainDomain, ChainUplink, _port
+from .vpn_chain_topology import ChainNetworks, _ip, _links
+from .vpn_chain_uplink import ApplicationNetwork, ChainDomain, ChainUplink, _port
 
 
 # The order also defines which missing domains a removal may explain.
@@ -91,6 +91,8 @@ class JournalChainNetwork(JournalNetwork):
         self.journal.change(before, creating)
         owner, path = self.network.attach(policy, nets, endpoints, uid=uid, mark=mark)
         try:
+            # Real workspaces must publish a fresh DNS view before any exit.
+            owner.application_dns()
             active = dict(before, vpn_chain={'pending': None, 'proof': _proof(self.network)})
             self.journal.change(creating, active)
         except BaseException:
@@ -98,11 +100,20 @@ class JournalChainNetwork(JournalNetwork):
             raise
         return owner, path
 
+    def applications(self, record, *, recovery=False):
+        layer = record['vpn_chain']
+        if (record['token'] != self.token or layer['pending'] is not None
+                or record['network'] != receipt(self.network) or layer['proof'] != _proof(self.network)):
+            raise JournalRetained('The application network no longer matches its gateway')
+        if recovery:
+            return ApplicationNetwork.draining(self.network)
+        return ApplicationNetwork(self.network)
+
     def detach(self):
         before = self.journal.record(self.token)
         self.network.retire()
         chain = before['vpn_chain']
-        if (chain['pending'] not in (None, 'remove') or before['network'] != receipt(self.network)
+        if ('dns' in before or chain['pending'] not in (None, 'remove') or before['network'] != receipt(self.network)
                 or _proof(self.network) != chain['proof']):
             raise JournalRetained('Workspace network ownership changed')
         _remove(self.journal, self.network, before)
@@ -171,6 +182,36 @@ def _restore_closed(network, record):
     for device in network.ports:
         _ip(pins['upstream'], 'link', 'set', 'dev', device, 'down')
     network.started = network.retired = True
+    if 'dns' in record:
+        network.roles = ChainNetworks(pins['upstream'], pins['outer'], pins['inner'], pins['apps'])
+        pair = record['vpn_chain']['proof']['links']['applications']
+        network.application_pair = tuple(pair[1]), tuple(pair[0])
+
+
+def _drain_services(journal, network, account, accounts, sessions):
+    from .journal_dns import JournalDNS
+    from .journal_host_bus import JournalHostBus
+
+    lease = JournalChainNetwork(journal, network)
+    dns = JournalDNS.restore_observers(journal, lease, accounts=accounts)
+    proxy = None
+    try:
+        if 'host_bus' in journal.record(lease.token):
+            proxy = JournalHostBus.restore(journal, dns)
+            proxy.close(sessions=sessions)
+        offline(account, accounts, sessions)
+        if 'chain_dns' in journal.record(lease.token):
+            from .journal_forwarder import JournalForwarder
+            forwarder = JournalForwarder.restore(journal, dns)
+            try:
+                forwarder.close()
+            finally:
+                forwarder.release_handles()
+        dns.close()
+    finally:
+        if proxy is not None:
+            proxy.release_handles()
+        dns.release_handles()
 
 
 def recover_chains(journal, store, *, accounts, sessions, command=None, exclude=()):
@@ -185,6 +226,9 @@ def recover_chains(journal, store, *, accounts, sessions, command=None, exclude=
             network = ChainUplink(store, NetworkSpec(account.uid, record['token']), command)
             try:
                 _restore_closed(network, record)
+                if 'dns' in record:
+                    _drain_services(journal, network, account, accounts, sessions)
+                    record = journal.record(record['token'])
                 offline(account, accounts, sessions)
                 _remove(journal, network, record)
             finally:

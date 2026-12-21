@@ -140,6 +140,71 @@ def protected_networks(stack, *, direct):
     return roles, nets
 
 
+def application_view(link, target, receiver):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    from karyo_profiles.dns import DNSSeed, ResolverFiles, seed_private_dns
+    from karyo_profiles.host_bus import HostBusScope, client_properties
+    from karyo_profiles.services import ResolverServices
+    from karyo_profiles.user_manager import UserManagerScope
+    from karyo_profiles.vpn_chain_uplink import ApplicationNetwork
+
+    network = ApplicationNetwork(link)
+    network._empty()
+    account = SimpleNamespace(uid=link.spec.uid, gid=link.spec.uid)
+    accounts = SimpleNamespace(by_uid=lambda uid: account)
+    seed = DNSSeed(None, ())
+    for wrong in (link, network):
+        try:
+            ResolverFiles(wrong, seed, accounts)
+        except NetworkError:
+            pass
+        else:
+            raise RuntimeError('A gateway accepted the ordinary DNS projection')
+    # The diskless guest has no service account or init system.
+    with patch('karyo_profiles.dns.resolver_service_uid', return_value=990):
+        files = ResolverFiles(network, seed, accounts, service_view='chain-applications')
+    seed_private_dns(files)
+    try:
+        UserManagerScope(files)
+    except NetworkError:
+        pass
+    else:
+        raise RuntimeError('The unfiltered user manager was accepted')
+    manager = UserManagerScope(files, host_bus=True)
+    bus = HostBusScope(SimpleNamespace(files=files))
+    services = ResolverServices(files)
+    expected = 'NetworkNamespacePath=' + network.path
+    for properties in (manager.contents.decode().splitlines(), client_properties(files),
+                       bus.properties(), services.files.plan.resolver_properties()):
+        check([v for v in properties if v.startswith('NetworkNamespacePath=')] == [expected],
+              'Mismatched application projection')
+    check(b':/run/dbus/system_bus_socket' in manager.contents, 'Unfiltered host bus')
+    # Enter the exact path generated for systemd and drop both UID and GID.
+    path = next(v.split('=', 1)[1] for v in manager.contents.decode().splitlines()
+                if v.startswith('NetworkNamespacePath='))
+    with namespace(Path(path).name):
+        code = ('import os,socket,sys\n'
+                'info=os.stat("/proc/self/ns/net")\n'
+                'print(os.getuid(),info.st_dev,info.st_ino)\n'
+                'with socket.socket(type=socket.SOCK_DGRAM) as sender:\n'
+                '    try: sender.sendto(b"denied",(sys.argv[1],int(sys.argv[2])))\n'
+                '    except PermissionError: pass\n')
+        result = subprocess.run([sys.executable, '-B', '-c', code, target[0], str(target[1])],
+                                user=account.uid, group=account.gid, extra_groups=(),
+                                stdout=subprocess.PIPE, timeout=5, check=True)
+    check(tuple(map(int, result.stdout.split())) == (account.uid, *link.roles.applications.identity),
+          'The launch plan selected a different user or network')
+    try:
+        receiver.recvfrom(1024)
+    except TimeoutError:
+        pass
+    else:
+        raise RuntimeError('Application reached the physical recovery endpoint')
+    print('PASS application UID, resolver and proxy projections agree, recovery unreachable', flush=True)
+    return files
+
+
 def profile_uplink():
     from karyo_profiles.networks import NetworkSpec, create_network
     from karyo_profiles.storage import ConfigStore
@@ -195,6 +260,7 @@ def profile_uplink():
                 receiver.sendto(packet, peer)
                 check(sender.recvfrom(1024) == (nonce, target), 'Recovery reply missing')
             print('PASS profile uplink admitted recovery only after renewal', flush=True)
+            files = application_view(link, target, receiver)
             with namespace(link.domains['apps'].name):
                 child = subprocess.Popen(['/usr/bin/sleep', '30'])
             try:
@@ -206,6 +272,13 @@ def profile_uplink():
                 else:
                     raise RuntimeError('Busy workspace was discarded')
                 check(child.poll() is None, 'Foreign consumer was terminated')
+                files.network.verify()
+                try:
+                    files.network.check_admission()
+                except NetworkError:
+                    pass
+                else:
+                    raise RuntimeError('The retired workspace accepted new applications')
                 link.verify()
                 try:
                     owner.renew(path)
@@ -411,6 +484,14 @@ def exercise():
     check(endpoint('exit') == '10.10.2.2', 'The inner transport skipped the carrier')
     check(endpoint('first') == '10.10.1.2', 'The outer transport used the wrong uplink')
     print('PASS nested UDP and TCP, application source and transport endpoints', flush=True)
+    # Model a routing daemon that accepts traffic ahead of the owner's jump.
+    nft('service', b'insert rule inet karyo_chain forward meta oifname "vpn" accept comment "qa-owned"\n')
+    nft('service', service.applications.close())
+    probe('apps', None)
+    probe('apps', None, tcp=True)
+    nft('service', service.update(OuterState.UP, proof))
+    probe('apps', '10.10.4.2')
+    print('PASS independent gate after an early forwarding verdict', flush=True)
     route('outer', '10.10.4.2/32', '10.10.1.1')
     probe('apps', None)
     nft('service', service.update(OuterState.LOST, proof))
@@ -427,6 +508,9 @@ def exercise():
     nft('service', batch)
     nft('outer', carrier.replace_path(fallback))
     carrier = replace(carrier, path=fallback)
+    with namespace('service'):
+        check(b'qa-owned' in run('nft', 'list', 'chain', 'inet', 'karyo_chain', 'forward'),
+              'Transport change erased another service rule')
     route('service', '10.10.4.2/32', '10.10.3.1')
     nft('service', service.update(OuterState.LOST))
     transport_probe(True)

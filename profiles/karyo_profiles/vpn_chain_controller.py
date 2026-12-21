@@ -43,6 +43,8 @@ class ChainController:
         self._ticket = None
         self._ready = False
         self._retained = False
+        self._dns_required = False
+        self._dns_probe = None
 
     def install(self):
         """Install both empty tables before enabling links or starting processes."""
@@ -55,6 +57,34 @@ class ChainController:
             self._ready = True
             self._retained = False
             return self._carrier.path
+
+    def check_admission(self):
+        """A blocked path is safe for login. An unowned one is not."""
+        with self._lock:
+            self._require_active()
+
+    def application_dns(self, path=None, probe=None):
+        """Require a live private resolver for this and all subsequent paths.
+
+        With no arguments withdraw the current view before changing any DNS
+        units. A new probe is valid only for the supplied transport generation.
+        Publishing a probe never opens the path by itself.
+        """
+        if (path is None) != (probe is None) or probe is not None and not callable(probe):
+            raise ValueError('Expected a generation and a DNS observer together')
+        with self._lock:
+            self._require_active()
+            if path is not None and path != self._carrier.path:
+                raise ValueError('Obsolete application DNS generation')
+            self._ticket = None
+            self._dns_required = True
+            self._dns_probe = None
+            try:
+                self._write_service(self._service.applications.close())
+            except BaseException:
+                self._close_both()
+                raise
+            self._dns_probe = probe
 
     def _require_active(self):
         if self._retained or not self._ready:
@@ -96,6 +126,7 @@ class ChainController:
             if previous != self._carrier.path:
                 raise ValueError('Obsolete transport event')
             self._ticket = None
+            self._dns_probe = None
             try:
                 current = previous.policy
                 if state is OuterState.LOST and (
@@ -149,11 +180,14 @@ class ChainController:
                     self._close_both()
                     raise
                 return True
+            dns_required, probe = self._dns_required, self._dns_probe
             ticket = self._ticket = object()
             deadline = _now() + LEASE_SECONDS
 
         try:
             binding = observe()
+            if binding is not None and dns_required and (probe is None or probe() is not True):
+                binding = None
         except BaseException:
             with self._lock:
                 if ticket is self._ticket:
@@ -178,4 +212,5 @@ class ChainController:
         with self._lock:
             self._require_active()
             self._ready = False
+            self._dns_probe = None
             self._close_both()

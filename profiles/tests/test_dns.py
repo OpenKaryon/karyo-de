@@ -100,6 +100,26 @@ class DNSTest(unittest.TestCase):
         self.assertFalse(any(item.get("send_member", "").startswith("Set") for item in profile))
         self.assertIn(b"FallbackDNS=\n", plan.files()["resolved.conf"])
 
+    def test_application_view_has_only_a_local_dns_forwarder(self):
+        def plan(seed):
+            return ResolverPlan(SPEC, seed, 1001, 990, "/run/karyo/test", "chain-applications")
+
+        with self.assertRaises(NetworkError):
+            plan(SEED)
+        scoped = plan(DNSSeed(None, ()))
+        expected = "NetworkNamespacePath=/run/netns/" + SPEC.name + "-apps"
+        for properties in (scoped.client_properties(), scoped.resolver_properties()):
+            self.assertEqual([v for v in properties if v.startswith("NetworkNamespacePath=")], [expected])
+        options = scoped.files()["resolved.conf"].decode().splitlines()
+        self.assertEqual([v for v in options if v.startswith("DNS=")], ["DNS=", "DNS=127.0.0.1"])
+        for value in ("FallbackDNS=", "Domains=~.", "Cache=no", "MulticastDNS=no", "LLMNR=no"):
+            self.assertIn(value, options)
+        self.assertNotIn(b"NetworkManager", scoped.files()["bus.conf"])
+
+    def test_plain_network_cannot_request_application_role(self):
+        with self.assertRaises(NetworkError):
+            ResolverFiles(SimpleNamespace(spec=SPEC), DNSSeed(None, ()), service_view="chain-applications")
+
     def test_plan_rejects_property_and_xml_injection(self):
         for key, value in (("gid", 0), ("gid", True), ("service_uid", 1001),
                            ("config", "/tmp/a b"), ("config", "/run/x:other"), ("config", "/run/../etc")):

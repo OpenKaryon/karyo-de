@@ -159,6 +159,8 @@ class GraphicalSession:
         self.compositor = program_identity("/usr/bin/labwc")
         self.waiter = program_identity("/usr/bin/python3")
         self.vt = console.vt
+        from .dns import check_application_admission
+        check_application_admission(self.files, filtered=self.host_bus is not None)
         projection = (self.host_bus.scope.client_properties() if self.host_bus is not None
                       else self.files.plan.client_properties())
         if getattr(self.manager, 'stock_clients', False):

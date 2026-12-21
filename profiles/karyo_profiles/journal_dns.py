@@ -16,6 +16,8 @@ from .storage import trusted_directory
 
 
 def runtime_paths(files,role):
+    if role == "dns-forwarder":
+        return ()
     paths=files.plan.runtime_paths
     return (paths[1],) if role=="bus" else (paths[0],paths[2])
 
@@ -41,7 +43,7 @@ def file_receipt(files):
 def unit_receipt(files,role,unit):
     unit.verify()
     namespace=os.stat("/proc/"+str(unit.identity.pid)+"/ns/net")
-    expected=files.network.identity if role=="resolver" else None
+    expected=files.network.identity if role in ("resolver", "dns-forwarder") else None
     if role=="bus":
         info=os.stat("/proc/1/ns/net");expected=(info.st_dev,info.st_ino)
     if (namespace.st_dev,namespace.st_ino)!=expected:
@@ -147,7 +149,8 @@ class JournalDNS:
         if ("dns" in before or before["pending"] is not None or before["network"]!=receipt(network.network)
                 or asdict(accounts.by_uid(network.network.spec.uid))!=before["account"]):
             raise JournalRetained("DNS startup requires its captured current network and account")
-        files=ResolverFiles(network.network,physical_seed,accounts,service_view=service_view)
+        target = network.applications(before) if 'vpn_chain' in before else network.network
+        files=ResolverFiles(target,physical_seed,accounts,service_view=service_view)
         dns={"seed":asdict(physical_seed),"gid":files.plan.gid,"service_uid":files.plan.service_uid,
              "pending":"files-create","files":None,"bus":None,"resolver":None}
         if service_view != "resolver":dns["view"] = service_view
@@ -167,11 +170,13 @@ class JournalDNS:
     @classmethod
     def restore_observers(cls,journal,network,*,accounts=None):
         record=journal.record(network.token);dns=record["dns"]
+        applications = record['vpn_chain']['proof']['domains']['apps'] if 'vpn_chain' in record else None
         validate_dns(dns,network.network.spec,record["account"]["gid"],
-                     routing='refresh' in record.get('forwarding',{}))
+                     routing='refresh' in record.get('forwarding',{}), applications=applications)
         if dns["pending"] in {"files-create","bus-start","resolver-start"}:
             raise JournalRetained("An unacknowledged DNS creation requires review")
-        files=restore_files(network.network,dns,LocalAccounts() if accounts is None else accounts)
+        target = network.applications(record, recovery=True) if applications is not None else network.network
+        files=restore_files(target,dns,LocalAccounts() if accounts is None else accounts)
         services=ResolverServices(files);scope=cls(journal,network,files,services)
         try:
             for role in ("bus","resolver"):
@@ -187,7 +192,8 @@ class JournalDNS:
         try:
             resolver=scope.services.resolver
             expected=set() if resolver.closed else {str(resolver.identity.pid)}
-            consumers=network.network._ip("netns","pids",network.network.name).splitlines()
+            target=scope.files.network
+            consumers=target._ip("netns","pids",target.name).splitlines()
             if set(consumers)-expected:
                 raise JournalRetained("Unknown private DNS namespace consumers remain")
             return scope
@@ -196,7 +202,7 @@ class JournalDNS:
             raise
 
     def close(self):
-        if {"session", "main_login", "provider", "network_service", "host_bus", "host_network_policy"} & self.journal.record(self.token).keys():
+        if {"session", "main_login", "provider", "network_service", "host_bus", "host_network_policy", "chain_dns"} & self.journal.record(self.token).keys():
             raise JournalRetained("The profile session and provider must close before private DNS")
         from .dns_refresh import cancel_refresh
         cancel_refresh(self)

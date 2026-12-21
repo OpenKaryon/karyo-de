@@ -111,9 +111,33 @@ def stat_start(pid):
     return int(fields[19])
 
 
+def _consumer_network(scope):
+    """The forwarding uplink never represents the graphical application's namespace."""
+    from .journal_forwarder import JournalForwarder
+    from .vpn_chain_uplink import ApplicationNetwork, ChainUplink
+
+    owner = scope.network.network
+    forwarder = getattr(scope, 'chain_forwarder', None)
+    if not isinstance(owner, ChainUplink):
+        if forwarder is not None:
+            raise JournalRetained('Unexpected chain DNS observer')
+        return owner, None
+    target = scope.dns.files.network
+    if (not isinstance(target, ApplicationNetwork) or target.owner is not owner
+            or not isinstance(forwarder, JournalForwarder) or forwarder.dns is not scope.dns
+            or scope.host_bus is None or scope.host_bus.dns is not scope.dns
+            or scope.host_bus.scope.unit.closed):
+        raise JournalRetained('Missing application network services')
+    forwarder.verify()
+    return target, forwarder
+
+
 def verify_namespace_consumers(scope, roots, verify):
     """Inspect the captured login/manager cgroups without inventing a launcher."""
     verify()
+    target, forwarder = _consumer_network(scope)
+    if forwarder is not None:
+        roots += (forwarder.unit.identity.cgroup,)
     workers = getattr(scope,'workers',None)
     if workers is not None:roots += workers.consumer_roots()
     from .journal_network_service import JournalNetworkService
@@ -126,7 +150,7 @@ def verify_namespace_consumers(scope, roots, verify):
     deadline=time.monotonic()+5
     for attempt in range(3):
         try:
-            values=scope.network.network._ip("netns","pids",scope.network.network.name).splitlines()
+            values=target._ip("netns","pids",target.name).splitlines()
             for value in values:
                 if not value.isdecimal() or str(int(value))!=value or int(value)<=1:
                     raise JournalRetained("Invalid private namespace process inventory")
@@ -141,7 +165,7 @@ def verify_namespace_consumers(scope, roots, verify):
                     namespace=os.stat("/proc/"+value+"/ns/net")
                     if (len(rows)!=1 or not rows[0].startswith("0::") or not any(rows[0][3:]==p
                             or rows[0][3:].startswith(p+"/") for p in roots)
-                            or (namespace.st_dev,namespace.st_ino)!=scope.network.network.identity):
+                            or (namespace.st_dev,namespace.st_ino)!=target.identity):
                         raise JournalRetained("A private namespace consumer is outside captured session scopes")
                     if stat_start(pid)!=start or select.select([fd],[],[],0)[0]:raise ProcessLookupError()
                 finally:os.close(fd)
@@ -149,6 +173,10 @@ def verify_namespace_consumers(scope, roots, verify):
             for observer in (scope.provider, getattr(scope, 'network_service', None), getattr(scope, 'host_bus', None)):
                 if observer is not None and not observer.scope.unit.closed:observer.verify()
             if workers is not None:workers.consumer_roots()
+            if forwarder is not None:
+                current, observer = _consumer_network(scope)
+                if current is not target or observer is not forwarder:
+                    raise JournalRetained('Application services changed during consumer inspection')
             return
         except (FileNotFoundError,ProcessLookupError):
             if attempt==2 or time.monotonic()>=deadline:raise JournalRetained("Namespace process churn did not settle") from None

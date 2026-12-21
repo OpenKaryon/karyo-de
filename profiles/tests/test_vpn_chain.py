@@ -172,6 +172,38 @@ class ControllerTest(unittest.TestCase):
         self.assertFalse(self.owner.renew(path, interrupted))
         self.assertEqual(self.events, [])
 
+    def test_required_dns_is_live_and_scoped_to_one_transport_generation(self):
+        self.owner.application_dns()
+        path = self.change(self.path, OuterState.UP)
+        proof = ExitBinding(path, 'qa-group', 'test-member', True, True, True, True, 9)
+        grant = b'add element inet karyo_chain permit_'
+        self.owner.renew(path, lambda: proof)
+        self.assertNotIn(grant, self.events[-1][1])
+        for result in (False, None, 1, True):
+            self.owner.application_dns(path, lambda: result)
+            self.assertNotIn(grant, self.events[-1][1])
+            self.owner.renew(path, lambda: proof)
+            self.assertEqual(grant in self.events[-1][1], result is True)
+        fallback = self.change(path, OuterState.LOST)
+        with self.assertRaises(ValueError):
+            self.owner.application_dns(path, lambda: True)
+        self.owner.renew(fallback, lambda: replace(proof, path=fallback))
+        self.assertNotIn(grant, self.events[-1][1])
+
+    def test_replacing_a_zone_invalidates_an_inflight_exit_observation(self):
+        path = self.change(self.path, OuterState.UP)
+        proof = ExitBinding(path, 'qa-group', 'test-member', True, True, True, True, 9)
+
+        def delayed():
+            self.owner.application_dns()
+            self.owner.application_dns(path, lambda: True)
+            self.events.clear()
+            return True
+
+        self.owner.application_dns(path, delayed)
+        self.assertFalse(self.owner.renew(path, lambda: proof))
+        self.assertEqual(self.events, [])
+
     def test_withdrawal_closes_service_before_refreshing_carrier(self):
         path = self.change(self.path, OuterState.UP)
         self.events.clear()

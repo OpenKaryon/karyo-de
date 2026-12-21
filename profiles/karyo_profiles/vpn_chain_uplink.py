@@ -66,6 +66,7 @@ class ChainUplink(ProfileNetwork):
         super().__init__(store, spec, command)
         self.domains = {}
         self.ports = {}
+        self.application_pair = None
         self.roles = self.controller = None
         self.started = self.retired = False
         self.uncertain = False
@@ -115,6 +116,7 @@ class ChainUplink(ProfileNetwork):
                     raise NetworkError('Uplink peer identity changed')
                 self.ports[name] = local
                 ports.append((local[0], address))
+            self.application_pair = _application_pair(self.roles)
             self.verify()
             upstream._write(_forwarding(self.indices[1], ports))
             _native(upstream, '/usr/bin/tee', '/proc/sys/net/ipv4/ip_forward', data=b'1\n')
@@ -188,3 +190,67 @@ class ChainUplink(ProfileNetwork):
         if self.uncertain or self.domains or self.ports:
             raise NetworkRetained(self)
         super().close()
+
+
+def _application_pair(roles):
+    clients = _links(roles.applications)
+    service = _links(roles.inner)
+    if set(clients) != {'lo', 'eth0'} or 'apps' not in service:
+        raise NetworkError('Unexpected application network inventory')
+    local, peer = _port(clients['eth0']), _port(service['apps'])
+    if local[:2] != peer[:2][::-1]:
+        raise NetworkError('The application gateway is not paired')
+    return local, peer
+
+
+class ApplicationNetwork:
+    """Borrow the captured consumer network. Only the uplink owner may remove it."""
+
+    def __init__(self, owner):
+        self._bind(owner)
+        self.check_admission()
+
+    @classmethod
+    def draining(cls, owner):
+        if not owner.retired or owner.controller is not None:
+            raise NetworkError('Only a quarantined gateway can recover application observers')
+        view = cls.__new__(cls)
+        view._bind(owner)
+        view.verify()
+        return view
+
+    def _bind(self, owner):
+        if (not isinstance(owner, ChainUplink) or owner.roles is None
+                or owner.application_pair is None or 'apps' not in owner.domains):
+            raise NetworkError('No captured application network')
+        self.owner = owner
+        self.domain = owner.domains['apps']
+        self.store, self.spec, self.command = owner.store, owner.spec, owner.command
+        self.name, self.path = self.domain.name, self.domain.path
+        self.identity = self.domain.pin.identity
+
+    def verify(self):
+        # Also used while draining services after both gates were revoked.
+        self.owner.verify()
+        if (self.owner.uncertain or self.owner.domains.get('apps') is not self.domain
+                or self.domain.pin is not self.owner.roles.applications
+                or self.name != self.spec.name + '-apps' or self.path != self.domain.path
+                or self.identity != self.domain.pin.identity
+                or self.owner.application_pair != _application_pair(self.owner.roles)):
+            raise NetworkError('Lost the captured application network')
+
+    def check_admission(self):
+        self.verify()
+        if self.owner.retired or self.owner.controller is None:
+            raise NetworkError('The workspace has retired')
+        self.owner.controller.check_admission()
+
+    def _ip(self, *args):
+        if args != ('netns', 'pids', self.name):
+            raise NetworkError('Only application consumer inspection is available')
+        self.verify()
+        return self.owner._ip(*args)
+
+    def _empty(self):
+        if self._ip('netns', 'pids', self.name).strip():
+            raise NetworkError('The workspace application network is busy')

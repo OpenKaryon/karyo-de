@@ -173,8 +173,16 @@ class ResolverPlan:
             raise NetworkError("Invalid private DNS service or profile group identity")
         if not isinstance(self.config, str) or SAFE_PATH.fullmatch(self.config) is None or ".." in Path(self.config).parts:
             raise NetworkError("Invalid private resolver configuration path")
-        if not isinstance(self.service_view, str) or self.service_view not in {"resolver", "network-manager"}:
+        if not isinstance(self.service_view, str) or self.service_view not in {"resolver", "network-manager", "chain-applications"}:
             raise NetworkError("Unsupported private network service view")
+
+        if self.service_view == "chain-applications" and self.seed != DNSSeed(None, ()):
+            raise NetworkError("Physical DNS is unavailable in the application network")
+
+    @property
+    def namespace_path(self):
+        suffix = "-apps" if self.service_view == "chain-applications" else ""
+        return "/run/netns/" + self.spec.name + suffix
 
     @property
     def runtime_name(self):
@@ -197,6 +205,11 @@ class ResolverPlan:
         # Physical DNS is installed on private eth0 over the private D-Bus API.
         resolved = ("# Karyo private resolver; physical DNS is seeded per-link.\n[Resolve]\n"
                     "DNS=\nFallbackDNS=\nDomains=\nLLMNR=no\nMulticastDNS=no\nDNSStubListener=yes\n")
+        if self.service_view == "chain-applications":
+            # The closed peer zone and its exit-only upstream live in this
+            # same network. Do not copy a physical link or keep stale replies.
+            resolved = ("[Resolve]\nDNS=\nDNS=127.0.0.1\nFallbackDNS=\nDomains=\nDomains=~.\n"
+                        "Cache=no\nLLMNR=no\nMulticastDNS=no\nDNSStubListener=yes\n")
         bus = ('<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" '
                '"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">\n'
                f'<busconfig><type>system</type><listen>{self.bus_address}</listen>'
@@ -231,7 +244,7 @@ class ResolverPlan:
     def resolver_properties(self):
         netif = self.runtime_name + "-netif"
         return ("User=systemd-resolve", "Group=" + str(self.gid),
-                "NetworkNamespacePath=/run/netns/" + self.spec.name,
+                "NetworkNamespacePath=" + self.namespace_path,
                 "RuntimeDirectory=" + " ".join((self.runtime_name, netif)), "RuntimeDirectoryMode=0750",
                 "Environment=DBUS_SYSTEM_BUS_ADDRESS=" + self.bus_address,
                 "AmbientCapabilities=CAP_SETPCAP CAP_NET_RAW CAP_NET_BIND_SERVICE",
@@ -244,13 +257,16 @@ class ResolverPlan:
     def client_properties(self):
         # These are only DNS/network scope properties. In particular do not
         # restrict the user's capability bounding set or normal password sudo.
-        return ("NetworkNamespacePath=/run/netns/" + self.spec.name,
+        return ("NetworkNamespacePath=" + self.namespace_path,
                 "BindReadOnlyPaths=/run/" + self.runtime_name + ":/run/systemd/resolve",
                 "InaccessiblePaths=-/run/nscd/socket -/run/avahi-daemon/socket")
 
 
 class ResolverFiles:
     def __init__(self, network, seed, accounts=None, *, service_view="resolver"):
+        from .vpn_chain_uplink import ApplicationNetwork, ChainUplink
+        if isinstance(network, ChainUplink) or isinstance(network, ApplicationNetwork) != (service_view == "chain-applications"):
+            raise NetworkError("Resolver view does not match the captured network")
         self.network = network
         self.accounts = LocalAccounts() if accounts is None else accounts
         account = self.accounts.by_uid(network.spec.uid)
@@ -263,11 +279,15 @@ class ResolverFiles:
 
     def _guard(self):
         self.network.verify()
+        if self.plan.service_view == "chain-applications" and self.network.path != self.plan.namespace_path:
+            raise NetworkError("Unexpected application resolver namespace")
         if self.closed:
             raise NetworkError("The private resolver configuration lease is closed")
 
     def create(self):
         self._guard()
+        if self.plan.service_view == "chain-applications":
+            self.network.check_admission()
         self.network._empty()
         supported_resolver_layout()
         if self.fd is not None:
@@ -340,6 +360,14 @@ class ResolverFiles:
         self.closed = True
 
 
+def check_application_admission(files, *, filtered):
+    """Check at launch. Ownership verification alone also allows draining."""
+    if getattr(files.plan, "service_view", None) == "chain-applications":
+        if not filtered:
+            raise NetworkError("Application sessions require the captured host-service proxy")
+        files.network.check_admission()
+
+
 def seed_private_dns(files):
     """After proving the owned resolver unit, configure its private eth0 link.
 
@@ -348,6 +376,9 @@ def seed_private_dns(files):
     """
     files._guard()
     plan, network = files.plan, files.network
+    if plan.service_view == "chain-applications":
+        network.check_admission()
+        return  # Only the local forwarder configured in resolved.conf.
     link = network._inventory(inside=True).get("eth0")
     if link is None or type(link.get("ifindex")) is not int:
         raise NetworkError("The private resolver link is not ready")

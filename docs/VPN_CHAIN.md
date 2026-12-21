@@ -138,6 +138,13 @@ IPv6 forwarding stays closed. Rotate the path on revocation before accepting
 further observations. Serialize updates within a generation. Flushing a set
 alone cannot reject delayed updates to the same set.
 
+A routing service can insert an earlier accept verdict into a forward
+base chain. Both gateways also check the live transit set in postrouting
+before source NAT. This covers the application link in both directions
+without applying transit policy to the service's own recovery traffic.
+Path replacement rotates the regular transit chain and preserves rules
+inserted into the forwarding base chain.
+
 Run `profiles/tests/native_vpn_chain.py` from the profiles tree in a fresh
 Docker container with Python 3.11+, iproute2 and nftables. Use
 `--network=none --cap-drop=ALL --cap-add=NET_ADMIN` and set
@@ -247,9 +254,10 @@ session lifecycle.
 `ChainDNS` renders a private dnsmasq configuration for one application
 network. Use an explicit upstream that is reachable through the approved
 exit. Keep host nameservers, search paths and hosts files out of the
-configuration. Supply the immutable configuration on stdin with
-`--conf-file=-` and bind the application resolver file to loopback.
-The process must be isolated from the host, outer and service networks.
+configuration. The supervised unit receives the immutable view as a
+systemd credential. The temporary root-only input is removed after launch.
+The forwarder runs under the resolver service account in the application
+network with only the privileged port binding capability.
 
 The owner supplies a fixed peer suffix and a verified set of IPv4 records.
 The zone stays local even when empty. Only the owner asks the service
@@ -258,10 +266,72 @@ authenticated inventory. Never relay arbitrary application queries to that
 resolver. A missing private name must remain local. The forwarding guard
 controls external DNS over TCP and UDP like any other application traffic.
 
-The diskless test image includes `dnsmasq-base`. Installed supervision still
-needs to own the loopback socket and process, retire the old view on changes
-and check a new view before granting application transit. The configuration
-does not flush application caches or implement arbitrary private zones.
+Install `dnsmasq-base` when using this role. Journal schema 26 adds a
+separate forwarder receipt. Readiness requires the captured process to own
+both loopback listeners on port 53. The journal stores the execution and
+namespace identities without the zone contents. After restart the observer
+can retire the old instance. A new inventory requires a new unit.
+A journaled network starts with application forwarding closed. Call
+`JournalForwarder.publish(path)` after validating the current zone. Publication
+withdraws the previous permit and cancels outstanding observations. Opening
+the path requires a subsequent renewal with exit evidence, live bus and
+resolver processes, and both listeners still held by the pinned forwarder.
+A transport transition requires another publication. Planned removal closes
+the permit before stopping the service. An unexpected loss is detected on
+renewal or covered by expiry of the current permit if the owner stalls.
+
+The liveness check does not establish upstream reachability or flush
+application caches. A change to the trusted inventory still requires the
+owner to withdraw the old view and supply a replacement.
+
+## Session placement
+
+For an attached gateway, borrow `ApplicationNetwork` from its owner.
+Use the `chain-applications` resolver view with an empty seed and the
+filtered host bus. The user manager, graphical session, proxy and private
+resolver all target the captured application namespace. Admission checks
+the paired gateway devices and requires a live controller even while the
+path is blocked. Retirement allows existing services to drain.
+
+The private resolver uses the loopback forwarder with no fallback servers
+or response cache. Do not copy upstream DNS into this view. The service bus
+does not grant control of the network manager. The ordinary physical
+resolver plan cannot attach to the gateway or its application network.
+
+The diskless test compares the generated unit properties and runs an
+unprivileged process in the resulting namespace. It checks that the
+recovery receiver stays unreachable after a successful recovery exchange.
+The service manager fixture below starts those units. Recovery with a
+running graphical desktop remains a separate acceptance step.
+
+### Service manager fixture
+
+```sh
+python3 profiles/tests/run_vpn_chain_vm.py trixie --services --build
+python3 profiles/tests/run_vpn_chain_vm.py resolute --services --build
+```
+
+This separate diskless guest boots systemd as PID 1. It starts the private
+bus, resolver and filtered host proxy using their regular unit definitions.
+The guest starts the real per-user manager with the prepared drop-in.
+An ordinary transient client started by that manager inherits its network
+and mounts without any extra application properties. It verifies both the
+network and bus socket identities, checks the mounted stub file and uses
+libc for a peer lookup. Only the guest test harness controls the lifetime
+of this disposable user manager. The fixture stops its local forwarder
+and expects an unsuccessful lookup before restarting with a different
+answer. All uplinks stay blocked throughout. The fixture supplies the
+zone without a graphical login or remote peer directory.
+
+Journal schema 25 binds the resolver and host proxy to the application
+namespace of an acknowledged gateway. Physical seed updates and proxy
+receipts from other networks are invalid. After controller loss, recovery
+quarantines the application link and the transport links before inspecting
+services. It can reattach observers without constructing a new controller.
+A live application keeps the services and journal in place. Once it exits,
+recovery stops the captured proxy and private DNS before removing links.
+The guest checks this sequence by killing its own controller, keeping a
+consumer alive for the first recovery pass and retrying after it exits.
 
 ## Installed acceptance still required
 

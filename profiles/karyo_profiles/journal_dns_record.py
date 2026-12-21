@@ -34,20 +34,26 @@ def validate_unit(value,role):
     if type(value["pid"]) is not int or not 1<value["pid"]<2**31 or type(value["start"]) is not int or not 0<value["start"]<2**64:
         raise ValueError("Invalid DNS journal process identity")
     identity(value["exe"]);identity(value["namespace"])
-    if not isinstance(value["runtime"],list) or len(value["runtime"])!=(1 if role=="bus" else 2):
+    count = {"bus": 1, "resolver": 2, "dns-forwarder": 0}.get(role)
+    if not isinstance(value["runtime"],list) or len(value["runtime"]) != count:
         raise ValueError("Invalid DNS journal runtime directories")
     for item in value["runtime"]:identity(item)
 
 
-def validate_dns(value,spec,gid,*,routing=False):
+def validate_dns(value,spec,gid,*,routing=False,applications=None):
     required={"seed","service_uid","gid","pending","files","bus","resolver"}
     if not isinstance(value,dict) or not required<=set(value) or set(value)-required-{"refresh","view"}:
         raise ValueError("Invalid DNS journal record")
+    if applications is not None:
+        identity(applications)
+        if (value.get("view") != "chain-applications" or "refresh" in value
+                or seed(value["seed"]).physical is not None):
+            raise ValueError("Application DNS cannot inherit or refresh physical upstreams")
+    elif "view" in value and value["view"] != "network-manager":
+        raise ValueError("Invalid private DNS service view receipt")
     # ResolverPlan validates scalar identities without accepting a recorded path.
     ResolverPlan(spec,seed(value["seed"]),value["gid"],value["service_uid"],"/run/karyo/validation-only",
                  value.get("view","resolver"))
-    if "view" in value and value["view"] != "network-manager":
-        raise ValueError("Invalid private DNS service view receipt")
     if value["gid"]!=gid:
         raise ValueError("The DNS journal profile group changed")
     pending=value["pending"]
@@ -66,6 +72,8 @@ def validate_dns(value,spec,gid,*,routing=False):
         if pending=="files-create":raise ValueError("Ambiguous DNS journal file creation")
     for role in ("bus","resolver"):
         if value[role] is not None:validate_unit(value[role],role)
+    if applications is not None and value["resolver"] is not None and value["resolver"]["namespace"] != applications:
+        raise ValueError("Private resolver belongs to another namespace")
     if value["resolver"] is not None and value["bus"] is None:
         raise ValueError("A journal resolver requires its recorded private bus")
     if pending=="files-remove" and (value["bus"] is not None or value["resolver"] is not None):

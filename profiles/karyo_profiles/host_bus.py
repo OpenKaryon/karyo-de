@@ -73,6 +73,8 @@ class HostBusScope:
 
     def start(self):
         self.files.verify();self.dns.services.verify()
+        if getattr(self.files.plan, 'service_view', None) == 'chain-applications':
+            self.network.check_admission()
         if os.path.lexists(self.directory):raise ServiceError('An existing host-bus runtime directory is retained')
         self.unit.start(self.properties(), HOST_ADDRESS, str(self.socket), '--filter',
                         *('--talk=' + name for name in HOST_SERVICES))

@@ -76,7 +76,8 @@ class NativeProcess:
         return int(values[19])
 
 
-PROGRAMS = {"dns-bus": "/usr/bin/dbus-daemon",
+PROGRAMS = {"dns-forwarder": "/usr/sbin/dnsmasq",
+            "dns-bus": "/usr/bin/dbus-daemon",
             "dns-resolver": "/usr/lib/systemd/systemd-resolved",
             "network-manager": "/usr/sbin/NetworkManager",
             "tailscale": "/usr/sbin/tailscaled",
@@ -112,7 +113,7 @@ class OwnedUnit:
             raise ValueError("Invalid private service identity")
         if type(uid) is not int:raise ValueError('Invalid private service account')
         if role == 'host-bus':valid_uid = uid == spec.uid
-        elif role == 'dns-resolver':valid_uid = 1 <= uid <= 999
+        elif role in ('dns-resolver', 'dns-forwarder'):valid_uid = 1 <= uid <= 999
         else:valid_uid = uid == 0
         if not valid_uid:
             raise ValueError("Invalid private service account")
@@ -389,6 +390,8 @@ class ResolverServices:
     def start(self, *, before=None, after=None):
         from .dns import seed_private_dns
         self.files.network.verify()
+        if getattr(self.files.plan, "service_view", None) == "chain-applications":
+            self.files.network.check_admission()
         self.files.network._empty()
         plan = self.files.plan
         self.files.verify()

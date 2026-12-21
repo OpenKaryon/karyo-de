@@ -71,7 +71,7 @@ def validate_network(value):
 
 def validate_record(value):
     base={"token","account","source","pending","network"}
-    if (not isinstance(value,dict) or not base<=set(value) or set(value)-base-{"dns","session","forwarding","provider","entry","main_login","network_service","host_bus","host_network_policy","workers","cold_network","vpn_chain"}
+    if (not isinstance(value,dict) or not base<=set(value) or set(value)-base-{"dns","session","forwarding","provider","entry","main_login","network_service","host_bus","host_network_policy","workers","cold_network","vpn_chain","chain_dns"}
             or "session" in value and "dns" not in value):
         raise ValueError("Invalid host journal profile record")
     account = validate_account(value["account"])
@@ -96,12 +96,17 @@ def validate_record(value):
         if value["pending"] == "create":
             raise ValueError("Ambiguous host journal creation receipt")
         validate_network(value["network"])
+    applications = None
     if 'vpn_chain' in value:
         if (value['pending'] is not None or value['network'] is None or 'contents' in value['network']
-                or set(value) - base - {'vpn_chain', 'entry', 'forwarding', 'cold_network'}):
+                or set(value) - base - {'vpn_chain', 'entry', 'forwarding', 'cold_network', 'dns', 'host_bus', 'chain_dns'}):
             raise ValueError('Gateway domains require an exclusive, acknowledged upstream')
         from .journal_chain import validate_chain
         validate_chain(value['vpn_chain'], value['network'])
+        if 'dns' in value:
+            if value['vpn_chain']['pending'] is not None or not isinstance(value['dns'], dict):
+                raise ValueError('Application DNS requires an acknowledged gateway')
+            applications = value['vpn_chain']['proof']['domains']['apps']
     cold = value.get('cold_network')
     if 'cold_network' in value:
         if value['pending'] is not None or value['network'] is None:
@@ -123,16 +128,23 @@ def validate_record(value):
         if value["pending"] is not None or value["network"] is None:
             raise ValueError("DNS requires an acknowledged live network receipt")
         from .journal_dns_record import validate_dns
-        if value["dns"]["seed"]["physical"] is None and cold is None:
-            raise ValueError("An upstream-free resolver requires its captured cold barrier")
         carrier=value.get('forwarding',{}).get('refresh')
-        validate_dns(value["dns"], NetworkSpec(account.uid,value["token"]),account.gid,routing=carrier is not None)
-        if "forwarding" in value and value["dns"]["seed"]["physical"]!=value["forwarding"]["physical"]:
+        validate_dns(value["dns"], NetworkSpec(account.uid,value["token"]),account.gid,
+                     routing=carrier is not None, applications=applications)
+        if applications is None and value["dns"]["seed"]["physical"] is None and cold is None:
+            raise ValueError("An upstream-free resolver requires its captured cold barrier")
+        if applications is None and "forwarding" in value and value["dns"]["seed"]["physical"]!=value["forwarding"]["physical"]:
             guarded = cold is not None and cold['pending'] is None and cold['target'] is not None
             if not guarded and (carrier is None or value['dns']['seed'] not in (carrier['source_dns'],carrier['target'])):
                 raise ValueError("Forwarding and DNS require the same physical seed or captured transition")
         if carrier is not None and carrier['step']==7:
             raise ValueError('Carrier cleanup requires closed DNS consumers')
+    if 'chain_dns' in value:
+        if (applications is None or value['dns']['pending'] is not None
+                or value['dns']['resolver'] is None):
+            raise ValueError('The forwarder requires a captured application resolver')
+        from .journal_forwarder import validate_forwarder
+        validate_forwarder(value['chain_dns'], applications)
     if 'host_network_policy' in value:
         if ('dns' not in value or value['dns']['pending'] is not None or value['dns']['resolver'] is None
                 or value['dns']['bus'] is None or 'host_bus' in value):
@@ -147,7 +159,8 @@ def validate_record(value):
         from .journal_host_bus import validate_host_bus
         validate_host_bus(value['host_bus'])
         proof = value['host_bus']['unit']
-        if proof is not None and proof['namespace'] != value['network']['namespace']:
+        expected = applications if applications is not None else value['network']['namespace']
+        if proof is not None and proof['namespace'] != expected:
             raise ValueError('The host-service proxy belongs to another namespace')
         if value['host_bus']['pending'] is not None:
             child = value.get('session')
@@ -281,7 +294,7 @@ class RuntimeJournal:
 
     def validate(self, data):
         if (not isinstance(data, dict) or set(data) != {"schema", "boot", "lock", "profiles"}
-                or type(data["schema"]) is not int or not 1 <= data["schema"] <= 24 or data["boot"] != self.boot
+                or type(data["schema"]) is not int or not 1 <= data["schema"] <= 26 or data["boot"] != self.boot
                 or data["lock"] != list(self.lock_identity)
                 or not isinstance(data["profiles"], list) or len(data["profiles"]) > 64):
             raise JournalRetained("Unsupported or foreign-boot host journal requires review")
@@ -300,6 +313,10 @@ class RuntimeJournal:
                     if tuple(domain) in children or tuple(domain) in upstream:
                         raise ValueError('A gateway namespace belongs to another workspace')
                     children.add(tuple(domain))
+            if 'chain_dns' in record and data['schema'] < 26:
+                raise ValueError('The private DNS forwarder requires journal schema 26')
+            if 'vpn_chain' in record and 'dns' in record and data['schema'] < 25:
+                raise ValueError('Gateway application DNS requires journal schema 25')
             if 'vpn_chain' in record and data['schema'] < 24:
                 raise ValueError('Gateway domain receipts require journal schema 24')
             if 'registered' in record.get('network_service', {}).get('stock', {}) and data['schema'] < 23:
@@ -423,6 +440,7 @@ class RuntimeJournal:
         data = self.snapshot()
         if any(record["token"] not in self.known or record["pending"] is not None
                 or record.get('vpn_chain', {}).get('pending') is not None
+                or record.get('chain_dns', {}).get('pending') is not None
                 or ("dns" in record and record["dns"]["pending"] is not None)
                 or "refresh" in record.get("dns", {})
                 or ("session" in record and record["session"]["pending"] is not None)
@@ -461,8 +479,10 @@ class RuntimeJournal:
         data["profiles"].remove(expected)
         if replacement is not None:
             data["profiles"].append(replacement)
+        if replacement is not None and 'chain_dns' in replacement:
+            data['schema'] = max(data['schema'], 26)
         if replacement is not None and 'vpn_chain' in replacement:
-            data['schema'] = max(data['schema'], 24)
+            data['schema'] = max(data['schema'], 25 if 'dns' in replacement else 24)
         if replacement is not None and any(login.get('stock_clients') for login in (replacement.get('session', {}), replacement.get('main_login', {}))):data['schema'] = max(data['schema'],22)
         if replacement is not None and 'workers' in replacement:data['schema'] = max(data['schema'],21)
         if replacement is not None and "dns" in replacement:

@@ -78,6 +78,8 @@ class UserManagerScope:
             raise ValueError("The provider launch policy must be explicit")
         self.files, self.network = files, files.network
         if type(host_bus) is not bool:raise ValueError('The host-service bus view must be explicit')
+        from .dns import check_application_admission
+        check_application_admission(files, filtered=host_bus)
         self.host_bus_view = host_bus
         self.catalog = catalog
         if provider or catalog:
@@ -150,7 +152,9 @@ class UserManagerScope:
         return frozenset(paths)
 
     def prepare(self):
+        from .dns import check_application_admission
         self.guard()
+        check_application_admission(self.files, filtered=self.host_bus_view)
         if self.created or self.fd is not None or self.removed:
             raise ManagerRetained(self)
         rows = self.info()

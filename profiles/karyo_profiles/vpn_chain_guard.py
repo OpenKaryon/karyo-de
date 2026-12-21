@@ -51,10 +51,11 @@ class _ForwardGate:
         return (
             f'create set {TABLE} {self.permit} {{ type iface_index; flags timeout; '
             f'timeout {LEASE_SECONDS}s; }}\n'
-            f'add rule {TABLE} forward meta iif {self.app_index} meta oif @{self.permit} '
+            f'add rule {TABLE} transit meta iif {self.app_index} meta oif @{self.permit} '
             f'ip saddr {self.source} meta l4proto {{ tcp, udp }} accept\n'
-            f'add rule {TABLE} forward meta iif @{self.permit} meta oif {self.app_index} '
+            f'add rule {TABLE} transit meta iif @{self.permit} meta oif {self.app_index} '
             f'ip daddr {self.source} ct state {{ established, related }} accept\n'
+            f'add rule {TABLE} transit drop\n'
             f'add rule {TABLE} translate meta iif {self.app_index} meta oif @{self.permit} '
             f'ip saddr {self.source} masquerade\n'
         )
@@ -67,6 +68,15 @@ class _ForwardGate:
             f'create chain {TABLE} input {{ type filter hook input priority -10; policy accept; }}\n'
             f'add rule {TABLE} input meta iif {self.app_index} drop\n'
             f'create chain {TABLE} forward {{ type filter hook forward priority -10; policy drop; }}\n'
+            f'create chain {TABLE} transit\n'
+            f'add rule {TABLE} forward jump transit\n'
+            # A routing daemon can prepend established-flow accepts to base
+            # forward chains. Check the same live set again before source NAT,
+            # including replies after reverse NAT. Leave local carrier output alone.
+            f'create chain {TABLE} boundary {{ type filter hook postrouting priority -101; policy accept; }}\n'
+            f'add rule {TABLE} boundary meta iif {self.app_index} jump transit\n'
+            f'add rule {TABLE} boundary meta oif {self.app_index} jump transit\n'
+            f'add rule {TABLE} boundary ip saddr {self.source} jump transit\n'
             f'create chain {TABLE} translate {{ type nat hook postrouting priority srcnat; policy accept; }}\n'
             + self._rules()
         ).encode('ascii')
@@ -78,7 +88,7 @@ class _ForwardGate:
         # Referencing the old unique set also guards against an obsolete
         # transition racing a newer one. A failed batch has no partial effect.
         return (
-            f'flush chain {TABLE} forward\n'
+            f'flush chain {TABLE} transit\n'
             f'flush chain {TABLE} translate\n'
             f'delete set {TABLE} {self.permit}\n'
             + new._rules()

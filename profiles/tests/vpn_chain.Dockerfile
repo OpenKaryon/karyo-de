@@ -4,7 +4,9 @@ FROM debian:trixie-slim AS trixie
 FROM ubuntu:26.04 AS resolute
 FROM ${DIST} AS guest
 ARG DIST
-RUN set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y --no-install-recommends -qq busybox-static kmod cpio python3 nftables wireguard-tools iproute2 dnsmasq-base; \
+ARG SERVICES=no
+RUN set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; extra=; if [ "$SERVICES" = yes ]; then extra="systemd systemd-resolved dbus xdg-dbus-proxy"; fi; \
+    apt-get install -y --no-install-recommends -qq $extra busybox-static kmod cpio python3 nftables wireguard-tools iproute2 dnsmasq-base; \
     mkdir /kernel; cd /kernel; \
     if [ "$DIST" = trixie ]; then meta=linux-image-cloud-amd64; else meta=linux-image-virtual; fi; \
     pkg=$(apt-cache depends "$meta" | awk '/Depends: linux-image-[0-9]/ {print $2; exit}'); \
@@ -13,9 +15,10 @@ RUN set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get 
     for file in *.deb; do dpkg-deb -x "$file" /; done; depmod "$ver"; \
     cp "/boot/vmlinuz-$ver" /kernel/linux; \
     test -s /kernel/linux
+RUN if [ "$SERVICES" = yes ]; then DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -qq libpam-systemd dbus-user-session; fi
 RUN set -eu; cd /; \
     mkdir -p run tmp proc sys dev lab; \
-    { find usr run tmp proc sys dev lab -maxdepth 0 -print0; find bin sbin lib lib64 etc usr/bin usr/sbin usr/lib usr/lib64 -xdev \
+    { find usr usr/share run tmp proc sys dev lab -maxdepth 0 -print0; find bin sbin lib lib64 etc usr/bin usr/sbin usr/lib usr/lib64 usr/share/dbus-1 -xdev \
       ! -path 'usr/lib/firmware*' ! -path 'usr/lib/debug*' ! -path 'usr/lib/modules/*/kernel/drivers/gpu/*' ! -path 'usr/lib/modules/*/kernel/drivers/media/*' ! -path 'usr/lib/modules/*/kernel/drivers/sound/*' \
       ! -path 'etc/hosts' ! -path 'etc/hostname' ! -path 'etc/resolv.conf' -print0 2>/dev/null; } \
       | cpio --quiet --null -o -H newc > /kernel/base.cpio; du -h /kernel/base.cpio

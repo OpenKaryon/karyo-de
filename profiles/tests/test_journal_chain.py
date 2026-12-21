@@ -70,6 +70,53 @@ class JournalChainTest(JournalFixture, unittest.TestCase):
         with self.assertRaises(JournalRetained):
             restore_network(None, current)
 
+    def test_application_services_follow_only_the_captured_consumer(self):
+        from test_journal_dns import configuration, proof
+
+        current = self.stage()
+        dns = dict(configuration(), view='chain-applications', gid=WORK.gid, pending=None,
+                   seed={'physical': None, 'servers': [], 'search': []},
+                   files={'directory': [2, 3], 'files': {'bus.conf': [2, 4], 'resolved.conf': [2, 5]}},
+                   bus=proof(), resolver=dict(proof(), pid=127, namespace=[4, 204], runtime=[[1, 7], [1, 8]]))
+        bus = dict(pending=None, unit=dict(proof(), pid=128, namespace=[4, 204]), socket=[1, 9])
+        active = dict(current, dns=dns, host_bus=bus)
+        self.journal.change(current, active)
+        self.reopen()
+        data = self.journal.snapshot()
+        self.assertEqual(data['schema'], 25)
+        with self.assertRaises(ValueError):
+            self.journal.validate(dict(data, schema=24))
+        for namespace in ([4, 201], [4, 202], [4, 203], [4, 205]):
+            for changes in (dict(host_bus=dict(bus, unit=dict(bus['unit'], namespace=namespace))),
+                            dict(dns=dict(dns, resolver=dict(dns['resolver'], namespace=namespace)))):
+                with self.assertRaises(ValueError):
+                    self.journal.change(active, dict(active, **changes))
+        for changed in (dict(dns, view='network-manager'), dict(dns, refresh={}),
+                        dict(dns, seed=configuration()['seed'])):
+            with self.assertRaises(ValueError):
+                self.journal.change(active, dict(active, dns=changed))
+        with self.assertRaises(ValueError):
+            self.journal.change(active, dict(active, vpn_chain=dict(current['vpn_chain'], pending='remove')))
+        forwarder = dict(pending=None, unit=dict(proof(), pid=129, namespace=[4, 204], runtime=[]))
+        for changed in (dict(forwarder, pending='start'), dict(forwarder, zone='private.test'),
+                        dict(forwarder, unit=dict(forwarder['unit'], namespace=[4, 203])),
+                        dict(forwarder, unit=dict(forwarder['unit'], runtime=[[1, 2]]))):
+            with self.assertRaises(ValueError):
+                self.journal.change(active, dict(active, chain_dns=changed))
+        running = dict(active, chain_dns=forwarder)
+        self.journal.change(active, running)
+        self.reopen()
+        data = self.journal.snapshot()
+        self.assertEqual(data['schema'], 26)
+        with self.assertRaises(ValueError):
+            self.journal.validate(dict(data, schema=25))
+        self.journal.change(running, active)
+        ordinary = dict(active)
+        del ordinary['vpn_chain']
+        with self.assertRaises(ValueError):
+            self.journal.change(active, ordinary)
+        self.assertEqual(self.journal.record(active['token']), active)
+
     def test_pending_domain_mutation_blocks_new_allocation(self):
         self.stage('create')
         with self.assertRaises(JournalRetained):

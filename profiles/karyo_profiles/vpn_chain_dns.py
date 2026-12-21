@@ -27,7 +27,7 @@ def _address(value):
 
 @dataclass(frozen=True)
 class ChainDNS:
-    """Immutable dnsmasq input. Supply over stdin in the application network."""
+    """Immutable dnsmasq input for the application network."""
 
     zone: str
     upstream: IPv4Address
