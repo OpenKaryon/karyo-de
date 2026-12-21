@@ -68,7 +68,7 @@ def send(connection, value, limit, seconds):
 def operation(packet):
     if not isinstance(packet, dict) or type(packet.get("version")) is not int or packet["version"] != 1:
         raise ValueError("Unsupported desktop protocol version")
-    if packet.get("operation") in ("list", "network-info", "tailscale-start") and set(packet) == {"version", "operation"}:
+    if packet.get("operation") in ("list", "network-info", "tailscale-start", "chain-start") and set(packet) == {"version", "operation"}:
         return packet['operation'], None
     if packet.get("operation") == "service-start" and set(packet) == {"version", "operation", "id"}:
         from .service_declaration import identifier
@@ -80,12 +80,14 @@ def operation(packet):
 
 class HostDispatcher:
     def __init__(self, store=None, *, accounts=None, sessions=None, peer=DesktopPeer,
-                 switcher=ExistingSwitcher, guard=host_controller, network_info=None, login=None, stock_start=None):
+                 switcher=ExistingSwitcher, guard=host_controller, network_info=None, login=None, stock_start=None,
+                 chain_start=None):
         self.store = ConfigStore() if store is None else store
         self.accounts = LocalAccounts() if accounts is None else accounts
         self.sessions = Sessions() if sessions is None else sessions
         self.peer, self.switcher, self.guard = peer, switcher, guard
         self.stock_start = stock_start
+        self.chain_start = chain_start
         self.network_info = network_info
         self.login = login
 
@@ -106,6 +108,11 @@ class HostDispatcher:
                 if self.stock_start is None:raise DesktopStopped('The desktop network owner is unavailable')
                 with self.store.locked():
                     result = self.stock_start(caller) if name == 'tailscale-start' else self.stock_start(caller, target)
+            elif name == 'chain-start':
+                if self.chain_start is None:
+                    raise ProviderUnavailable()
+                with self.store.locked():
+                    result = self.chain_start(caller)
             elif name == 'network-info':
                 if self.network_info is None:
                     raise DesktopStopped('The desktop network owner is unavailable')
@@ -187,10 +194,11 @@ def request(packet):
         if pid < 1 or uid != 0 or gid != 0 or socket_node() != before:
             raise PermissionError("The desktop host socket identity changed")
         send(connection, packet, REQUEST_LIMIT, 2)
-        # Cold switches prepare DNS, service views and a new PAM login before
-        # replying. Keep the authenticated helper alive for that bounded work;
-        # the shell still owns its independent 180-second process deadline.
-        seconds = 150 if packet["operation"] == "switch" else 40
+        # Cold logins and carrier launches both validate the captured
+        # session and its network consumers around service startup. Keep
+        # the caller alive for this work, within the shell's 180s deadline.
+        # This is only the reply budget. It cannot renew transport grants.
+        seconds = 150 if packet["operation"] in {"switch", "chain-start"} else 40
         result = receive(connection, RESPONSE_LIMIT, seconds)
     if (not isinstance(result, dict) or type(result.get("version")) is not int or result["version"] != 1
             or set(result) not in ({"version", "result"}, {"version", "error"})):
@@ -246,6 +254,9 @@ def main():
                 if Path('/usr/share/dbus-1/system.d/org.karyo.DesktopWorkers1.conf').exists():
                     from .worker_service import installed
                     workers = installed(registry)
+                    if workers is not None:
+                        from .chain_request import activate as start_chain
+                        dispatcher.chain_start = lambda peer: start_chain(peer, registry, dispatcher.accounts)
                 serve(listener,dispatcher,registry,workers=workers)
             finally:
                 if workers is not None:workers.close()

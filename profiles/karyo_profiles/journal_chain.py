@@ -220,6 +220,9 @@ def _drain_services(journal, network, account, accounts, sessions):
             proxy = JournalHostBus.restore(journal, dns)
             proxy.close(sessions=sessions)
         offline(account, accounts, sessions)
+        if 'host_network_policy' in journal.record(lease.token):
+            from .host_network_policy import retire_host_network_policy
+            retire_host_network_policy(journal, network, accounts=accounts, sessions=sessions)
         if 'chain_dns' in journal.record(lease.token):
             from .journal_forwarder import JournalForwarder
             forwarder = JournalForwarder.restore(journal, dns)

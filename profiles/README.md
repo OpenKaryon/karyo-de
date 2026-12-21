@@ -25,8 +25,17 @@ WORKSTATION=no
 
 PASSWORD accepts none, home or separate. Protected entry is authenticated each
 time; separate uses the desktop account's own password. WORKSTATION marks role
-policy. VPN currently accepts only none: no application-specific daemon is
-selected automatically by this public tree. Unknown or duplicate values fail.
+policy. VPN defaults to none. The experimental chain setting requires an
+administrator-provisioned child inventory and both registered packages.
+A child provisioned for both loss modes offers a selector under Settings →
+Accounts → Workspaces. The corresponding command is `karyo-desktops
+chain-loss block` or `karyo-desktops chain-loss direct-inner-only`. The
+choice takes effect at the next full login. Keeping the current session
+alive leaves its network policy unchanged.
+Run `karyo-desktops chain-start` from the active child to start its declared
+client. The command confirms launch only. Applications remain offline until
+the controller can prove the selected exit. See ../docs/VPN_CHAIN.md for
+the outstanding integration requirements. Unknown or duplicate values fail.
 Password protection is not home-directory encryption.
 
 ## Networks and optional applications

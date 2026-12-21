@@ -412,7 +412,12 @@ def check_application_admission(files, *, filtered):
     """Check at launch. Ownership verification alone also allows draining."""
     if getattr(files.plan, "service_view", None) == "chain-applications":
         if not filtered:
-            raise NetworkError("Application sessions require the captured host-service proxy")
+            from .host_network_policy import HostNetworkPolicy
+            policy = getattr(files, 'host_policy', None)
+            if (not isinstance(policy, HostNetworkPolicy) or policy.network is not files.network.owner
+                    or policy.token != files.network.spec.token or policy.directory is None):
+                raise NetworkError("Application sessions require a captured host-service policy")
+            policy.verify()
         files.network.check_admission()
 
 

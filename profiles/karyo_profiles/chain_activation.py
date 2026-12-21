@@ -60,7 +60,7 @@ class ActivationUnit(OwnedUnit):
         methods = ''.join(
             f'<allow send_destination="{NAME}" send_interface="{NAME}" '
             f'send_path="{PATH}" send_member="{member}"/>'
-            for member in ('Activate', 'Cancel', 'Release'))
+            for member in ('Activate', 'Cancel', 'Release', 'ReportCarrier'))
         return (
             f'<busconfig><type>system</type><listen>{self.address}</listen>'
             '<auth>EXTERNAL</auth><policy context="default"><deny user="*"/>'

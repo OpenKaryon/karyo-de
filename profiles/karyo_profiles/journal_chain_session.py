@@ -43,7 +43,11 @@ def retire_child(journal, store, record, *, accounts=None, sessions=None):
         if graph and not process_gone(graph['pid'], graph['start']):
             raise ManagerPending('The isolated graphical login is still active')
         dns = JournalDNS.restore_observers(journal, lease, accounts=accounts)
-        observer = UserManagerScope(dns.files, host_bus=True, draining=True)
+        filtered = value.get('bus_view') == 'host-proxy'
+        if not filtered:
+            from .host_network_policy import verify_host_network_policy
+            verify_host_network_policy(journal, network, accounts=accounts, sessions=sessions)
+        observer = UserManagerScope(dns.files, host_bus=filtered, draining=True)
         if sessions.owners(account.uid) or not observer.inactive(observer.info()):
             raise ManagerPending('Waiting for the quarantined user manager to exit')
         if 'host_bus' in record:
@@ -51,7 +55,7 @@ def retire_child(journal, store, record, *, accounts=None, sessions=None):
         allowed = () if proxy is None or proxy.scope.unit.closed else (proxy.scope.unit,)
         offline(account, accounts, sessions, workers=allowed)
         closed_graph(observer, value, sessions)
-        manager = removing_manager(dns.files, value['manager'], host_bus=True, draining=True,
+        manager = removing_manager(dns.files, value['manager'], host_bus=filtered, draining=True,
                                    allow_missing=value['pending'] == 'manager-close')
         offline(account, accounts, sessions, workers=allowed)
         closing = dict(record, session=dict(value, pending='manager-close', graphical=None))

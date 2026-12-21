@@ -33,8 +33,16 @@ def command(arguments, helper_directory):
     user.add_argument('--label', required=True)
     user.add_argument('--administrator', action='store_true')
     user.add_argument('--password-stdin', action='store_true', required=True)
+    operations.add_parser('chain-start', allow_abbrev=False,
+                          help='launch the registered outer client in this protected workspace')
+    loss = operations.add_parser('chain-loss', allow_abbrev=False,
+                                 help='choose the next login policy for loss of the outer transport')
+    loss.add_argument('mode', choices=('block', 'direct-inner-only'))
     args = parser.parse_args(arguments)
-    if args.operation == "list":
+    if args.operation == 'chain-loss':
+        args.operation = 'chain-block' if args.mode == 'block' else 'chain-direct'
+        parameters = []
+    elif args.operation in {"list", "chain-start"}:
         parameters = []
     elif args.operation == "switch":
         parameters = [args.name]

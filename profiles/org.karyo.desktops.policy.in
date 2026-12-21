@@ -101,4 +101,25 @@
     <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
     <annotate key="org.freedesktop.policykit.exec.path">@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/desktop-service-start</annotate>
   </action>
+  <action id="org.karyo.desktops.chain-start">
+    <description>Start the configured workspace VPN chain</description>
+    <message>Start the registered VPN client for the active workspace</message>
+    <icon_name>network-vpn</icon_name>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/desktop-chain-start</annotate>
+  </action>
+  <action id="org.karyo.desktops.chain-block">
+    <description>Block network access if the outer VPN fails</description>
+    <message>Block network access if the outer VPN fails. This applies after signing out of this workspace and back in.</message>
+    <icon_name>network-vpn</icon_name>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_self</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/desktop-chain-block</annotate>
+  </action>
+  <action id="org.karyo.desktops.chain-direct">
+    <description>Allow the inner VPN to reconnect directly and expose your network address to its peers if the outer VPN fails</description>
+    <message>Allow the inner VPN to reconnect directly and expose your network address to its peers if the outer VPN fails. This applies after signing out of this workspace and back in.</message>
+    <icon_name>network-vpn</icon_name>
+    <defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_self</allow_active></defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/desktop-chain-direct</annotate>
+  </action>
 </policyconfig>

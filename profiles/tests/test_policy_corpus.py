@@ -29,6 +29,8 @@ class PolicyCorpusTest(unittest.TestCase):
                     self.assertEqual(value.on_leave, case.get("on_leave", "keep"))
                     self.assertEqual(value.application_role, case.get("application_role", ""))
                     self.assertEqual(value.vpn_chain and value.vpn_chain.exit_group, case.get("exit_group"))
+                    self.assertEqual(value.next_outer_loss, case.get("next_outer_loss", ""))
+                    self.assertEqual(DesktopSettings.parse(value.serialize()), value)
                     self.assertEqual(value.vpn_chain and value.vpn_chain.outer_loss, case.get("outer_loss"))
 
 if __name__ == "__main__": unittest.main()

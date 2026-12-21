@@ -49,6 +49,9 @@ if mode=='failed': print('private native fixture diagnostic',file=sys.stderr); s
 if args[0]=='list':
  data=[{'user':'home','label':'Home','running':True,'active':True,'current':True,'vt':8}]
  if mode=='duplicate': data+=data
+elif args[0]=='chain-loss':
+ assert len(args)==2
+ data={'user':'work','current':'block','next':'other' if mode=='wrong' else args[1]}
 elif args[0]=='rename': data={'user':args[1],'label':args[2].split('=',1)[1]}
 elif args[0]=='user-add': data={'user':args[1]}
 elif args[0]=='switch': data={'user':'wrong' if mode=='wrong' else args[1],'vt':9,'changed':True}
@@ -65,6 +68,20 @@ print(json.dumps(data))
         mode("ok");
         QFile::remove(m_root.filePath("calls"));
         QFile::remove(m_root.filePath("finished"));
+    }
+    void authenticatedLossChoice()
+    {
+        ProfileControl control(nullptr, m_program, 3000);
+        for (const auto &choice : {QStringLiteral("block"), QStringLiteral("direct-inner-only")})
+        {
+            QSignalSpy done(control.chainLoss(choice), &ProfileCommand::finished);
+            QTRY_COMPARE(done.count(), 1);
+            QCOMPARE(done.first().first().value<ProfileCommand::Result>(), ProfileCommand::Success);
+        }
+        mode("wrong");
+        QSignalSpy bad(control.chainLoss(QStringLiteral("block")), &ProfileCommand::finished);
+        QTRY_COMPARE(bad.count(), 1);
+        QVERIFY(bad.first().first().value<ProfileCommand::Result>() != ProfileCommand::Success);
     }
     void asynchronousListAndSharedRequest()
     {

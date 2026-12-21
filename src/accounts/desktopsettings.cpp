@@ -43,6 +43,7 @@ DesktopSettings DesktopSettings::parse(const QString &text)
         { QStringLiteral("PASSWORD"),
             { QStringLiteral("none"), QStringLiteral("home"), QStringLiteral("separate") } },
         { QStringLiteral("VPN"), { QStringLiteral("none"), QStringLiteral("chain") } },
+        { QStringLiteral("VPN_NEXT_OUTER_LOSS"), { QStringLiteral("block"), QStringLiteral("direct-inner-only") } },
         { QStringLiteral("VPN_OUTER_LOSS"), { QStringLiteral("block"), QStringLiteral("direct-inner-only") } },
         { QStringLiteral("WORKSTATION"), { QStringLiteral("yes"), QStringLiteral("no") } },
         { QStringLiteral("HOME_ENCRYPTION"), { QStringLiteral("none"), QStringLiteral("fscrypt") } },
@@ -83,6 +84,7 @@ DesktopSettings DesktopSettings::parse(const QString &text)
     const auto outer = values.value(QStringLiteral("VPN_OUTER"));
     const auto inner = values.value(QStringLiteral("VPN_INNER"));
     result.m_vpnExitGroup = values.value(QStringLiteral("VPN_EXIT_GROUP"));
+    result.m_nextOuterLoss = values.value(QStringLiteral("VPN_NEXT_OUTER_LOSS"));
     result.m_vpnOuterLoss = values.value(QStringLiteral("VPN_OUTER_LOSS"));
     if (result.m_vpn == QLatin1String("chain"))
     {
@@ -92,7 +94,7 @@ DesktopSettings DesktopSettings::parse(const QString &text)
             result.m_vpnOuterLoss = QStringLiteral("block");
     }
     else if (!outer.isEmpty() || !inner.isEmpty() || !result.m_vpnExitGroup.isEmpty()
-        || !result.m_vpnOuterLoss.isEmpty())
+        || !result.m_vpnOuterLoss.isEmpty() || !result.m_nextOuterLoss.isEmpty())
         result.m_valid = false;
     result.m_workstation = values.value(QStringLiteral("WORKSTATION")) == QLatin1String("yes");
     result.m_applicationRole = values.value(QStringLiteral("APPLICATION_ROLE"));

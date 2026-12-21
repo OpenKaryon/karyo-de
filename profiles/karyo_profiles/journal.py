@@ -99,7 +99,7 @@ def validate_record(value):
     applications = None
     if 'vpn_chain' in value:
         if (value['pending'] is not None or value['network'] is None or 'contents' in value['network']
-                or set(value) - base - {'vpn_chain', 'entry', 'forwarding', 'cold_network', 'dns', 'host_bus', 'chain_dns', 'session', 'outer_dns', 'inner_dns', 'inner_service', 'activation_bus', 'outer_client', 'outer_workers'}):
+                or set(value) - base - {'vpn_chain', 'entry', 'forwarding', 'cold_network', 'dns', 'host_bus', 'host_network_policy', 'chain_dns', 'session', 'outer_dns', 'inner_dns', 'inner_service', 'activation_bus', 'outer_client', 'outer_workers'}):
             raise ValueError('Gateway domains require an exclusive, acknowledged upstream')
         from .journal_chain import validate_chain
         validate_chain(value['vpn_chain'], value['network'])
@@ -236,7 +236,7 @@ def validate_record(value):
             raise ValueError("The private catalog requires its captured provider")
         child = value['session']
         if applications is not None and (
-                'entry' in value or child.get('bus_view') != 'host-proxy'
+                'entry' in value or (child.get('bus_view') == 'host-proxy') == ('host_network_policy' in value)
                 or 'chain_dns' not in value or value['chain_dns']['pending'] is not None):
             raise ValueError('Gateway login requires a child, filtered host bus and captured forwarder')
         if child.get('bus_view') == 'host-proxy' and child['graphical'] is not None:
@@ -312,7 +312,7 @@ class RuntimeJournal:
 
     def validate(self, data):
         if (not isinstance(data, dict) or set(data) != {"schema", "boot", "lock", "profiles"}
-                or type(data["schema"]) is not int or not 1 <= data["schema"] <= 31 or data["boot"] != self.boot
+                or type(data["schema"]) is not int or not 1 <= data["schema"] <= 32 or data["boot"] != self.boot
                 or data["lock"] != list(self.lock_identity)
                 or not isinstance(data["profiles"], list) or len(data["profiles"]) > 64):
             raise JournalRetained("Unsupported or foreign-boot host journal requires review")
@@ -331,6 +331,8 @@ class RuntimeJournal:
                     if tuple(domain) in children or tuple(domain) in upstream:
                         raise ValueError('A gateway namespace belongs to another workspace')
                     children.add(tuple(domain))
+            if 'vpn_chain' in record and 'host_network_policy' in record and data['schema'] < 32:
+                raise ValueError('Protected login bus policy requires journal schema 32')
             if 'outer_client' in record and data['schema'] < 31:
                 raise ValueError('Outer clients require journal schema 31')
             if 'activation_bus' in record and data['schema'] < 30:
@@ -508,6 +510,8 @@ class RuntimeJournal:
         data["profiles"].remove(expected)
         if replacement is not None:
             data["profiles"].append(replacement)
+        if replacement is not None and 'vpn_chain' in replacement and 'host_network_policy' in replacement:
+            data['schema'] = max(data['schema'], 32)
         if replacement is not None and 'outer_client' in replacement:
             data['schema'] = max(data['schema'], 31)
         if replacement is not None and 'activation_bus' in replacement:

@@ -132,6 +132,12 @@ bool ProfileCommand::validResponse() const
         const auto name = object.value(QStringLiteral("user")).toString();
         if (!m_response.isObject() || !accountName(name))
             return false;
+        if (m_operation == ChainLoss)
+        {
+            const auto current = object.value(QStringLiteral("current")).toString();
+            return (current == QLatin1String("block") || current == QLatin1String("direct-inner-only"))
+                && object.value(QStringLiteral("next")).toString() == m_arguments.value(1);
+        }
         if (m_operation == Options)
             return name == m_arguments.value(1)
                 && object.value(QStringLiteral("on_leave")).toString() == m_arguments.value(2).mid(11);
@@ -262,6 +268,11 @@ ProfileCommand *ProfileControl::add(const QString &label, const QString &protect
     else
         password.clear();
     return run(ProfileCommand::Add, args, std::move(password));
+}
+
+ProfileCommand *ProfileControl::chainLoss(const QString &mode)
+{
+    return run(ProfileCommand::ChainLoss, {QStringLiteral("chain-loss"), mode});
 }
 
 ProfileCommand *ProfileControl::options(const QString &user, const QString &onLeave)

@@ -4,6 +4,8 @@
 #include "pages.h"
 #include "profilecontrol.h"
 #include "userdialog.h"
+#include "vpnloss.h"
+#include <QJsonObject>
 #include "widgets.h"
 
 #include <karyo/ui/desktopentry.h>
@@ -205,6 +207,16 @@ public:
         });
         leave->setControl(leaveMode);
         column()->addWidget(leave);
+        if (accounts.valid() && child && protection.valid() && protection.vpn() == QLatin1String("chain")) {
+            addKeywords({tr("VPN"), tr("Outer VPN failure")});
+            if (auto *row = createVpnLossRow(this, control, workspaceLogin, [workspaceLogin] {
+                    return Karyo::Accounts::DesktopSettings::load(workspaceLogin);
+                })) {
+                column()->addWidget(row);
+                column()->addWidget(note(tr("Sign out of this workspace and back in to apply. Switching workspaces is not enough. "
+                    "Direct reconnection exposes your network address to VPN peers. Apps still require an approved exit.")));
+            }
+        }
         if (protection.homeEncryption() == QLatin1String("fscrypt"))
             column()->addWidget(note(tr("The workspace password also unlocks its encrypted home. "
                 "Change it using passwd; no separate recovery password is configured."), this));
@@ -240,5 +252,51 @@ public:
 
 SettingsPage *createAppsPage(QWidget *parent) { return new AppsPage(parent); }
 SettingsPage *createAccountsPage(QWidget *parent) { return new AccountsPage(parent); }
+
+QWidget *createVpnLossRow(QWidget *parent, ProfileControl *control, const QString &login,
+    std::function<Karyo::Accounts::DesktopSettings()> readSettings)
+{
+    const auto initial = readSettings();
+    if (!initial.valid() || initial.nextOuterLoss().isEmpty())
+        return nullptr;
+    auto *row = new SettingRow(QStringLiteral("shield"), AccountsPage::tr("Outer VPN failure"), {}, parent);
+    auto *mode = new QComboBox(row);
+    mode->setAccessibleName(AccountsPage::tr("After next sign-in"));
+    mode->addItem(AccountsPage::tr("Block the network"), QStringLiteral("block"));
+    mode->addItem(AccountsPage::tr("Reconnect inner VPN directly"), QStringLiteral("direct-inner-only"));
+    row->setControl(mode);
+    auto refresh = [=](const auto &current) {
+        const int index = mode->findData(current.nextOuterLoss());
+        const bool valid = current.valid() && index >= 0;
+        mode->setCurrentIndex(valid ? index : -1);
+        mode->setEnabled(valid && control->available());
+        row->setDescription(!valid ? AccountsPage::tr("Workspace account configuration is unavailable.")
+            : current.vpnOuterLoss() == QLatin1String("block")
+                ? AccountsPage::tr("Current session: block the network")
+                : AccountsPage::tr("Current session: reconnect only the inner VPN directly"));
+    };
+    refresh(initial);
+    QObject::connect(mode, &QComboBox::activated, row, [=](int index) {
+        const auto choice = mode->itemData(index).toString();
+        const auto before = readSettings();
+        if (!before.valid() || before.nextOuterLoss().isEmpty() || choice == before.nextOuterLoss()) {
+            refresh(before);
+            return;
+        }
+        mode->setEnabled(false);
+        auto *job = control->chainLoss(choice);
+        QObject::connect(job, &ProfileCommand::finished, row, [=](ProfileCommand::Result result) {
+            const auto current = readSettings();
+            refresh(current);
+            const auto reply = job->response().object();
+            if (result != ProfileCommand::Success || !current.valid() || current.nextOuterLoss() != choice
+                || reply.value(QStringLiteral("user")).toString() != login
+                || reply.value(QStringLiteral("current")).toString() != current.vpnOuterLoss())
+                QMessageBox::warning(row, AccountsPage::tr("Outer VPN failure"),
+                    AccountsPage::tr("Could not confirm the change. Check the selection and try again."));
+        });
+    });
+    return row;
+}
 
 #include "apps.moc"

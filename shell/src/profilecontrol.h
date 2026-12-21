@@ -23,6 +23,7 @@ public:
         Add,
         Rename,
         Options,
+        ChainLoss,
         AddUser
     };
     enum Result
@@ -78,6 +79,7 @@ public:
     ProfileCommand *add(const QString &label, const QString &protection, QByteArray password,
                         const QString &homeName = {}, const QString &homeEncryption = QStringLiteral("none"),
                         const QString &onLeave = QStringLiteral("keep"));
+    ProfileCommand *chainLoss(const QString &mode);
     ProfileCommand *options(const QString &user, const QString &onLeave);
     ProfileCommand *rename(const QString &user, const QString &label);
     ProfileCommand *addUser(const QString &login, const QString &displayName, QByteArray password,

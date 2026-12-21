@@ -98,6 +98,8 @@ def activation(prepared_record, unit, files, request, endpoint):
     value = json.loads(json.dumps(prepared_record))
     value['role'] = 'managed-worker-activation'
     value['request'] = request
+    if getattr(unit.context.scope, 'transport', None) is not None:
+        value['carrier_reporting'] = True
     value['prepared_sha256'] = files.prepared_digest
     current = unit.identity
     value['worker']['process'] = {'pid':current.pid,'start':str(current.start),

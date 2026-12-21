@@ -125,9 +125,16 @@ def _consumer_network(scope):
     target = scope.dns.files.network
     if (not isinstance(target, ApplicationNetwork) or target.owner is not owner
             or not isinstance(forwarder, JournalForwarder) or forwarder.dns is not scope.dns
-            or scope.host_bus is None or scope.host_bus.dns is not scope.dns
-            or scope.host_bus.scope.unit.closed):
+            or scope.host_bus is not None and (scope.host_bus.dns is not scope.dns
+                                              or scope.host_bus.scope.unit.closed)):
         raise JournalRetained('Missing application network services')
+    if scope.host_bus is None:
+        record = scope.journal.record(scope.token)
+        if 'host_network_policy' not in record or 'bus_view' in record['session']:
+            raise JournalRetained('Missing application host policy')
+        from .host_network_policy import verify_host_network_policy
+        verify_host_network_policy(scope.journal, owner, accounts=scope.dns.files.accounts,
+                                   sessions=scope.manager.sessions)
     scope.dns.verify_transports()
     forwarder.verify()
     return target, forwarder
@@ -207,7 +214,8 @@ class JournalSession:
         try:
             if chain_forwarder is not None:
                 _consumer_network(scope)
-                scope.host_bus.verify()
+                if scope.host_bus is not None:
+                    scope.host_bus.verify()
             scope.graph = GraphicalSession(scope.manager, host_bus=scope.host_bus)
             with reserve_console(scope.manager.network.store) as console:
                 scope.graph.start(console)
@@ -224,11 +232,11 @@ class JournalSession:
         from .journal_chain import JournalChainNetwork
         record=journal.record(dns.token)
         if 'vpn_chain' in record:
-            if (not isinstance(dns.network, JournalChainNetwork) or not host_bus
+            if (not isinstance(dns.network, JournalChainNetwork) or host_bus == ('host_network_policy' in record)
                     or not isinstance(chain_forwarder, JournalForwarder)
                     or chain_forwarder.journal is not journal or chain_forwarder.dns is not dns
                     or 'entry' in record or 'host_bus' in record):
-                raise JournalRetained('A chained child needs its own DNS and a fresh filtered proxy')
+                raise JournalRetained('A chained child needs its own DNS and one host bus policy')
             dns.verify_transports()
             chain_forwarder.verify()
         elif chain_forwarder is not None or isinstance(dns.network, JournalChainNetwork):

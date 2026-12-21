@@ -107,6 +107,42 @@
     <context>
         <name>AccountsPage</name>
         <message>
+            <source>VPN</source>
+            <translation>VPN</translation>
+        </message>
+        <message>
+            <source>Outer VPN failure</source>
+            <translation>При обрыве внешнего VPN</translation>
+        </message>
+        <message>
+            <source>After next sign-in</source>
+            <translation>После следующего входа</translation>
+        </message>
+        <message>
+            <source>Block the network</source>
+            <translation>Блокировать сеть</translation>
+        </message>
+        <message>
+            <source>Reconnect inner VPN directly</source>
+            <translation>Подключать внутренний VPN напрямую</translation>
+        </message>
+        <message>
+            <source>Current session: block the network</source>
+            <translation>Сейчас сеть будет заблокирована</translation>
+        </message>
+        <message>
+            <source>Current session: reconnect only the inner VPN directly</source>
+            <translation>Сейчас напрямую переподключится только внутренний VPN</translation>
+        </message>
+        <message>
+            <source>Sign out of this workspace and back in to apply. Switching workspaces is not enough. Direct reconnection exposes your network address to VPN peers. Apps still require an approved exit.</source>
+            <translation>Чтобы применить выбор, завершите сеанс этого пространства и войдите снова. Простое переключение не применит изменения. При прямом подключении узлы VPN увидят ваш сетевой адрес. Приложения смогут выйти в интернет только через разрешённый узел.</translation>
+        </message>
+        <message>
+            <source>Could not confirm the change. Check the selection and try again.</source>
+            <translation>Не удалось подтвердить изменение. Проверьте выбранный режим и попробуйте ещё раз.</translation>
+        </message>
+        <message>
             <source>Shared with the main account %1</source>
             <translation>Общий с главной учётной записью %1</translation>
         </message>

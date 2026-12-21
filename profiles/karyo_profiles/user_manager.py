@@ -81,7 +81,7 @@ class UserManagerScope:
         from .dns import check_application_admission
         if draining:
             from .vpn_chain_uplink import ApplicationNetwork
-            if (not host_bus or not isinstance(files.network, ApplicationNetwork)
+            if (not isinstance(files.network, ApplicationNetwork)
                     or files.plan.service_view != 'chain-applications'
                     or not files.network.owner.retired or files.network.owner.controller is not None):
                 raise ServiceError('Only a quarantined application network can restore a manager for removal')

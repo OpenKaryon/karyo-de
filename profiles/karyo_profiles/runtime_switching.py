@@ -93,9 +93,11 @@ class RuntimeSwitcher(ExistingSwitcher):
 
             settings = self.store.settings(target)
             if settings.vpn_chain is not None:
-                from .chain_start import ChainLaunch, start_child
-                plan = self.registry.chain_plans.get(selected.uid)
-                if type(plan) is not ChainLaunch or plan.account != selected or plan.policy != settings.vpn_chain:
+                from .chain_inventory import prepare_login, select
+                from .chain_start import start_child
+                settings = prepare_login(self.registry, selected, settings)
+                plan = select(self.registry, selected, settings)
+                if plan.account != selected or plan.policy != settings.vpn_chain:
                     raise ProviderUnavailable()
                 return start_child(self, caller, source, settings, plan, reauthorize)
             forwarding_ready()

@@ -1,9 +1,9 @@
 # Two-stage workspace VPN policy
 
-This is the decision model for a future opt-in network mode. The installed
-controller still permits a single VPN per workspace. It can store a chain
-policy but refuses ordinary network allocation for such a target. Only
-the isolated guest tests currently start the guarded network.
+The opt-in network mode is under development. The host can load a
+registered launch inventory for a protected child. Distribution provisioning
+and application egress through a verified exit still require integration.
+Ordinary workspaces retain their single VPN mode.
 
 ## Persisted workspace settings
 
@@ -23,12 +23,71 @@ selected as a protected target by its login name alone. Do not provision
 a protected workspace on an installed system until the supervisor can
 also bring up both provider contexts.
 
+## Loss policy in Settings
+
+In the protected workspace, open **Settings → Accounts → Workspaces → Outer
+VPN failure**. The description shows the current mode. The selection applies
+after signing out of that workspace and back in. Switching away and keeping
+the session alive preserves the current mode. The same choice is available
+through either of these commands.
+
+```sh
+karyo-desktops chain-loss block
+karyo-desktops chain-loss direct-inner-only
+```
+
+The first choice is the default. The second permits the inner service to
+reconnect directly on confirmed transport loss and can reveal the physical
+address to VPN peers. It never gives applications a direct route. A pending
+choice cannot certify an exit, authorize a loss event or relax the current
+firewall. Without trustworthy event and exit evidence the gates stay closed.
+
+Each command maps to a separate, parameterless helper with fresh local
+authentication. The helper confirms the active caller before and under the
+configuration lock. It writes only that account's next choice. A cancelled
+prompt leaves the file unchanged. The owner consumes the choice only on
+cold startup after excluding active and retained logins. This happens
+before network allocation. A failed launch cannot retry with the old mode.
+
+### Provisioning both choices
+
+For a selectable child, initialize `DesktopSettings.next_outer_loss`
+to the recipe's effective policy (default `block`). The serialized key is
+`VPN_NEXT_OUTER_LOSS`. Reserve a separate non-overlapping point-to-point
+subnet with `chain_inventory.install(store, plan, direct_link=subnet)`.
+Schema 2 binds both allowed modes to one immutable service inventory and
+checks the reserved subnet against the other links, recovery destinations
+and physical uplink. Only the direct mode creates this link. The user
+cannot provide a subnet, change packages or select a different exit group
+with this setting.
+
+Without the new field the original fixed schema 1 still applies. Such
+workspaces and ordinary VPNs have no selector. Adding a preference to an
+old file alone fails inventory validation. Upgrade the account helpers,
+shell, lock and Settings together before enabling the field. An earlier
+lock rejects unknown settings and stops startup. Rebuild graphical QA
+guests when changing the shared account parser. The distribution still needs
+to provision the two registered packages and the private inventory.
+
 ## First entry
 
-The host switcher accepts a protected child only with an in-process
-`ChainLaunch` inventory for that exact account and stored policy.
-The registry starts empty. Switch requests cannot supply plans and a
-restart cannot recover them from journal data. A strict plan has no
+The host switcher requires a matching launch inventory for the current
+child account and policy. A trusted provisioner calls
+`chain_inventory.install` under the profile lock after registering both
+packages. The generated `/etc/karyo/chain-launch.d/<account>.json` is
+root-owned, mode `0600`, and contains no credentials. It binds the child
+account, family owner, workstation role, policy, declaration hashes,
+gateway subnets, DNS records and recovery destinations. The application
+and service networks never accept these values from a switch request.
+
+The host reads the canonical file on each cold switch. It checks both
+installed declarations before allocating the network, discovers the
+physical route again and binds the plan to this login. Missing, malformed
+or outdated inventories stop entry before gateway allocation. Changes during use invalidate the transport authorization at
+the next owner check. Provision replacements with the workspace stopped.
+A running session cannot adopt another configuration. The isolated test
+supervisor can also supply a transient plan directly in process.
+A restart cannot recover a plan from journal data. A strict plan has no
 direct service link. An explicitly configured fallback requires one.
 The switcher builds the closed gateway and private DNS, publishes the
 resolver and starts the PAM child behind its filtered bus. Registration
@@ -388,7 +447,7 @@ owner to withdraw the old view and supply a replacement.
 
 For an attached gateway, borrow `ApplicationNetwork` from its owner.
 Use the `chain-applications` resolver view with an empty seed and the
-filtered host bus. The user manager, graphical session, proxy and private
+filtered host bus. The user manager, graphical session and private
 resolver all target the captured application namespace. Admission checks
 the paired gateway devices and requires a live controller even while the
 path is blocked. Retirement allows existing services to drain.
@@ -403,6 +462,26 @@ unprivileged process in the resulting namespace. It checks that the
 recovery receiver stays unreachable after a successful recovery exchange.
 The service manager fixture below starts those units. Recovery with a
 running graphical desktop remains a separate acceptance step.
+
+### Host services for registered children
+
+Registered children use the same per-UID host network policy as ordinary
+sessions. The host installs the policy before starting application processes.
+The actual system bus can then identify the caller of a privileged helper.
+The policy denies the profile UID access to the host NetworkManager,
+resolved and networkd destinations. Each transport retains its private
+resolver bus. The application namespace and DNS mounts stay isolated.
+See [Host network policy](HOST_NETWORK_POLICY.md) for the trust assumptions.
+
+Schema 32 records this combination. Admission verifies the captured policy
+and the host bus socket. Teardown removes the policy after the login and
+user manager stop. Recovery quarantines the gateway first and retains a
+rule if it cannot verify ownership or offline state. A protected child
+cannot contain both a proxy receipt and a host network rule.
+
+The earlier explicit proxy mode remains available for isolated fixtures
+and their existing receipts. A proxy presents its own UID to host services,
+so that mode cannot represent a privileged helper to polkit.
 
 ### Service manager fixture
 
@@ -608,7 +687,7 @@ Before starting graphical consumers with an inner daemon, create an
 additional system bus in the outer network. Its socket parent is accessible
 only to root. The owner can mount that socket in the outer client unit
 alongside its captured resolver directory. Ordinary applications retain
-the filtered host proxy, their original network and their private resolver.
+their filtered host service view, original network and private resolver.
 Keep both transport resolver buses inaccessible to the workspace UID.
 
 Only root can own the desktop worker name. The workspace account can use
@@ -635,6 +714,16 @@ of its installed desktop worker declaration and `argv` to the fixed
 absolute program and literal arguments. The worker claims one interface.
 This requires a trusted launch plan. A workspace preference alone cannot
 supply an executable or enable network access.
+
+The installed command `karyo-desktops chain-start` accepts no arguments.
+It invokes the fixed polkit helper and submits only the operation name and
+protocol version to the host. A caller cannot select a different workspace,
+service, executable, direct path or exit. The host checks the active unlocked
+child login, account, application namespace, resolver directory and current
+registration before and after launch. If the caller loses its seat during
+startup the owner retires the new client. A second request while the client
+is running is rejected. Success reports only that the client started.
+Authorization for its worker remains a separate interactive operation.
 
 The owner checks the active graphical login and captures its compositor
 socket before starting the client. A system-managed unit in the workspace
@@ -672,19 +761,55 @@ is published again on each route transition.
 
 The owner checks the committed worker, its captured service view and
 the single declared temporary TUN twice before moving the service route.
-Both the administrative and lower-layer link states must be up. The
-attached state lets the daemon register through this specific interface.
-It has no authority to publish application exits or switch to direct
-recovery. Loss of the tunnel, caller, worker or policy closes the path.
-A confirmed healthy carrier and enforced exit membership still need
-independent evidence before applications can use the network.
+Both the administrative and lower-layer link states must be up.
+This captures an interface, but the managed inner route stays closed
+until the client reports readiness. Loss of the tunnel, caller, worker
+or policy closes the path. Only the registered recovery endpoints remain
+reachable during bootstrap.
+
+### Carrier reports
+
+Only a managed outer activation includes the top-level boolean
+`carrier_reporting: true` in its sealed final record. The prepared record
+and ordinary single-service activations are unchanged. Use the same
+connection and pinned owner as Activate. The method is available on the
+private activation bus only.
+
+    org.karyo.DesktopWorkers1.ReportCarrier(ststts) -> ()
+
+The arguments in order are the worker ID, unsigned worker generation,
+activation request ID, increasing unsigned serial starting at one,
+unsigned send time in CLOCK_BOOTTIME microseconds and phase. A request
+belongs to the captured direct sender and the current committed worker.
+Reacquiring the same worker invalidates the old request and withdraws
+both paths before the new reply. Never reuse an earlier online state.
+
+* `online` requires authenticated transport, a running packet engine
+  and an armed guard with no direct routing exceptions.
+* `interrupted` means an unexpected outage after online, with the same
+  TUN and guard held. Only the optional recovery policy permits the
+  inner service to reconnect directly. A subsequent online report
+  rotates the path again.
+* `stopped` withdraws both paths before acknowledgment. Send before
+  disarming, reconfiguration, manual disconnect or exit. Stop takes
+  precedence over an undispatched interruption. Errors do not confirm
+  withdrawal.
+
+Send immediately on a phase change and every one or two seconds while
+online or interrupted. Keep one call outstanding. Reports extending a
+path must arrive less than four seconds after sending and expire eight
+seconds after sending, including suspend time. Expiry closes the path
+even if the desktop owner is polling normally. Repeated observations of
+the same phase cannot rotate routes or enable applications. Application
+internet remains blocked until an independent exit membership check is
+implemented for this managed path.
 
 The refresh thread uses the current generation only. Its owner deadline
 includes suspended time. A late poll after 30 seconds cannot extend an
 expired owner deadline. The kernel retains the shorter per-permit timeout
 if the owner process disappears. Explicit shutdown joins the refresh
-thread before retiring its descriptors. The owner still needs a trusted
-source for the initial launch inventory and an installed activation path.
+thread before retiring its descriptors. Distribution tooling must still
+provision the launch inventory from trusted package and recipe inputs.
 
 ## Network inspection
 

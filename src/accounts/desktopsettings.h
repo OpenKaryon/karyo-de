@@ -18,6 +18,7 @@ public:
     QString passwordMode() const { return m_password; }
     QString vpn() const { return m_vpn; }
     QString vpnExitGroup() const { return m_vpnExitGroup; }
+    QString nextOuterLoss() const { return m_nextOuterLoss; }
     QString vpnOuterLoss() const { return m_vpnOuterLoss; }
     QString applicationRole() const { return m_applicationRole; }
     QString homeEncryption() const { return m_homeEncryption; }
@@ -30,6 +31,7 @@ private:
     QString m_vpn = QStringLiteral("none");
     QString m_vpnExitGroup;
     QString m_vpnOuterLoss;
+    QString m_nextOuterLoss;
     bool m_workstation = false;
     QString m_homeEncryption = QStringLiteral("none");
     QString m_onLeave = QStringLiteral("keep");

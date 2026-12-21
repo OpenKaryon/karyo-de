@@ -5,6 +5,7 @@ import time
 
 from .networks import NetworkError
 from .vpn_chain import OuterState, Transport
+from .vpn_chain_guard import LEASE_SECONDS
 from .vpn_chain_topology import _links
 
 
@@ -27,12 +28,25 @@ def active_tun(links, name):
     return index if {'UP', 'LOWER_UP'} <= set(row['flags']) else None
 
 
+REPORT_LIFETIME = 8
+REPORT_MAX_AGE = 4
+# Reserve a whole kernel lease plus the maximum synchronous nft write.
+# A stalled owner must not keep granting direct access up to the instant
+# when the client is allowed to disarm its guard after a lost stop reply.
+WRITE_MARGIN = LEASE_SECONDS + 2
+
+
+def boot_time():
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
 class TransportLease:
     """The host thread alone checks authority and changes paths.
 
     While that thread is performing synchronous activation and journal work,
-    a bounded refresh loop can prolong only this exact bootstrap or attached
+    a bounded refresh loop can prolong only the current transport
     generation. It cannot grant an exit, switch routes or authorize fallback.
+    After the first online report only the client may extend its deadline.
     """
     def __init__(self, controller, path):
         self.controller = controller
@@ -40,7 +54,9 @@ class TransportLease:
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.error = None
-        self.until = time.clock_gettime(time.CLOCK_BOOTTIME) + 30
+        self.until = boot_time() + 30
+        self.reported = None
+        self.serial = self.sent_us = 0
         self.thread = threading.Thread(target=self._run, name='carrier-refresh', daemon=True)
 
     def start(self):
@@ -54,11 +70,12 @@ class TransportLease:
         return self
 
     def _touch(self):
-        now = time.clock_gettime(time.CLOCK_BOOTTIME)
+        now = boot_time()
         if self.stop.is_set() or now >= self.until:
             self.stop.set()
             return False
-        self.until = now + 30
+        if self.reported is None:
+            self.until = now + 30
         return True
 
     def touch(self):
@@ -69,8 +86,17 @@ class TransportLease:
         try:
             while not self.stop.wait(.6):
                 with self.lock:
-                    if (self.stop.is_set() or time.clock_gettime(time.CLOCK_BOOTTIME) >= self.until
-                            or not self.controller.renew_transport(self.path)):
+                    if self.stop.is_set() or boot_time() >= self.until:
+                        break
+                    if self.reported is None:
+                        if not self.controller.renew_transport(self.path):
+                            break
+                    elif (self.path.transport is Transport.DIRECT_INNER_ONLY
+                          and self.until - boot_time() <= WRITE_MARGIN):
+                        continue
+                    elif not self.controller.renew(self.path):
+                        # No exit evidence comes from the outer client. This
+                        # withdrawal also clears any pending exit assignment.
                         break
         except Exception as exc:
             self.error = exc
@@ -90,6 +116,39 @@ class TransportLease:
                                                    configure, tunnel_index=index)
             return self.path
 
+    def report(self, configure, index, state, serial, sent_us):
+        """Accept only a fresh observation for the captured tunnel.
+
+        The caller holds the store lock. Network credentials and the
+        application exit decision are never supplied by this operation.
+        """
+        with self.lock:
+            now = boot_time()
+            observed = sent_us / 1_000_000
+            if (self.stop.is_set() or now >= self.until or not now - REPORT_MAX_AGE < observed <= now
+                    or sent_us <= self.sent_us or serial <= self.serial
+                    or state not in (OuterState.UP, OuterState.LOST)
+                    or self.reported is None and state is not OuterState.UP):
+                raise NetworkError('Stale or unexpected carrier observation')
+            self.until = observed + REPORT_LIFETIME
+            self.serial, self.sent_us = serial, sent_us
+            if state is self.reported:
+                return None
+
+            def route(path):
+                configure(path)
+                # Recheck after the slow native route operations, before
+                # applying any service permits to the new generation.
+                if self.stop.is_set() or boot_time() >= observed + REPORT_MAX_AGE:
+                    raise NetworkError('Expired transport transition')
+
+            direct = self.path.policy.transport(state) is Transport.DIRECT_INNER_ONLY
+            self.path = self.controller.transition(self.path, state, route,
+                                                   tunnel_index=index if state is OuterState.UP else None,
+                                                   permit_before=self.until - WRITE_MARGIN if direct else None)
+            self.reported = state
+            return self.path
+
     def close(self):
         self.stop.set()
         self.thread.join(8)
@@ -105,7 +164,7 @@ class ManagedTransport:
         self.forwarder = child.chain_forwarder
         self.inner = child.dns.inner_service
         self.index = None
-        self.instance = None
+        self.instance = self.request = None
         self.lease = None
         self.name, = client.package.worker.declaration.resources.interfaces
 
@@ -121,8 +180,25 @@ class ManagedTransport:
                 or plan.outer_digest != client.package.digest or client.workers.live):
             raise NetworkError('The transport requires a closed matching desktop')
         self.inner.verify()
+        self._begin(binding[0])
+
+    def bind(self, request):
+        if self.lease is None or not self.lease.touch():
+            raise NetworkError('Lost the carrier bootstrap')
+        if self.request is not None:
+            # Even a reacquisition of the same worker is a fresh association.
+            # Withdraw the old generation before returning the new descriptor.
+            self.close()
+            binding = self.forwarder.session_path(self.plan.policy)
+            if binding is None or binding[0].transport is not Transport.BLOCKED:
+                raise NetworkError('Could not rebind the carrier')
+            self.instance = self.index = None
+            self._begin(binding[0])
+        self.request = request
+
+    def _begin(self, previous):
         controller = self.network.controller
-        path = controller.transition(binding[0], OuterState.STARTING, self.configure)
+        path = controller.transition(previous, OuterState.STARTING, self.configure)
         try:
             self.forwarder.publish(path)
             self.lease = TransportLease(controller, path).start()
@@ -144,6 +220,13 @@ class ManagedTransport:
         if not self.lease.touch():
             self.close()
             return
+        from .chain_inventory import require_current
+        from .switching import ProviderUnavailable
+        try:
+            require_current(client.registry.store, self.plan)
+        except ProviderUnavailable:
+            self.close()
+            return
         if (client.registry.chain_plans.get(self.plan.account.uid) is not self.plan
                 or client.child.dns.inner_service is not self.inner
                 or client.child.chain_forwarder is not self.forwarder
@@ -160,6 +243,9 @@ class ManagedTransport:
                 or item.deadline is not None or client.workers.record(instance)['phase'] is not None):
             self.close()
             return
+        if self.request is not None and client.workers.record(instance)['request'] != self.request:
+            self.close()
+            return
         index = active_tun(_links(self.network.roles.outer), self.name)
         if self.instance is not None:
             if (self.instance, self.index) != (instance, index):
@@ -174,9 +260,40 @@ class ManagedTransport:
             if active_tun(_links(self.network.roles.outer), self.name) != index:
                 self.close()
                 return
-            path = self.lease.attach(self.configure, index)
+            # Capturing a TUN does not prove that the client has authenticated
+            # or armed its guard. Keep the inner route closed until online.
             self.instance, self.index = instance, index
-            self.forwarder.publish(path)
+
+    def report(self, origin, instance, request, serial, sent_us, phase):
+        client = self.client
+        item = client.workers.live.get(instance)
+        if (not client.registry.store._locked or self.lease is None or item is None
+                or item.context is None or item.context.origin is not origin
+                or self.request != request or client.workers.record(instance)['request'] != request):
+            raise PermissionError('Missing active carrier association')
+        try:
+            item.context.verify(require_active=False)
+            if phase == 'stopped':
+                self.close()
+                return
+            if phase not in ('online', 'interrupted') or self.instance != instance or self.index is None:
+                raise NetworkError('No attached transport')
+            state = OuterState.UP if phase == 'online' else OuterState.LOST
+            if state is not self.lease.reported:
+                client.package.verify()
+                item.control.verify_view()
+                self.inner.verify()
+                item.context.verify(require_active=False)
+                if active_tun(_links(self.network.roles.outer), self.name) != self.index:
+                    raise NetworkError('The reported tunnel changed')
+            path = self.lease.report(self.configure, self.index, state, serial, sent_us)
+            if path is not None:
+                self.forwarder.publish(path)
+            if not self.lease.touch():
+                raise NetworkError('The reported path expired')
+        except BaseException:
+            self.close()
+            raise
 
     def close(self):
         if self.lease is not None:

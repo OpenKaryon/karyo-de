@@ -158,6 +158,11 @@ def verify(child, path, plan):
     schema = 30 if plan.inner_digest is not None or plan.outer_digest is not None else 28
     if schema == 30:
         require(child.dns.activation is not None, 'Missing activation channel')
+    if plan.inventory_digest is not None:
+        schema = 32
+        record = child.journal.record(child.token)
+        require('host_bus' not in record and record['host_network_policy']['pending'] is None
+                and child.host_bus is None, 'Missing the registered UID policy')
     require(child.journal.snapshot()['schema'] == schema, 'Transport services were not journaled')
     child.dns.verify_transports()
     for role in ('outer', 'inner'):
@@ -172,7 +177,8 @@ def verify(child, path, plan):
         if plan.mark is None:
             # The external test supplies a user-owned TCP client. Neither
             # this root socket nor the application can use the UDP target.
-            require(plan.transport_uid == plan.account.uid and uplink.controller.renew(path),
+            from karyo_profiles.vpn_chain import Transport
+            require(plan.transport_uid == plan.account.uid and path.transport is Transport.BLOCKED,
                     'Expected a user-owned recovery path')
             refused(carrier, receiver)
             refused(application, receiver)

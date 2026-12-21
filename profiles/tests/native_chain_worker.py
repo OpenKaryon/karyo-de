@@ -9,6 +9,7 @@ from pathlib import Path
 import pty
 import secrets
 import select
+import socket
 import subprocess as sp
 import termios
 import time
@@ -69,11 +70,107 @@ def install_authority():
           Path('policy.in').read_text().replace('@CMAKE_INSTALL_FULL_LIBEXECDIR@', '/usr/libexec'))
 
 
-def install():
+def install_request():
+    from native_chain_bus import fixture_policy
+    write('/usr/share/dbus-1/system.d/org.example.KaryoTest.conf', fixture_policy())
+    def script(name):
+        return Path(name).read_text().replace('@CMAKE_INSTALL_FULL_LIBEXECDIR@', '/usr/libexec')
+    write('/usr/bin/karyo-desktops', script('frontend.in'), 0o755)
+    for op in ('chain-start', 'chain-block', 'chain-direct'):
+        write('/usr/libexec/karyo/desktop-' + op, script('entrypoint.in').replace(
+            '@KARYO_PROFILE_OPERATION@', op), 0o755)
+
+
+def next_login_choice(registry, child):
+    from native_vpn_chain_desktop import HOME, wait
+    from karyo_profiles.chain_inventory import require_current
+    account = child.manager.account
+    plan = registry.chain_plans[account.uid]
+    result = HOME / 'choice.json'
+    pid = int((HOME / 'choice.pid').read_text())
+    require(Path('/proc', str(pid)).stat().st_uid == account.uid, 'No user application')
+    current = plan.policy.outer_loss
+    desired = 'block' if current == 'direct-inner-only' else 'direct-inner-only'
+    with agent(pid) as respond:
+        write('/lab/choice-ready', desired)
+
+        def completed():
+            respond()
+            return result.exists()
+        wait(completed, 'No mode choice from the desktop', seconds=45)
+        status, value = json.loads(result.read_text())
+        require(status == 0 and respond() and value == dict(
+            user=account.name, current=current, next=desired),
+            'No authorized mode change, helper exit ' + str(status))
+    with registry.store.locked():
+        settings = registry.store.settings(account.name)
+        require(settings.next_outer_loss == desired and settings.vpn_chain == plan.policy
+                and bool(plan.nets.direct) == (current == 'direct-inner-only'), 'Selected mode changed active permissions')
+        require_current(registry.store, plan)
+    print('PASS authenticated loss choice deferred without changing the current topology', flush=True)
+
+
+def start_from_menu(registry, child):
+    from karyo_profiles.chain_request import activate as start_chain
+    from karyo_profiles.dispatcher import ADDRESS, HostDispatcher, socket_node
+    from native_vpn_chain_desktop import HOME, wait
+    dispatcher = HostDispatcher(registry.store)
+    dispatcher.chain_start = lambda peer: start_chain(peer, registry, dispatcher.accounts)
+    reply = HOME / 'requested.json'
+    from native_chain_bus import verify
+    verify()
+    next_login_choice(registry, child)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(ADDRESS)
+        os.chmod(ADDRESS, 0o600)
+        listener.listen(1)
+        socket_node()
+        ready = Path('/lab/request-ready')
+        ready.touch(exist_ok=False)
+        try:
+            wait(lambda: select.select([listener], [], [], .05)[0] or reply.exists(),
+                 'Menu application did not request its carrier')
+            if not reply.exists():
+                with listener.accept()[0] as connection:
+                    print('PASS host received the menu request', flush=True)
+                    started = time.monotonic()
+                    dispatcher.handle(connection)
+                    print('Menu launch seconds', round(time.monotonic() - started, 2), flush=True)
+            wait(reply.is_file, 'The privileged helper did not reply')
+        finally:
+            ready.unlink()
+    Path(ADDRESS).unlink()
+    result = json.loads(reply.read_text())
+    if result[0] and isinstance(result[1], list):
+        print('Helper error classes', result[1], flush=True)
+    require(result == [0, {'version': 1, 'started': True}] and child.outer_client is not None,
+            'No confirmed carrier launch, helper exit ' + str(result[0]))
+    print('PASS menu application started the registered carrier via pkexec and the host', flush=True)
+    return child.outer_client.producer
+
+
+REPORTS = """
+import time
+assert result['carrier_reporting'] is True
+worker = result['worker']
+# Let the observer inspect the attached but unauthenticated service path.
+time.sleep(2)
+for serial, phase in enumerate(('online', 'interrupted', 'online', 'interrupted', 'stopped'), 1):
+    stamp = time.clock_gettime_ns(time.CLOCK_BOOTTIME) // 1000
+    api.ReportCarrier(worker['id'], dbus.UInt64(int(worker['generation'])), request,
+                      dbus.UInt64(serial), dbus.UInt64(stamp), phase, timeout=15)
+    time.sleep(2)
+"""
+
+
+def install(*, reports=False):
     install_authority()
-    write('/usr/lib/qa-client.py', CLIENT)
+    client = CLIENT.replace('api.Release(', REPORTS + 'api.Release(') if reports else CLIENT
+    write('/usr/lib/qa-client.py', client)
     binary = os.path.realpath('/usr/bin/python3')
     argv = [binary, '-I', '-B', '/lab/tests/native_worker_fixture.py']
+    if reports:
+        argv.append('--carrier-events')
     worker = dict(version=1, id='org.example.Outer', revision='1.0', argv=argv,
                   recover_argv=argv + ['--recover'], ready_seconds=30, cleanup_seconds=30,
                   capabilities=['CAP_NET_ADMIN', 'CAP_NET_RAW'], stop_application=True,

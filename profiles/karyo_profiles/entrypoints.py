@@ -135,6 +135,12 @@ def execute(operation, arguments, *, environment=None, store=None):
         return list_desktops(arguments, environment=environment, store=store)
     if operation == "switch":
         return switch_existing(arguments, environment=environment, store=store)
+    if operation in {'chain-block', 'chain-direct'}:
+        if arguments:
+            raise ValueError('The workspace policy helper accepts no arguments')
+        from .chain_inventory import schedule
+        mode = 'block' if operation == 'chain-block' else 'direct-inner-only'
+        return schedule(store, authorized_caller(environment), mode, lambda: authorized_caller(environment))
     if operation == 'service-start':
         from .service_declaration import identifier
         parser = argparse.ArgumentParser(prog='karyo-workspace-service-start', allow_abbrev=False)
@@ -143,12 +149,12 @@ def execute(operation, arguments, *, environment=None, store=None):
         authorized_caller(environment)
         if not runtime_enabled():raise DesktopStopped('The desktop network owner is not enabled')
         return host_request({'version': 1, 'operation': 'service-start', 'id': args.id})
-    if operation in {'network-info', 'tailscale-start'}:
+    if operation in {'network-info', 'tailscale-start', 'chain-start'}:
         if operation == 'network-info':return network_info(arguments, environment=environment)
-        if arguments:raise ValueError('The stock service helper accepts no arguments')
+        if arguments:raise ValueError('The network service helper accepts no arguments')
         authorized_caller(environment)
         if not runtime_enabled():raise DesktopStopped('The desktop network owner is not enabled')
-        return host_request({'version': 1, 'operation': 'tailscale-start'})
+        return host_request({'version': 1, 'operation': operation})
     if operation in {"sync", "password-changed"}:
         if arguments:
             raise ValueError("This system operation accepts no arguments")

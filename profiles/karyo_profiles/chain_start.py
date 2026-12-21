@@ -36,6 +36,7 @@ class ChainLaunch:
     physical: PhysicalUnderlay | None = None
     inner_digest: str | None = None
     outer_digest: str | None = None
+    inventory_digest: str | None = None
 
     @property
     def transport_uid(self):
@@ -51,6 +52,10 @@ class ChainLaunch:
         if self.outer_digest is not None and (
                 not isinstance(self.outer_digest, str) or not re.fullmatch('[a-f0-9]{64}', self.outer_digest)):
             raise ValueError('Expected the installed outer package digest')
+        if self.inventory_digest is not None and (
+                not isinstance(self.inventory_digest, str) or not re.fullmatch('[a-f0-9]{64}', self.inventory_digest)
+                or self.mark is not None or not self.inner_digest or not self.outer_digest or self.physical is None):
+            raise ValueError('Incomplete installed launch inventory')
         nets = self.nets
         if (nets.direct is not None) != (self.policy.outer_loss == 'direct-inner-only'):
             raise ValueError('Service link does not match the loss policy')
@@ -76,7 +81,10 @@ def start_child(switcher, caller, source, settings, plan, reauthorize):
     journal, store = registry.journal, registry.store
     account = plan.account
 
+    from .chain_inventory import require_current
+
     def check_plan():
+        require_current(store, plan)
         if reauthorize is not None and reauthorize() != caller:
             raise PermissionError('The desktop caller changed during protected startup')
         if (not store._locked or registry.chain_plans.get(account.uid) is not plan
@@ -91,7 +99,7 @@ def start_child(switcher, caller, source, settings, plan, reauthorize):
     check_plan()
     lease = JournalChainNetwork.start(journal, store, account, source, accounts=switcher.accounts,
                                       sessions=switcher.sessions, command=command)
-    dns = forwarder = None
+    dns = forwarder = policy = None
     try:
         if plan.physical is not None:
             # The transit namespace is still empty. JournalSession will
@@ -101,6 +109,10 @@ def start_child(switcher, caller, source, settings, plan, reauthorize):
                                uid=plan.transport_uid, mark=plan.mark)
         dns = JournalDNS.start(journal, lease, DNSSeed(None, ()), accounts=switcher.accounts,
                                service_view='chain-applications')
+        if plan.inventory_digest is not None:
+            from .host_network_policy import HostNetworkPolicy
+            policy = HostNetworkPolicy.start(journal, dns)
+            dns.files.host_policy = policy
         dns.start_transports()
         if plan.inner_digest is not None:
             dns.start_inner(path, plan.inner_digest)
@@ -111,7 +123,7 @@ def start_child(switcher, caller, source, settings, plan, reauthorize):
         binding = forwarder.session_path(plan.policy)
         if binding is None or binding[0] != path:
             raise ProviderUnavailable()
-        child = JournalSession.start(journal, dns, host_bus=True, chain_forwarder=forwarder)
+        child = JournalSession.start(journal, dns, host_bus=policy is None, chain_forwarder=forwarder)
     except BaseException:
         # Keep every mutation receipt. Observer release is idempotent even
         # when the PAM preparation has already detached its own handles.
@@ -124,6 +136,9 @@ def start_child(switcher, caller, source, settings, plan, reauthorize):
             os.close(lease.network.fd)
             lease.network.fd = None
         raise
+    finally:
+        if policy is not None:
+            policy.release_handles()
 
     registry.profiles[child.token] = child
 

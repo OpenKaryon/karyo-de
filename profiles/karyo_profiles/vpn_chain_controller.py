@@ -185,7 +185,7 @@ class ChainController:
         if deadline is not None and _now() >= deadline:
             raise TimeoutError('Expired service update')
 
-    def transition(self, previous, state, configure, *, tunnel_index=None, policy=None):
+    def transition(self, previous, state, configure, *, tunnel_index=None, policy=None, permit_before=None):
         """Rotate both generations before the owner changes any routes.
 
         Call configure(new_path) while both links are closed. It must not
@@ -224,7 +224,7 @@ class ChainController:
                 self._state = state
                 self._index = tunnel_index if mode is Transport.THROUGH_OUTER else None
                 configure(path)
-                self._apply(None)
+                self._apply(None, permit_before)
                 return path
             except BaseException:
                 self._close_both()

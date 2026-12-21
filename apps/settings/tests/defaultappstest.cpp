@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "defaultapps.h"
+#include "vpnloss.h"
+#include "profilecontrol.h"
+#include <QMessageBox>
+#include <QTimer>
 #include "pages.h"
 #include "widgets.h"
 #include <QComboBox>
@@ -59,6 +63,56 @@ private Q_SLOTS:
         if (wasSet) qputenv("OPENKARYON_DESKTOP_PASSWORD", previous); else qunsetenv("OPENKARYON_DESKTOP_PASSWORD");
         QVERIFY(baseline.first >= 0);
         for (const auto &value : values) QCOMPARE(value, baseline);
+    }
+    void pendingLossChoiceAndCancellation() {
+        QTemporaryDir root;
+        const QString command = root.filePath("karyo-desktops");
+        const QString config = root.filePath("desktops.d/work.conf");
+        put(command, R"PY(#!/usr/bin/python3
+import pathlib, sys, json
+root = pathlib.Path(__file__).parent
+if sys.argv[1:] != ['chain-loss', 'direct-inner-only']:
+    sys.exit(126)
+path = root/'desktops.d/work.conf'
+path.write_text(path.read_text().replace('NEXT_OUTER_LOSS=block', 'NEXT_OUTER_LOSS=direct-inner-only'))
+print(json.dumps({'user':'work','current':'block','next':'direct-inner-only'}))
+)PY");
+        QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        ProfileControl control(nullptr, command, 4000);
+        const QByteArray policy =
+            "VPN=chain\nVPN_OUTER=org.example.Outer\nVPN_INNER=org.example.Inner\nVPN_EXIT_GROUP=qa\n";
+        auto settings = [&] { return Karyo::Accounts::DesktopSettings::parse(QString::fromUtf8(read(config))); };
+        put(config, policy);
+        QVERIFY(!createVpnLossRow(nullptr, &control, "work", settings));
+        put(config, policy + "VPN_NEXT_OUTER_LOSS=block\n");
+        std::unique_ptr<QWidget> row(createVpnLossRow(nullptr, &control, "work", settings));
+        QVERIFY(row);
+        auto *choice = row->findChild<QComboBox *>();
+        QVERIFY(choice && choice->isEnabled());
+        QCOMPARE(choice->count(), 2);
+        QCOMPARE(choice->currentData().toString(), "block");
+        choice->setCurrentIndex(1);
+        choice->activated(1);
+        QVERIFY(!choice->isEnabled());
+        QTRY_VERIFY(choice->isEnabled());
+        QCOMPARE(choice->currentData().toString(), "direct-inner-only");
+        QCOMPARE(settings().vpnOuterLoss(), "block");
+
+        // A cancelled password prompt leaves the earlier choice selected.
+        QTimer dismiss;
+        bool warned = false;
+        connect(&dismiss, &QTimer::timeout, row.get(), [&] {
+            if (auto *message = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                warned = true;
+                message->accept();
+            }
+        });
+        dismiss.start(20);
+        choice->setCurrentIndex(0);
+        choice->activated(0);
+        QTRY_VERIFY(warned);
+        QCOMPARE(choice->currentData().toString(), "direct-inner-only");
+        QVERIFY(choice->isEnabled());
     }
     void applicationPageWritesSelectedDefaults() {
         QTemporaryDir root; const QString config = root.filePath("config"), data = root.filePath("data");

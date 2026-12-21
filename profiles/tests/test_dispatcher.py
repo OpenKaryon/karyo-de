@@ -142,6 +142,18 @@ class ProtocolTest(unittest.TestCase):
         controller.handle(server)
         return receive(client,65536,1)
 
+    def test_chain_start_only_dispatches_the_authenticated_caller(self):
+        controller, caller, guard = self.dispatcher()
+        packet = {"version": 1, "operation": "chain-start"}
+        self.assertEqual(self.call(controller, packet)["error"], "provider-unavailable")
+        result = {"version": 1, "started": True}
+        controller.chain_start = Mock(return_value=result)
+        for key in ("uid", "name", "id", "argv", "exit_group", "direct"):
+            self.assertEqual(self.call(controller, packet | {key: "x"})["error"], "invalid")
+        controller.chain_start.assert_not_called()
+        self.assertEqual(self.call(controller, packet), {"version": 1, "result": result})
+        controller.chain_start.assert_called_once_with(caller)
+
     def test_authenticated_family_listing_and_no_duplicate_operation(self):
         controller,caller,guard=self.dispatcher()
         with patch("karyo_profiles.dispatcher.listing",return_value=[{"user":"home"}]) as listing:
@@ -247,6 +259,7 @@ class SocketActivationTest(unittest.TestCase):
         from karyo_profiles.dispatcher import RESPONSE_LIMIT, request
         for packet, seconds in (({"version":1,"operation":"list"},40),
                 ({"version":1,"operation":"network-info"},40),
+                ({"version":1,"operation":"chain-start"},150),
                 ({"version":1,"operation":"switch","name":"work"},150)):
             native=MagicMock(); connection=native.__enter__.return_value
             connection.getsockopt.return_value=struct.pack("3i",1,0,0)

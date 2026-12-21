@@ -81,6 +81,9 @@ def main():
     try:
         name = b'karyo-fixture0'
         fcntl.ioctl(tun, 0x400454ca, struct.pack('16sH22x', name, 0x0001 | 0x1000 | 0x8000))
+        if '--carrier-events' in sys.argv:
+            subprocess.run(['/usr/sbin/ip', 'link', 'set', 'dev', name.decode(), 'up'],
+                           check=True, capture_output=True, timeout=5)
         for family, prefix in (('-4', '203.0.113.0/24'), ('-6', '2001:db8:abcd::/64')):
             route = ['unreachable', prefix, 'proto', '200', 'metric', '42000']
             create(['/usr/sbin/ip', family, 'route', 'add', *route],

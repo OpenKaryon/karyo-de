@@ -6,11 +6,11 @@ from ipaddress import IPv4Address, IPv4Network
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from karyo_profiles.vpn_chain import ChainPolicy, ExitBinding, OuterState, PathGeneration, Transport
-from karyo_profiles.chain_transport import TransportLease, active_tun
+from karyo_profiles.chain_transport import ManagedTransport, TransportLease, active_tun
 from karyo_profiles.vpn_chain_controller import ChainController
 from karyo_profiles.vpn_chain_kernel import InnerWatch, NetworkPin, OuterWatch, kernel_controller
 from karyo_profiles.vpn_chain_topology import ChainNetworks, ChainSubnets
@@ -195,6 +195,90 @@ class ControllerTest(unittest.TestCase):
         with self.assertRaises(NetworkError):
             TransportLease(self.owner, self.path).start()
         self.assertTrue(self.owner.renew_transport(attached))
+
+    def reporting(self, policy=None):
+        self.enterContext(patch('karyo_profiles.chain_transport.boot_time', return_value=100))
+        self.enterContext(patch('karyo_profiles.vpn_chain_controller._now', return_value=100))
+        path = self.change(self.path, OuterState.STARTING, policy=policy)
+        lease = TransportLease(self.owner, path).start()
+        self.addCleanup(lease.close)
+        self.assertIs(lease.path.transport, Transport.BLOCKED)
+        return lease
+
+    def test_confirmed_interruption_and_recovery_rotate_without_exit(self):
+        lease = self.reporting()
+        first = lease.report(lambda path: None, 8, OuterState.UP, 1, 98000000)
+        self.assertIsNone(lease.report(self.fail, 8, OuterState.UP, 2, 99000000))
+        self.assertIs(lease.path, first)
+        lost = lease.report(lambda path: None, 8, OuterState.LOST, 3, 99000001)
+        self.assertIs(lost.transport, Transport.DIRECT_INNER_ONLY)
+        self.assertFalse(self.owner.renew(first))
+        restored = lease.report(lambda path: None, 8, OuterState.UP, 4, 100000000)
+        self.assertIs(restored.transport, Transport.THROUGH_OUTER)
+        self.assertNotEqual(first, restored)
+        self.assertFalse(self.owner.renew(lost))
+        self.assertFalse(any(b'add element inet karyo_chain permit_' in data
+                             for kind, data in self.events if kind == 'service'))
+
+    def test_default_loss_does_not_open_a_direct_transport(self):
+        lease = self.reporting(replace(self.policy, outer_loss='block'))
+        lease.report(lambda path: None, 8, OuterState.UP, 1, 99000000)
+        lost = lease.report(lambda path: None, 8, OuterState.LOST, 2, 100000000)
+        self.assertIs(lost.transport, Transport.BLOCKED)
+
+    def test_outage_without_online_and_late_heartbeats_do_not_change_routes(self):
+        lease = self.reporting()
+        with self.assertRaises(NetworkError):
+            lease.report(self.fail, 8, OuterState.LOST, 1, 99000000)
+        first = lease.report(lambda path: None, 8, OuterState.UP, 1, 99000000)
+        for serial, stamp in ((1, 100000000), (2, 99000000), (2, 100000001)):
+            with self.assertRaises(NetworkError):
+                lease.report(self.fail, 8, OuterState.LOST, serial, stamp)
+        self.assertIs(lease.path, first)
+        self.assertTrue(lease.touch())
+        self.assertEqual(lease.until, 107)
+        with patch('karyo_profiles.chain_transport.boot_time', return_value=106):
+            with self.assertRaises(NetworkError):
+                lease.report(self.fail, 8, OuterState.LOST, 2, 102000000)
+        with patch('karyo_profiles.chain_transport.boot_time', return_value=107):
+            self.assertFalse(lease.touch())
+            with self.assertRaises(NetworkError):
+                lease.report(self.fail, 8, OuterState.LOST, 3, 107000000)
+        lease.thread.join(3)
+        self.assertFalse(self.owner.renew(first))
+
+    def test_late_direct_transition_leaves_room_for_kernel_expiry(self):
+        lease = self.reporting()
+        lease.report(lambda path: None, 8, OuterState.UP, 1, 98000000)
+        self.events.clear()
+        with patch('karyo_profiles.vpn_chain_controller._now', return_value=103):
+            with self.assertRaises(TimeoutError):
+                lease.report(lambda path: None, 8, OuterState.LOST, 2, 100000000)
+        self.assertFalse(any(b'add element inet karyo_chain transport_' in data
+                             for kind, data in self.events if kind == 'service'))
+
+    def test_worker_reacquisition_requires_a_new_online_report(self):
+        lease = self.reporting()
+        lease.report(lambda path: None, 8, OuterState.UP, 1, 98000000)
+        direct = lease.report(lambda path: None, 8, OuterState.LOST, 2, 99000000)
+        client = Mock()
+        client.package.worker.declaration.resources.interfaces = ('tun0',)
+        carrier = ManagedTransport(client, Mock(policy=self.policy))
+        carrier.network.controller = self.owner
+        carrier.forwarder.session_path.side_effect = lambda _: (self.owner._carrier.path, object())
+        carrier.lease, carrier.instance, carrier.index = lease, 'existing', 8
+        carrier.request = 'a' * 32
+        carrier.bind('b' * 32)
+        self.addCleanup(carrier.close)
+        self.assertIsNone(carrier.instance)
+        self.assertIsNone(carrier.index)
+        self.assertTrue(lease.stop.is_set())
+        self.assertIs(carrier.lease.path.transport, Transport.BLOCKED)
+        self.assertFalse(self.owner.renew(direct))
+        with self.assertRaises(NetworkError):
+            carrier.lease.report(self.fail, 8, OuterState.LOST, 1, 100000000)
+        self.assertIs(carrier.lease.report(lambda path: None, 8, OuterState.UP, 1, 100000000).transport,
+                      Transport.THROUGH_OUTER)
 
     def test_attached_tunnel_can_only_bootstrap_the_inner_service(self):
         self.assertTrue(self.owner.renew_transport(self.path))

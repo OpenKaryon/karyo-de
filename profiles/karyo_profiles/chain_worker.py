@@ -149,6 +149,9 @@ class OuterWorkers(WorkerCollection):
         from .vpn_chain_kernel import OuterWatch
         instance, descriptor = super().start(context, installed, owner, request, **options)
         try:
+            transport = self.scope.transport
+            if transport is not None:
+                transport.bind(request)
             if self.watch is None:
                 network = self.scope.network.network.owner
                 self.watch = OuterWatch(network.controller, self.scope.unit.pidfd, self.live[instance].unit.pidfd)

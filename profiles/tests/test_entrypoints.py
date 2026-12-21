@@ -162,6 +162,39 @@ class DesktopControlEntrypointTest(unittest.TestCase):
         sessions.assert_not_called()
         store.locked.assert_not_called()
 
+    def test_chain_start_helper_has_no_parameters_or_user_identity_arguments(self):
+        from karyo_profiles.frontend import command
+        self.assertEqual(command(['chain-start'], '/usr/libexec/karyo'),
+                         ['/usr/bin/pkexec', '/usr/libexec/karyo/desktop-chain-start'])
+        with patch("karyo_profiles.entrypoints.authorized_caller") as auth, \
+                patch("karyo_profiles.entrypoints.runtime_enabled", return_value=True), \
+                patch("karyo_profiles.entrypoints.host_request") as send:
+            with self.assertRaises(ValueError):
+                execute('chain-start', ['work'])
+            auth.assert_not_called()
+            execute('chain-start', [], environment={})
+            auth.assert_called_once_with({})
+            send.assert_called_once_with({'version': 1, 'operation': 'chain-start'})
+
+    def test_chain_loss_actions_bind_one_mode_and_only_the_current_account(self):
+        from karyo_profiles.frontend import command
+        for mode, action in [('block', 'chain-block'), ('direct-inner-only', 'chain-direct')]:
+            self.assertEqual(command(['chain-loss', mode], '/usr/libexec/karyo'),
+                             ['/usr/bin/pkexec', '/usr/libexec/karyo/desktop-' + action])
+            store = Mock()
+            with (patch('karyo_profiles.entrypoints.authorized_caller', return_value=CHILD) as auth,
+                  patch('karyo_profiles.chain_inventory.schedule') as operation):
+                with self.assertRaises(ValueError):
+                    execute(action, ['other'], environment={}, store=store)
+                auth.assert_not_called()
+                execute(action, [], environment={}, store=store)
+                self.assertEqual(operation.call_args.args[:3], (store, CHILD, mode))
+                self.assertEqual(operation.call_args.args[3](), CHILD)
+                self.assertEqual(auth.call_count, 2)
+        for args in (['chain-loss', 'direct'], ['chain-loss', 'block', 'other'], ['chain-direct']):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                command(args, '/usr/libexec/karyo')
+
     def test_policy_binds_only_fixed_helpers_to_active_local_callers(self):
         source = Path(__file__).resolve().parents[1]
         actions = ET.parse(source / "org.karyo.desktops.policy.in").getroot().findall("action")
@@ -172,14 +205,17 @@ class DesktopControlEntrypointTest(unittest.TestCase):
                          {'allow_any':'no','allow_inactive':'no','allow_active':'auth_self_keep'})
         actions=[action for action in actions if action not in workers]
         self.assertEqual({value.attrib["id"] for value in actions},
-                         {"org.karyo.desktops." + role for role in ("add", "list", "switch", "network-info", "rename", "options", "user-add", "tailscale-start", "service-start")})
+                         {"org.karyo.desktops." + role for role in ("add", "list", "switch", "network-info", "rename", "options", "user-add", "tailscale-start", "service-start", "chain-start", "chain-block", "chain-direct")})
         for action in actions:
             role = action.attrib["id"].rsplit(".", 1)[1]
             paths = [item.text for item in action.findall("annotate")
                      if item.attrib.get("key") == "org.freedesktop.policykit.exec.path"]
             self.assertEqual(paths, ["@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/desktop-" + role])
             self.assertEqual({item.tag: item.text for item in action.find("defaults")},
-                             {"allow_any": "no", "allow_inactive": "no", "allow_active": "auth_admin" if role == "user-add" else "auth_self_keep" if role == "tailscale-start" else "yes"})
+                             {"allow_any": "no", "allow_inactive": "no", "allow_active": (
+                                 "auth_self" if role in {"chain-block", "chain-direct"} else
+                                 "auth_admin" if role == "user-add" else
+                                 "auth_self_keep" if role == "tailscale-start" else "yes")})
 
 
     def test_stopped_session_has_distinct_exit_without_implicit_start(self):

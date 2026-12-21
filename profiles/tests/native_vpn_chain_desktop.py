@@ -134,6 +134,33 @@ result.rename(result.with_suffix('.json'))
 """
 
 
+REQUEST = """
+import subprocess, time
+reply = Path.home() / 'requested.json'
+if not reply.exists():
+    deadline = time.monotonic() + 165
+    (Path.home() / 'choice.pid').write_text(str(os.getpid()))
+    while not Path('/lab/choice-ready').exists() and time.monotonic() < deadline:
+        time.sleep(.15)
+    desired = Path('/lab/choice-ready').read_text()
+    change = subprocess.run(['/usr/bin/karyo-desktops', 'chain-loss', desired],
+                            timeout=60, capture_output=True)
+    choice = Path.home() / 'choice.tmp'
+    choice.write_text(json.dumps([change.returncode, json.loads(change.stdout) if not change.returncode else None]))
+    choice.rename(choice.with_suffix('.json'))
+    while not Path('/lab/request-ready').exists() and time.monotonic() < deadline:
+        time.sleep(.15)
+    proc = subprocess.run(['/usr/bin/karyo-desktops', 'chain-start'], timeout=165, capture_output=True)
+    stages = (b'not authorized', b'not be found', b'active local', b'ancestry', b'permission denied',
+              b'not enabled', b'timed out', b'not finish', b'caller', b'authentication', b'denied')
+    value = (json.loads(proc.stdout) if not proc.returncode else
+             [part.decode() for part in stages if part in proc.stderr.lower()])
+    tmp = reply.with_suffix('.tmp')
+    tmp.write_text(json.dumps([proc.returncode, value]))
+    tmp.rename(reply)
+"""
+
+
 def observe(network):
     prefix = ['ip', 'netns', 'exec', network.owner.name + '-inner', 'nft']
     rules = b"""
@@ -163,6 +190,11 @@ table inet qa {
 def logout(registry):
     # Match the environment used by the shell's Sign out action.
     child, = registry.profiles.values()
+    from karyo_profiles.host_network_policy import DIRECTORY
+    policy_name = DIRECTORY / (child.token + '.conf')
+    installed = child.host_bus is None
+    if installed:
+        require(policy_name.is_file(), 'No active workspace bus policy')
     with registry.store.locked():
         require(child.graph.compositor_ready(), 'No captured compositor at logout')
         as_user('env', 'LABWC_PID=' + str(child.graph.pid), 'labwc', '--exit')
@@ -174,11 +206,14 @@ def logout(registry):
             time.sleep(.5)
     require(not registry.journal.snapshot()['profiles'], 'Stale active login receipts')
     require(not Path('/run/systemd/system/user@1003.service.d').exists(), 'Manager policy remained')
+    if installed:
+        require(not policy_name.exists(), 'Host bus policy remained after logout')
+        print('PASS workspace bus policy retired with its login', flush=True)
     print('PASS active login and its manager retired through the registry', flush=True)
 
 
 def activate(registry, source, neighbor, *, inner_digest=None, outer_digest=None,
-             outer_id='org.example.Outer', recovery_tcp=None):
+             outer_id='org.example.Outer', recovery_tcp=None, direct_plan=False):
     from dataclasses import replace
     from ipaddress import IPv4Address, IPv4Network
     from karyo_profiles.chain_start import ChainLaunch
@@ -223,14 +258,46 @@ def activate(registry, source, neighbor, *, inner_digest=None, outer_digest=None
         else:
             raise AssertionError('Accepted missing or stale gateway inventory')
     print('PASS stored group mismatch refused before gateway creation', flush=True)
-    registry.chain_plans[account.uid] = plan
+    registered = recovery_tcp is not None and inner_digest is not None and outer_digest is not None
+    if registered:
+        from karyo_profiles.chain_inventory import install
+        from karyo_profiles.host_network_policy import LOADER, LOADER_CONTENTS
+        if not LOADER.exists():
+            with LOADER.open('x') as out:
+                out.write(LOADER_CONTENTS)
+        with store.locked():
+            # Provision the reverse mode and check cold consumption before
+            # any app can start. The next choice is made by the actual UID.
+            net = IPv4Network('10.20.4.0/30')
+            direct = replace(policy, outer_loss='direct-inner-only')
+            initial = policy if direct_plan else direct
+            if direct_plan:
+                policy = direct
+                plan = replace(plan, policy=policy, nets=replace(nets, direct=net))
+            store.save_settings(account.name, replace(store.settings(account.name),
+                                                       vpn_chain=initial, next_outer_loss=policy.outer_loss))
+            install(store, replace(plan, physical=None, policy=initial,
+                                   nets=nets if direct_plan else replace(nets, direct=net)), direct_link=net)
+        require(as_user('karyo-lock', '--entry-check', check=False).returncode == 0,
+                'Rebuild the guest lock and shell with the current account policy parser')
+        registry.chain_plans.clear()
+    else:
+        registry.chain_plans[account.uid] = plan
     apps = Path('/usr/share/applications')
     apps.mkdir(exist_ok=True)
     (apps / 'qaorbit.desktop').write_text(
         '[Desktop Entry]\nType=Application\nName=Qaorbit\nExec=/usr/bin/python3 -I /lab/probe.py\n')
-    Path('/lab/probe.py').write_text(PROBE)
+    Path('/lab/probe.py').write_text(PROBE + (REQUEST if registered else ''))
     result = switcher.switch(caller, account.name)
     require(result['changed'] and result['starting'], 'Seat was not activated from a cold start')
+    if registered:
+        loaded = registry.chain_plans[account.uid]
+        require(loaded.inventory_digest and replace(loaded, inventory_digest=None) == plan,
+                'Cold switch did not reconstruct the installed plan')
+        require(loaded.policy == policy and bool(loaded.nets.direct) == direct_plan,
+                'Pending choice was not consumed')
+        print('PASS cold loss mode', policy.outer_loss, flush=True)
+        print('PASS cold launch from root inventory and discovered uplink', flush=True)
     with store.locked():
         child, = registry.profiles.values()
         wait(child.graph.compositor_ready, 'The seat did not start labwc')
@@ -240,7 +307,7 @@ def activate(registry, source, neighbor, *, inner_digest=None, outer_digest=None
         exercise_application(child, child.dns.files.network, neighbor)
         path, _ = child.chain_forwarder.session_path(policy)
         if plan.physical is not None:
-            verify(child, path, plan)
+            verify(child, path, loaded if registered else plan)
             inspect_login(child, registry)
         return path
 
@@ -282,8 +349,13 @@ def exercise_application(child, network, neighbor):
     as_user('wtype', '-s', '3000', '-d', '210', 'qaorbit', '-s', '3000', '-k', 'Return')
     result = HOME / 'response.json'
     wait(result.is_file, 'Start menu application did not report back')
+    if child.host_bus is None:
+        bus = os.stat('/run/dbus/system_bus_socket')
+        expected_bus = [bus.st_dev, bus.st_ino]
+    else:
+        expected_bus = list(child.host_bus.scope.socket_identity)
     require(json.loads(result.read_text()) == [1003, list(network.identity),
-            list(child.host_bus.scope.socket_identity), '192.0.2.9', 'wayland-0', child.graph.pid],
+            expected_bus, '192.0.2.9', 'wayland-0', child.graph.pid],
             'Unexpected desktop application identity or DNS')
     counters()
     check_neighbor(neighbor)
@@ -322,4 +394,4 @@ def revisit(registry, source, neighbor, path):
         require(child.graph.identity == original and child.graph.compositor_ready(), 'Changed compositor')
         (HOME / 'response.json').unlink()
         exercise_application(child, network, neighbor)
-    print('PASS returned to the same guarded session with its original resolver and proxy', flush=True)
+    print('PASS returned to the same guarded session with its original resolver and bus', flush=True)

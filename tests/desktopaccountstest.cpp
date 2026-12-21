@@ -54,6 +54,7 @@ void corpus()
             check(value.passwordMode() == test.value("password").toString(), "identical password mode");
             check(value.vpn() == test.value("vpn").toString(), "identical VPN mode");
             check(value.vpnExitGroup() == test.value("exit_group").toString(), "identical VPN exit group");
+            check(value.nextOuterLoss() == test.value("next_outer_loss").toString(), "next VPN loss policy");
             check(value.vpnOuterLoss() == test.value("outer_loss").toString(), "identical VPN loss policy");
             check(value.workstation() == test.value("workstation").toBool(), "identical workstation mode");
             check(value.applicationRole() == test.value("application_role").toString(), "identical application role");

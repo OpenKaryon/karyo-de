@@ -53,6 +53,7 @@ class DesktopWorkers(dbus.service.Object):
         fixed_owner(bus if outer is None else host)
         self.bus,self.registry = bus,registry
         self.requests,self.queue,self.binding = {},[],[]
+        self.carrier_pending = None
         # Each producer owns this dedicated connection. Closing it releases
         # the name, including when a transport bus disappears during teardown.
         if bus.request_name(NAME, dbus.bus.NAME_FLAG_DO_NOT_QUEUE) != dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER:
@@ -75,16 +76,21 @@ class DesktopWorkers(dbus.service.Object):
         bus.add_signal_receiver(self.name_changed,signal_name='NameOwnerChanged',
                                 dbus_interface='org.freedesktop.DBus',arg0=NAME)
         authority_bus = self.lookup if outer is None else host
+        # The outer bus is not pumped during synchronous graphical launch.
+        # Avoid starting a redundant asynchronous introspection before it.
         self.authority = dbus.Interface(authority_bus.get_object('org.freedesktop.PolicyKit1',
-            '/org/freedesktop/PolicyKit1/Authority'),'org.freedesktop.PolicyKit1.Authority')
+            '/org/freedesktop/PolicyKit1/Authority', introspect=outer is None),
+            'org.freedesktop.PolicyKit1.Authority')
 
     @classmethod
     def for_outer(cls, registry, child, digest):
         from .chain_client import OuterClient
+        from .chain_inventory import require_current
         plan = registry.chain_plans.get(child.manager.account.uid)
         if (plan is None or plan.account != child.manager.account or plan.outer_digest != digest
                 or digest is None or registry.store.settings(plan.account.name).vpn_chain != plan.policy):
             raise PermissionError('Missing fixed outer package selection')
+        require_current(registry.store, plan)
         outer = OuterClient(registry, child, digest)
         outer.session(True)
         outer.activation.verify()
@@ -226,6 +232,52 @@ class DesktopWorkers(dbus.service.Object):
         value['release'] = True
         self.trace(str(instance),'release-queued',time.monotonic())
 
+    def carrier_origin(self, key, instance):
+        value = self.requests.get(key)
+        if (self.lost or self.outer is None or self.outer.transport is None
+                or value is None or value['pending'] or value['cancelled'] or value['release']
+                or value['instance'] != instance or value['context'].scope is not self.outer):
+            raise PermissionError('Missing carrier activation')
+        return value['origin']
+
+    @dbus.service.method(NAME, in_signature='ststts', out_signature='', sender_keyword='sender',
+                         async_callbacks=('reply', 'error'))
+    def ReportCarrier(self, instance, generation, request, serial, sent_us, phase,
+                      reply, error, sender=None):
+        # The bus can dispatch recursively while the owner starts a worker.
+        # Do not touch the registry until the next regular owner poll.
+        key = str(sender), str(request)
+        instance, phase = str(instance), str(phase)
+        try:
+            opaque(instance)
+            opaque(key[1])
+            if int(generation) != 1 or phase not in ('online', 'interrupted', 'stopped'):
+                raise ValueError('Unknown carrier event')
+            self.carrier_origin(key, instance)
+        except Exception:
+            error(failure('Unavailable'))
+            return
+        pending = self.carrier_pending
+        if pending is not None:
+            if phase != 'stopped' or pending[:2] != (key, instance):
+                error(failure('Busy'))
+                return
+            pending[-1](failure('Cancelled'))
+        self.carrier_pending = key, instance, int(serial), int(sent_us), phase, reply, error
+
+    def dispatch_carrier(self):
+        if self.carrier_pending is None:
+            return
+        key, instance, serial, sent_us, phase, reply, error = self.carrier_pending
+        self.carrier_pending = None
+        try:
+            origin = self.carrier_origin(key, instance)
+            self.outer.transport.report(origin, instance, key[1], serial, sent_us, phase)
+        except Exception:
+            error(failure('Unavailable'))
+            return
+        reply()
+
     @dbus.service.signal(NAME,signature='stu')
     def Retiring(self,instance,generation,remaining_budget_ms):
         # Actual retirement uses a destination-addressed low-level signal.
@@ -278,6 +330,7 @@ class DesktopWorkers(dbus.service.Object):
                 scope.workers.poll(self.owner)
                 if self.outer is not None and self.outer.transport is not None:
                     self.outer.transport.poll()
+                    self.dispatch_carrier()
             if self.binding:
                 key = self.binding.pop(0)
                 value = self.requests[key]

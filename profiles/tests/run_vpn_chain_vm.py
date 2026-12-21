@@ -128,7 +128,10 @@ def inputs(services=False, *, login=False, crash=False, desktop=False, worker=Fa
             if worker:
                 archive.add(HERE / 'native_worker_fixture.py', arcname='lab/tests/native_worker_fixture.py')
                 archive.add(HERE / 'native_chain_worker.py', arcname='lab/native_chain_worker.py')
+                archive.add(HERE / 'native_chain_bus.py', arcname='lab/native_chain_bus.py')
                 archive.add(HERE.parent / 'org.karyo.desktops.policy.in', arcname='lab/policy.in')
+                for helper in ('entrypoint.in', 'frontend.in'):
+                    archive.add(HERE.parent / helper, arcname='lab/' + helper)
                 runner = ('systemd-run --quiet --collect --wait --pipe --unit=karyo-profile-host.service '
                           '--working-directory=/lab /usr/bin/python3 -B native_chain_worker.py --desktop')
                 script_text = GUEST.replace('python3 -B main.py', runner)
@@ -233,7 +236,7 @@ def main():
         required = ('PASS timed-out PAM login and its manager retired after owner loss' if args.crash
                     else 'PASS natural manager exit and cleanup after inactive PAM login')
         if args.desktop:
-            required = 'PASS returned to the same guarded session with its original resolver and proxy'
+            required = 'PASS returned to the same guarded session with its original resolver and bus'
             if ('PASS cold switch and compositor identity' not in lines
                     or lines.count('PASS active shell and menu application used the guarded network') != 2
                     or 'PASS withdrawn resolver prevented a seat switch' not in lines):

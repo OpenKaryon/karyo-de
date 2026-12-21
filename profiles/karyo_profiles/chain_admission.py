@@ -29,7 +29,8 @@ def destination_guard(registry, account, settings, destination):
     if len(records) != 1 or not registry.store._locked:
         raise ProviderUnavailable()
     record = records[0]
-    required = ('session', 'vpn_chain', 'chain_dns', 'dns', 'host_bus')
+    direct = 'host_network_policy' in record
+    required = ('session', 'vpn_chain', 'chain_dns', 'dns', 'host_network_policy' if direct else 'host_bus')
     if (record['account'] != asdict(account) or record['pending'] is not None
             or any(key not in record or record[key]['pending'] is not None for key in required)
             or 'refresh' in record['dns'] or not record['session']['graphical']):
@@ -40,14 +41,20 @@ def destination_guard(registry, account, settings, destination):
     if (scope is None or scope.token != token or scope.journal is not journal
             or scope.manager.account != account or not isinstance(scope.network, JournalChainNetwork)
             or scope.network.journal is not journal or scope.chain_forwarder is None
-            or scope.host_bus is None or scope.graph is None):
+            or (scope.host_bus is None) != direct or scope.graph is None):
         raise ProviderUnavailable()
     graph, forwarder = scope.graph, scope.chain_forwarder
-    proxy = scope.host_bus.scope
+    bus = scope.host_bus
+    proxy = None if direct else bus.scope
+    if direct:
+        node = os.stat('/run/dbus/system_bus_socket')
+        socket_identity = node.st_dev, node.st_ino
+    else:
+        socket_identity = proxy.socket_identity
     network = scope.dns.files.network
     if (graph.identity is None or graph.manager is not scope.manager or graph.host_bus is not scope.host_bus
             or graph.network is not network or graph.store is not registry.store
-            or proxy.network is not network or forwarder.dns is not scope.dns
+            or (proxy is not None and proxy.network is not network) or forwarder.dns is not scope.dns
             or graph.identity.login.id != destination.id or graph.vt != destination.vt
             or graph.account != account or not graph.entered):
         raise ProviderUnavailable()
@@ -56,7 +63,7 @@ def destination_guard(registry, account, settings, destination):
         if (scope.closed or registry.profiles.get(token) is not scope or scope.graph is not graph
                 or scope.chain_forwarder is not forwarder or token not in journal.known
                 or token in registry.deferred or token in registry.returned
-                or not _running(graph) or not _running(scope.manager) or not _running(proxy.unit)):
+                or not _running(graph) or not _running(scope.manager) or (proxy is not None and not _running(proxy.unit))):
             raise ProviderUnavailable()
 
     current()
@@ -70,13 +77,17 @@ def destination_guard(registry, account, settings, destination):
     def recheck():
         current()
         if (not registry.store._locked or registry.store.settings(account.name) != settings
-                or registry.profiles[token].host_bus.scope is not proxy or journal.record(token) != record
+                or registry.profiles[token].host_bus is not bus or journal.record(token) != record
                 or forwarder.session_path(chain) != binding):
             raise ProviderUnavailable()
+        if direct:
+            from .host_network_policy import verify_host_network_policy
+            verify_host_network_policy(journal, scope.network.network, accounts=scope.dns.files.accounts,
+                                       sessions=scope.manager.sessions)
         # The same PID may have exec'd another program or changed its mounts.
         root = '/proc/' + str(graph.pid)
         for suffix, wanted in (('/exe', graph.compositor), ('/ns/net', network.identity),
-                               ('/root/run/dbus/system_bus_socket', proxy.socket_identity)):
+                               ('/root/run/dbus/system_bus_socket', socket_identity)):
             node = os.stat(root + suffix)
             if (node.st_dev, node.st_ino) != wanted:
                 raise ProviderUnavailable()

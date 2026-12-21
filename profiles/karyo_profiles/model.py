@@ -49,13 +49,15 @@ def bounded_text(value):
     return value
 
 
-def root_file(path, *, dir_fd=None):
+def root_file(path, *, dir_fd=None, private=False):
     """Read one bounded descriptor; never follow a final symlink or wait on a FIFO."""
     fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise ValueError("Desktop configuration must be a root-owned non-writable regular file")
+        if private and (info.st_gid or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+            raise ValueError("Expected private root-only desktop metadata")
         if info.st_size > MAX_CONFIG_BYTES:
             raise ValueError("Desktop configuration is too large")
         content = bytearray()
@@ -143,6 +145,7 @@ class DesktopSettings:
     on_leave: str = "keep"
     application_role: str = ""
     vpn_chain: "ChainPolicy | None" = None
+    next_outer_loss: str = ""
 
     def __post_init__(self):
         if (not isinstance(self.password, str) or self.password not in {"none", "home", "separate"}
@@ -158,6 +161,10 @@ class DesktopSettings:
                 raise ValueError("Missing workspace VPN chain policy")
         elif self.vpn_chain is not None:
             raise ValueError("Unexpected VPN chain on an ordinary workspace")
+        if (not isinstance(self.next_outer_loss, str) or
+                (self.next_outer_loss and (self.vpn_chain is None
+                 or self.next_outer_loss not in {"block", "direct-inner-only"}))):
+            raise ValueError("Invalid next workspace loss policy")
         if self.application_role:
             application_role(self.application_role)
         elif self.application_role != "":
@@ -170,6 +177,7 @@ class DesktopSettings:
                         "VPN_EXIT_GROUP": "exit_group", "VPN_OUTER_LOSS": "outer_loss"}
         allowed = {"PASSWORD": {"none", "home", "separate"}, "VPN": {"none", "chain"},
                    "WORKSTATION": {"yes", "no"},
+                   "VPN_NEXT_OUTER_LOSS": {"block", "direct-inner-only"},
                    "HOME_ENCRYPTION": {"none", "fscrypt"}, "ON_LEAVE": {"keep", "close"}}
         for line in bounded_text(text).splitlines():
             line = line.partition("#")[0].strip()
@@ -195,7 +203,7 @@ class DesktopSettings:
         return cls(values.get("PASSWORD", "none"), values.get("VPN", "none"),
                    values.get("WORKSTATION", "no") == "yes",
                    values.get("HOME_ENCRYPTION", "none"), values.get("ON_LEAVE", "keep"),
-                   values.get("APPLICATION_ROLE", ""), chain)
+                   values.get("APPLICATION_ROLE", ""), chain, values.get("VPN_NEXT_OUTER_LOSS", ""))
 
     @property
     def protected(self):
@@ -216,6 +224,8 @@ class DesktopSettings:
             chain = self.vpn_chain
             text += (f"VPN_OUTER={chain.outer}\nVPN_INNER={chain.inner}\n"
                      f"VPN_EXIT_GROUP={chain.exit_group}\nVPN_OUTER_LOSS={chain.outer_loss}\n")
+            if self.next_outer_loss:
+                text += f"VPN_NEXT_OUTER_LOSS={self.next_outer_loss}\n"
         if type(self.workstation) is not bool:
             raise ValueError("Workstation marker must be boolean")
         self.parse(text)

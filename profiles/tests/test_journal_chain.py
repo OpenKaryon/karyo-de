@@ -247,6 +247,25 @@ class JournalChainTest(JournalFixture, unittest.TestCase):
         with self.assertRaises(ValueError):
             self.journal.validate(dict(data, schema=26))
         self.journal.change(child, running)
+        policy = dict(pending=None, directory=[2, 7], file=[2, 8])
+        direct = dict(running, host_network_policy=policy)
+        del direct['host_bus']
+        installed = dict(direct, session={k: v for k, v in manager.items() if k != 'bus_view'})
+        self.journal.change(running, direct)
+        self.journal.change(direct, installed)
+        self.reopen()
+        data = self.journal.snapshot()
+        self.assertEqual(data['schema'], 32)
+        with self.assertRaises(ValueError):
+            self.journal.validate(dict(data, schema=31))
+        for invalid in (dict(installed, session=manager),
+                        dict(installed, host_network_policy=dict(policy, pending='reload')),
+                        dict(installed, host_bus=running['host_bus']),
+                        {k: v for k, v in installed.items() if k != 'host_network_policy'}):
+            with self.assertRaises(ValueError):
+                self.journal.change(installed, invalid)
+        self.journal.change(installed, direct)
+        self.journal.change(direct, running)
 
     def test_pending_domain_mutation_blocks_new_allocation(self):
         self.stage('create')
