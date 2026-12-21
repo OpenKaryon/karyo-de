@@ -46,6 +46,20 @@ It must not expose that source to applications or their DNS lookups.
    a client-supplied binding as evidence. The model alone does not filter
    packets or close races between an observation and a kernel change.
 
+## Kernel transactions
+
+The root lifetime owner supplies `kernel_controller` with three independent
+`NetworkPin` values from open network descriptors and the device and inode
+captured at creation. Keep the descriptors open until the controller retires.
+The writer checks a private duplicate of the target descriptor and passes
+that same duplicate to the child applying one bounded nft batch. The owner
+thread stays in its own network. Name reuse cannot redirect the transaction.
+
+Descriptor checks establish kernel identity only. The session owner remains
+responsible for assigning roles, verifying links, retaining the journal on
+failed cleanup and rejecting untrusted network references. The diskless
+guest exercises name reuse and recycled descriptors before starting traffic.
+
 ## Transit filter
 
 `TransitGate` generates atomic nft batches for a dedicated inner gateway.
@@ -79,8 +93,23 @@ namespace. The direct link is optional. Its absence always denies fallback.
 `CarrierGate` lives in a separate outer namespace. Its only downstream
 link receives service packets. Pin the physical uplink at creation and
 allow downstream packets only onto the captured outer tunnel. The direct
-path never passes through this namespace. The outer client's own local
-recovery policy remains a separate requirement.
+path never passes through this namespace.
+
+The controller also requires a `RecoveryGate` on this physical link. The
+owner supplies a fixed, bounded list of IPv4 destinations with exact
+transport protocols and ports. No hostname lookup or wildcard enables
+egress. Match the fixed source and interface on output and after NAT.
+Accept established replies from the permitted endpoints. The namespace
+must contain only the authorized transport and its dedicated services.
+A socket UID or an owner-set kernel mark is an extra filter inside this
+boundary. Neither permits sharing it with unrelated processes.
+
+Install with empty permits. Renew the initial path while the worker starts.
+Recovery remains available on confirmed loss, even in strict mode. A
+deliberate stop, revocation, expired renewal or retirement closes this
+exception too. A change of services or endpoints needs a fresh network
+lifetime. The installed owner still needs to source and revalidate the
+endpoint catalog independently of application input.
 
 On every transition, first rotate the service gate to empty permits, then
 rotate the carrier gate. Reconcile routes while both are closed. Enable the
@@ -94,6 +123,32 @@ two further disposable containers under the same conditions. The first
 checks forwarding at the outer hop. The second uses local socket traffic
 to check the two service uplinks independently of application transit.
 These tests do not launch a live chain.
+
+## Controller lifetime
+
+`ChainController` belongs to one pair of fresh gateway namespaces. The
+owner supplies synchronous, namespace-bound nft writers and a callback
+that only reconciles routes. Install the empty filters while links are
+down. Each transition checks its previous generation under a lock, closes
+both paths, changes routes, and permits service bootstrap. Direct recovery
+requires prior authorization and a previously connected carrier. Initial
+loss, loss after a deliberate stop and a simultaneous change of policy
+all keep the direct path shut.
+
+Use `renew(path, observe)` with a bounded owner callback that samples current
+evidence. Never replay a cached positive result. Sampling runs outside the
+lock. Withdrawal via `renew(path)` leaves only service recovery enabled.
+A newer renewal, transition or retirement invalidates pending callbacks.
+An observation that fails or exceeds the lease budget puts the pair into
+recovery. The timeout uses the boot clock to include suspended time. Call
+`transition` even if the transport stays the same when withdrawing
+authorization, changing group or rebinding devices. On a failed transaction
+the controller stops renewing, tries to close both gates and refuses reuse.
+The supervising owner must retain the captured networks and stop consumers
+if closure is uncertain. Use a new lifetime after cleanup.
+
+These callbacks are an internal ownership boundary. They do not authenticate
+external clients or determine group membership.
 
 ## Joined kernel test
 
@@ -119,6 +174,27 @@ delivery to a known resolver. It does not exercise desktop resolver
 selection. The fixture supplies the group binding and loss events itself.
 It does not test a third-party client, authentication or the installed
 session lifecycle.
+
+## Application DNS
+
+`ChainDNS` renders a private dnsmasq configuration for one application
+network. Use an explicit upstream that is reachable through the approved
+exit. Keep host nameservers, search paths and hosts files out of the
+configuration. Supply the immutable configuration on stdin with
+`--conf-file=-` and bind the application resolver file to loopback.
+The process must be isolated from the host, outer and service networks.
+
+The owner supplies a fixed peer suffix and a verified set of IPv4 records.
+The zone stays local even when empty. Only the owner asks the service
+resolver about advertised names and verifies the replies against the
+authenticated inventory. Never relay arbitrary application queries to that
+resolver. A missing private name must remain local. The forwarding guard
+controls external DNS over TCP and UDP like any other application traffic.
+
+The diskless test image includes `dnsmasq-base`. Installed supervision still
+needs to own the loopback socket and process, retire the old view on changes
+and check a new view before granting application transit. The configuration
+does not flush application caches or implement arbitrary private zones.
 
 ## Installed acceptance still required
 

@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Serialize the two gateway transactions for one captured network lifetime.
+
+Only the network owner can issue events. It supplies two bound nft writers
+that revalidate their namespace before each synchronous operation and raise
+on failure. A new controller always starts closed. Never reconstruct a live
+permit from persisted readiness data.
+"""
+from dataclasses import replace
+from threading import Lock
+import time
+from uuid import uuid4
+
+from .vpn_chain import OuterState, PathGeneration, Transport
+from .vpn_chain_guard import CarrierGate, LEASE_SECONDS
+from .vpn_chain_service import ServiceGate
+from .vpn_chain_recovery import RecoveryGate
+
+
+def _now():
+    # Include suspended time on the Linux owner.
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+class ChainController:
+    def __init__(self, service, carrier, write_service, write_carrier, *, recovery):
+        if not isinstance(service, ServiceGate) or not isinstance(carrier, CarrierGate):
+            raise ValueError('Missing gateway pair')
+        if service.applications.path != carrier.path or service.carrier.address != carrier.source:
+            raise ValueError('Carrier does not match the service')
+        if carrier.path.transport is not Transport.BLOCKED:
+            raise ValueError('Initial path must be closed')
+        if not isinstance(recovery, RecoveryGate) or recovery.physical_index != carrier.physical_index:
+            raise ValueError('Recovery requires the captured physical link')
+        self._recovery = recovery
+        self._service = service
+        self._carrier = carrier
+        self._write_service = write_service
+        self._write_carrier = write_carrier
+        self._lock = Lock()
+        self._state = OuterState.STARTING
+        self._index = None
+        self._ticket = None
+        self._ready = False
+        self._retained = False
+
+    def install(self):
+        """Install both empty tables before enabling links or starting processes."""
+        with self._lock:
+            if self._ready or self._retained:
+                raise RuntimeError('Gateway pair already used')
+            self._retained = True
+            self._write_service(self._service.install())
+            self._write_carrier(self._carrier.install() + self._recovery.install())
+            self._ready = True
+            self._retained = False
+            return self._carrier.path
+
+    def _require_active(self):
+        if self._retained or not self._ready:
+            raise RuntimeError('Gateway pair requires a fresh network lifetime')
+
+    def _close_both(self):
+        # A failed transaction can have an uncertain outcome. Stop all future
+        # renewals, close both known sets and retain the network for cleanup.
+        # If a replacement did commit, its sets were empty on creation.
+        self._retained = True
+        self._ticket = None
+        try:
+            self._write_service(self._service.close())
+        finally:
+            self._write_carrier(self._carrier.close() + self._recovery.close())
+
+    def _refresh_carrier(self, path):
+        forward = self._carrier.update(self._state, path, self._index)
+        self._write_carrier(forward + self._recovery.update(self._state))
+
+    def _apply(self, binding, deadline=None):
+        path = self._carrier.path
+        self._refresh_carrier(path)
+        if deadline is not None and _now() >= deadline:
+            raise TimeoutError('Expired carrier update')
+        self._write_service(self._service.update(self._state, binding))
+        if deadline is not None and _now() >= deadline:
+            raise TimeoutError('Expired service update')
+
+    def transition(self, previous, state, configure, *, tunnel_index=None, policy=None):
+        """Rotate both generations before the owner changes any routes.
+
+        Call configure(new_path) while both links are closed. It must not
+        reenter the controller. After configuration only the service can
+        bootstrap. The caller must renew using the new generation.
+        """
+        with self._lock:
+            self._require_active()
+            if previous != self._carrier.path:
+                raise ValueError('Obsolete transport event')
+            self._ticket = None
+            try:
+                current = previous.policy
+                if state is OuterState.LOST and (
+                        self._state not in (OuterState.UP, OuterState.LOST)
+                        or policy is not None and policy != current):
+                    state = OuterState.STOPPED
+                if not isinstance(state, OuterState):
+                    state = OuterState.STOPPED
+                chosen = current if policy is None else policy
+                if (chosen.outer, chosen.inner) != (current.outer, current.inner):
+                    raise ValueError('Changing services requires a fresh network lifetime')
+                mode = chosen.transport(state)
+                path = PathGeneration(chosen, mode, uuid4().hex)
+                service, batch = self._service.replace_path(path)
+                self._write_service(batch)
+                self._service = service
+                self._write_carrier(self._carrier.replace_path(path) + self._recovery.close())
+                self._carrier = replace(self._carrier, path=path)
+                if mode is Transport.THROUGH_OUTER:
+                    if self._carrier.update(state, path, tunnel_index) == self._carrier.close():
+                        raise ValueError('Invalid outer tunnel')
+                elif mode is Transport.DIRECT_INNER_ONLY and service.direct is None:
+                    raise ValueError('Direct service link unavailable')
+                self._state = state
+                self._index = tunnel_index if state is OuterState.UP else None
+                configure(path)
+                self._apply(None)
+                return path
+            except BaseException:
+                self._close_both()
+                raise
+
+    def renew(self, path, observe=None):
+        """Collect fresh exit evidence outside the lock. None withdraws access.
+
+        Each observation belongs to a single attempt. A newer attempt or
+        transition invalidates every earlier callback, including on the
+        same path. Slow observations cannot extend a kernel permit.
+        """
+        with self._lock:
+            self._require_active()
+            if path != self._carrier.path:
+                return False
+            if observe is None:
+                # A withdrawal must commit before another sampler can start.
+                self._ticket = None
+                try:
+                    self._write_service(self._service.update(self._state, None))
+                    self._refresh_carrier(path)
+                except BaseException:
+                    self._close_both()
+                    raise
+                return True
+            ticket = self._ticket = object()
+            deadline = _now() + LEASE_SECONDS
+
+        try:
+            binding = observe()
+        except BaseException:
+            with self._lock:
+                if ticket is self._ticket:
+                    self._close_both()
+            raise
+
+        with self._lock:
+            if ticket is not self._ticket:
+                return False
+            self._ticket = None
+            try:
+                if _now() >= deadline:
+                    raise TimeoutError('Expired gateway observation')
+                self._apply(binding, deadline)
+            except BaseException:
+                self._close_both()
+                raise
+            return True
+
+    def retire(self):
+        """Close both paths before tearing down either namespace."""
+        with self._lock:
+            self._require_active()
+            self._ready = False
+            self._close_both()

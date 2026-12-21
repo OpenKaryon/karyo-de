@@ -1,14 +1,221 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 from dataclasses import replace
 from pathlib import Path
+import os
 from ipaddress import IPv4Address
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from karyo_profiles.vpn_chain import ChainPolicy, ExitBinding, OuterState, PathGeneration, Transport
+from karyo_profiles.vpn_chain_controller import ChainController
+from karyo_profiles.vpn_chain_kernel import NetworkPin, kernel_controller
+from karyo_profiles.networks import NetworkError
+from karyo_profiles.vpn_chain_recovery import RecoveryGate
 from karyo_profiles.vpn_chain_guard import CarrierGate, TransitGate
 from karyo_profiles.vpn_chain_service import ServiceGate, Uplink
+
+
+class KernelBindingTest(unittest.TestCase):
+    def test_require_three_independent_captures(self):
+        pin = NetworkPin(7, (4, 101))
+        other = NetworkPin(9, (4, 102))
+        for duplicate in (None, pin, NetworkPin(12, pin.identity), other):
+            with self.assertRaises(ValueError):
+                kernel_controller(None, None, None, applications=pin, inner=other, outer=duplicate)
+
+    def test_reject_owner_and_wrong_namespace_type_before_spawn(self):
+        for kind in ('net', 'mnt'):
+            with open('/proc/thread-self/ns/' + kind, 'rb') as handle:
+                info = os.fstat(handle.fileno())
+                pin = NetworkPin(handle.fileno(), (info.st_dev, info.st_ino))
+                with patch('os.getuid', return_value=0), patch('os.geteuid', return_value=0), \
+                        patch('subprocess.run') as child, self.assertRaises(NetworkError):
+                    pin._write(b'list tables')
+                child.assert_not_called()
+                self.assertEqual(os.fstat(handle.fileno()).st_ino, info.st_ino)
+
+    def test_reject_invalid_batch_before_opening_a_descriptor(self):
+        for data in (None, '', b'', b'a' * 16385):
+            with self.assertRaises(ValueError):
+                NetworkPin(99999, (4, 101))._write(data)
+
+    def test_largest_recovery_set_fits_one_transaction(self):
+        recovery = RecoveryGate(5, IPv4Address('192.0.2.1'),
+                                tuple(('tcp', IPv4Address('192.168.100.200'), 65000 + i) for i in range(128)),
+                                uid=1000)
+        policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-group')
+        path = PathGeneration(policy, Transport.THROUGH_OUTER, 'a' * 32)
+        carrier = CarrierGate(path, 4, IPv4Address('198.51.100.1'), recovery.physical_index)
+        batch = carrier.update(OuterState.UP, path, 8) + recovery.update(OuterState.UP)
+        self.assertGreater(len(batch), 4096)
+        self.assertLessEqual(len(batch), 16384)
+
+
+class ControllerTest(unittest.TestCase):
+    def setUp(self):
+        self.events = []
+        self.policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-group', 'direct-inner-only')
+        self.path = PathGeneration(self.policy, Transport.BLOCKED, 'a' * 32)
+        service = ServiceGate(TransitGate(self.path, 7, IPv4Address('192.0.2.2')),
+                              Uplink(10, IPv4Address('198.51.100.1')), Uplink(11, IPv4Address('203.0.113.1')))
+        carrier = CarrierGate(self.path, 4, service.carrier.address, 5)
+        self.recovery = RecoveryGate(5, IPv4Address('192.0.2.1'),
+                                     (('tcp', IPv4Address('203.0.113.1'), 443),), uid=1000)
+        self.owner = ChainController(service, carrier, self.writer('service'), self.writer('carrier'),
+                                     recovery=self.recovery)
+        self.fail_once = None
+        self.assertEqual(self.owner.install(), self.path)
+        self.events.clear()
+
+    def writer(self, hop):
+        def write(data):
+            self.events.append((hop, data))
+            if self.fail_once == hop:
+                self.fail_once = None
+                raise OSError('Simulated gateway error')
+        return write
+
+    def change(self, previous, state, policy=None, index=8):
+        def configure(path):
+            self.events.append(('routes', path.transport))
+        return self.owner.transition(previous, state, configure, tunnel_index=index, policy=policy)
+
+    def test_order_and_refusal_of_late_renewals(self):
+        path = self.change(self.path, OuterState.UP)
+        self.assertEqual([hop for hop, _ in self.events], ['service', 'carrier', 'routes', 'carrier', 'service'])
+        for idx in (0, 1):
+            self.assertNotIn(b'add element', self.events[idx][1])
+        self.assertNotIn(b'add element inet karyo_chain permit_', self.events[-1][1])
+        proof = ExitBinding(path, 'qa-group', 'test-member', True, True, True, True, 9)
+        self.assertTrue(self.owner.renew(path, lambda: proof))
+        self.assertIn(b'add element inet karyo_chain permit_', self.events[-1][1])
+        fallback = self.change(path, OuterState.LOST)
+        self.assertIs(fallback.transport, Transport.DIRECT_INNER_ONLY)
+        self.events.clear()
+        self.assertFalse(self.owner.renew(path, lambda: proof))
+        with self.assertRaises(ValueError):
+            self.change(path, OuterState.UP)
+        self.assertEqual(self.events, [])
+        self.owner.renew(fallback, lambda: proof)
+        self.assertNotIn(b'add element inet karyo_chain permit_', self.events[-1][1])
+        self.owner.retire()
+        with self.assertRaises(RuntimeError):
+            self.owner.renew(fallback)
+
+    def test_no_direct_start_stop_or_simultaneous_policy_change(self):
+        start = self.change(self.path, OuterState.LOST)
+        self.assertIs(start.transport, Transport.BLOCKED)
+        live = self.change(start, OuterState.UP)
+        stop = self.change(live, OuterState.STOPPED)
+        self.assertIs(self.change(stop, OuterState.LOST).transport, Transport.BLOCKED)
+
+    def test_fallback_must_be_authorized_before_loss(self):
+        live = self.change(self.path, OuterState.UP, replace(self.policy, outer_loss='block'))
+        lost = self.change(live, OuterState.LOST, self.policy)
+        self.assertIs(lost.transport, Transport.BLOCKED)
+
+    def test_pending_observation_cannot_undo_a_newer_decision(self):
+        path = self.change(self.path, OuterState.UP)
+        proof = ExitBinding(path, 'qa-group', 'test-member', True, True, True, True, 9)
+
+        def stale():
+            self.assertTrue(self.owner.renew(path))
+            self.events.clear()
+            return proof
+
+        self.assertFalse(self.owner.renew(path, stale))
+        self.assertEqual(self.events, [])
+
+        def interrupted():
+            self.change(path, OuterState.STOPPED)
+            self.events.clear()
+            return proof
+
+        self.assertFalse(self.owner.renew(path, interrupted))
+        self.assertEqual(self.events, [])
+
+    def test_withdrawal_closes_service_before_refreshing_carrier(self):
+        path = self.change(self.path, OuterState.UP)
+        self.events.clear()
+        self.assertTrue(self.owner.renew(path))
+        self.assertEqual([hop for hop, _ in self.events], ['service', 'carrier'])
+        self.assertNotIn(b'add element inet karyo_chain permit_', self.events[0][1])
+
+    def test_retirement_during_observation_does_not_reopen(self):
+        path = self.change(self.path, OuterState.UP)
+        self.events.clear()
+        self.assertFalse(self.owner.renew(path, self.owner.retire))
+        self.assertEqual([hop for hop, _ in self.events], ['service', 'carrier'])
+        self.assertFalse(any(b'add element' in batch for _, batch in self.events))
+
+    def test_stalled_observer_expires_before_publication(self):
+        path = self.change(self.path, OuterState.UP)
+        self.events.clear()
+        proof = ExitBinding(path, 'qa-group', 'test-member', True, True, True, True, 9)
+        with patch('karyo_profiles.vpn_chain_controller._now', side_effect=[100, 101, 110]):
+            with self.assertRaises(TimeoutError):
+                self.owner.renew(path, lambda: proof)
+        self.assertFalse(any(b'add element inet karyo_chain permit_' in batch
+                             for hop, batch in self.events if hop == 'service'))
+        with self.assertRaises(RuntimeError):
+            self.owner.renew(path)
+
+    def test_observer_failure_stops_renewal(self):
+        path = self.change(self.path, OuterState.UP)
+        self.events.clear()
+
+        def unavailable():
+            raise OSError('Missing observation')
+
+        with self.assertRaises(OSError):
+            self.owner.renew(path, unavailable)
+        self.assertEqual([hop for hop, _ in self.events], ['service', 'carrier'])
+        with self.assertRaises(RuntimeError):
+            self.owner.renew(path)
+
+    def test_bootstrap_stop_and_retirement(self):
+        self.owner.renew(self.path)
+        self.assertIn(b'add element inet karyo_chain recovery', self.events[-1][1])
+        self.assertNotIn(b'add element', self.events[-2][1])
+        live = self.change(self.path, OuterState.UP)
+        lost = self.change(live, OuterState.LOST)
+        self.assertIn(b'add element inet karyo_chain recovery', self.events[-2][1])
+        self.events.clear()
+        stopped = self.change(lost, OuterState.STOPPED)
+        self.owner.renew(stopped)
+        self.owner.retire()
+        self.assertFalse(any(b'add element' in batch for role, batch in self.events if role != 'routes'))
+        self.assertIn(b'flush set inet karyo_chain recovery', self.events[-1][1])
+
+    def test_no_reuse_of_endpoints_across_services(self):
+        with self.assertRaises(ValueError):
+            self.change(self.path, OuterState.UP, replace(self.policy, outer='org.example.Other'))
+        self.assertIn(b'flush set inet karyo_chain recovery', self.events[-1][1])
+
+    def test_bounded_recovery_identity(self):
+        for change in (dict(uid=None), dict(uid=0), dict(mark=1), dict(uid=None, mark=0),
+                       dict(endpoints=()), dict(endpoints=self.recovery.endpoints * 2),
+                       dict(endpoints=(('tcp', self.recovery.source, 443),)),
+                       dict(endpoints=(('tcp', IPv4Address('127.0.0.1'), 443),)),
+                       dict(endpoints=(('tcp', IPv4Address('203.0.113.1'), True),))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                replace(self.recovery, **change)
+
+    def test_partial_transition_poisoning(self):
+        self.fail_once = 'carrier'
+        with self.assertRaises(OSError):
+            self.change(self.path, OuterState.UP)
+        self.assertNotIn('routes', [hop for hop, _ in self.events])
+        self.assertEqual([hop for hop, _ in self.events[-2:]], ['service', 'carrier'])
+        with self.assertRaises(RuntimeError):
+            self.owner.renew(self.path)
+
+    def test_physical_outer_never_reaches_configuration(self):
+        with self.assertRaises(ValueError):
+            self.change(self.path, OuterState.UP, index=5)
+        self.assertNotIn('routes', [hop for hop, _ in self.events])
 
 
 class VPNChainTest(unittest.TestCase):

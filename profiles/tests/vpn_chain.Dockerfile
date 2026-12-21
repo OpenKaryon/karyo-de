@@ -4,7 +4,7 @@ FROM debian:trixie-slim AS trixie
 FROM ubuntu:26.04 AS resolute
 FROM ${DIST} AS guest
 ARG DIST
-RUN set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y --no-install-recommends -qq busybox-static kmod cpio python3 nftables wireguard-tools iproute2; \
+RUN set -eu; export DEBIAN_FRONTEND=noninteractive; apt-get update -qq; apt-get install -y --no-install-recommends -qq busybox-static kmod cpio python3 nftables wireguard-tools iproute2 dnsmasq-base; \
     mkdir /kernel; cd /kernel; \
     if [ "$DIST" = trixie ]; then meta=linux-image-cloud-amd64; else meta=linux-image-virtual; fi; \
     pkg=$(apt-cache depends "$meta" | awk '/Depends: linux-image-[0-9]/ {print $2; exit}'); \

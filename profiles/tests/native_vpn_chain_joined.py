@@ -18,6 +18,8 @@ import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from karyo_profiles.vpn_chain import ChainPolicy, ExitBinding, OuterState, PathGeneration, Transport
+from karyo_profiles.networks import NetworkError
+from karyo_profiles.vpn_chain_kernel import NetworkPin, kernel_controller
 from karyo_profiles.vpn_chain_guard import CarrierGate, TransitGate
 from karyo_profiles.vpn_chain_service import ServiceGate, Uplink
 
@@ -37,7 +39,7 @@ def run(*args, data=None):
 
 @contextmanager
 def namespace(name):
-    with open('/proc/self/ns/net', 'rb') as previous, open('/run/netns/' + name, 'rb') as current:
+    with open('/proc/thread-self/ns/net', 'rb') as previous, open('/run/netns/' + name, 'rb') as current:
         os.setns(current.fileno(), os.CLONE_NEWNET)
         try:
             yield
@@ -102,17 +104,61 @@ def topology():
     route('service', '10.10.4.2/32', '10.11.1.1')
 
 
-def gates(path):
+def gates(path, *, install=True):
     index = socket.if_nametoindex
     with namespace('outer'):
         carrier = CarrierGate(path, index('service'), IPv4Address('10.11.1.2'), index('observer'))
-        run('nft', '-f', '-', data=carrier.install())
+        if install:
+            run('nft', '-f', '-', data=carrier.install())
     with namespace('service'):
         apps = TransitGate(path, index('apps'), IPv4Address('10.11.2.2'))
         service = ServiceGate(apps, Uplink(index('outer'), IPv4Address('10.11.1.2')),
                               Uplink(index('observer'), IPv4Address('10.10.3.2')))
-        run('nft', '-f', '-', data=service.install())
+        if install:
+            run('nft', '-f', '-', data=service.install())
     return carrier, service
+
+
+def capture(stack, name):
+    handle = stack.enter_context((Path('/run/netns') / name).open('rb'))
+    info = os.fstat(handle.fileno())
+    return NetworkPin(handle.fileno(), (info.st_dev, info.st_ino))
+
+
+def controller(stack, service, carrier, recovery):
+    return kernel_controller(service, carrier, recovery,
+                             applications=capture(stack, 'apps'), inner=capture(stack, 'service'),
+                             outer=capture(stack, 'outer'))
+
+
+def check_replacement():
+    from contextlib import ExitStack
+    name = 'replacement'
+    run('ip', 'netns', 'add', name)
+    try:
+        with ExitStack() as stack:
+            old = capture(stack, name)
+            run('ip', 'netns', 'del', name)
+            run('ip', 'netns', 'add', name)
+            new = capture(stack, name)
+            check(old.identity != new.identity, 'Expected a separate network')
+            old._write(b'create table inet qa_original\n')
+            with namespace(name):
+                check(not run('nft', 'list', 'tables'), 'Transaction followed the new name')
+            old._write(b'delete table inet qa_original\n')
+            os.dup2(new.fd, old.fd, inheritable=False)
+            try:
+                old._write(b'create table inet qa_stale\n')
+            except NetworkError:
+                pass
+            else:
+                raise RuntimeError('Reused descriptor was accepted')
+            with namespace(name):
+                check(not run('nft', 'list', 'tables'), 'Replacement network was modified')
+            print('PASS network name replacement and descriptor reuse', flush=True)
+    finally:
+        if (Path('/run/netns') / name).exists():
+            run('ip', 'netns', 'del', name)
 
 
 def endpoint(ns):
@@ -264,6 +310,7 @@ def main():
           and os.geteuid() == 0 and socket.if_nameindex() == [(1, 'lo')]
           and not run('ip', 'netns', 'list'), 'Only use a fresh, isolated QA guest')
     try:
+        check_replacement()
         topology()
         exercise()
     finally:
