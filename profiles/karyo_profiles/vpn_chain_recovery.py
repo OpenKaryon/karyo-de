@@ -13,6 +13,28 @@ def _address(value):
         raise ValueError('Invalid recovery address')
 
 
+def validate_transport(source, endpoints, uid, mark):
+    _address(source)
+    if (uid is None) == (mark is None):
+        raise ValueError('Select exactly one transport identity')
+    if uid is not None and (type(uid) is not int or not 1 <= uid < 65534):
+        raise ValueError('Invalid transport UID')
+    if mark is not None and (type(mark) is not int or not 1 <= mark < 2**32):
+        raise ValueError('Invalid kernel transport mark')
+    if type(endpoints) is not tuple or not 1 <= len(endpoints) <= 128:
+        raise ValueError('Missing or excessive recovery destinations')
+    for endpoint in endpoints:
+        if type(endpoint) is not tuple or len(endpoint) != 3:
+            raise ValueError('Invalid recovery destination')
+        proto, addr, port = endpoint
+        _address(addr)
+        if (type(proto) is not str or proto not in ('tcp', 'udp') or addr == source
+                or type(port) is not int or not 1 <= port <= 65535):
+            raise ValueError('Invalid recovery destination')
+    if len(set(endpoints)) != len(endpoints):
+        raise ValueError('Duplicate recovery destination')
+
+
 @dataclass(frozen=True)
 class RecoveryGate:
     """Fixed per-lifetime transport destinations supplied by the owner.
@@ -30,25 +52,7 @@ class RecoveryGate:
 
     def __post_init__(self):
         _index(self.physical_index)
-        _address(self.source)
-        if (self.uid is None) == (self.mark is None):
-            raise ValueError('Select exactly one transport identity')
-        if self.uid is not None and (type(self.uid) is not int or not 1 <= self.uid < 65534):
-            raise ValueError('Invalid transport UID')
-        if self.mark is not None and (type(self.mark) is not int or not 1 <= self.mark < 2**32):
-            raise ValueError('Invalid kernel transport mark')
-        if type(self.endpoints) is not tuple or not 1 <= len(self.endpoints) <= 128:
-            raise ValueError('Missing or excessive recovery destinations')
-        for endpoint in self.endpoints:
-            if type(endpoint) is not tuple or len(endpoint) != 3:
-                raise ValueError('Invalid recovery destination')
-            proto, addr, port = endpoint
-            _address(addr)
-            if (type(proto) is not str or proto not in ('tcp', 'udp') or addr == self.source
-                    or type(port) is not int or not 1 <= port <= 65535):
-                raise ValueError('Invalid recovery destination')
-        if len(set(self.endpoints)) != len(self.endpoints):
-            raise ValueError('Duplicate recovery destination')
+        validate_transport(self.source, self.endpoints, self.uid, self.mark)
 
     def install(self):
         identity = f'meta skuid {self.uid}' if self.uid is not None else f'meta mark {self.mark}'

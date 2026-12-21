@@ -92,9 +92,13 @@ class JournalNetwork:
             raise
         return lease
 
+    @staticmethod
+    def _allocate(store, spec, command):
+        return ProfileNetwork(store, spec, command)
+
     @classmethod
     def _create(cls, journal, store, account, token, command):
-        network = ProfileNetwork(store, NetworkSpec(account.uid, token), command)
+        network = cls._allocate(store, NetworkSpec(account.uid, token), command)
         expected = journal.record(token)
         try:
             network.create()
@@ -112,7 +116,7 @@ class JournalNetwork:
         if self.network.closed:
             return
         expected = self.journal.record(self.token)
-        if "dns" in expected or "forwarding" in expected or "cold_network" in expected or expected["pending"] is not None or expected["network"] != receipt(self.network):
+        if "vpn_chain" in expected or "dns" in expected or "forwarding" in expected or "cold_network" in expected or expected["pending"] is not None or expected["network"] != receipt(self.network):
             raise JournalRetained("The captured network journal receipt changed")
         closing = dict(expected, pending="remove")
         self.journal.change(expected, closing)
@@ -135,6 +139,8 @@ def namespace_processes(identity):
 
 def restore_network(store, record, command=None, *, require_empty=True):
     """Pin a receipt, never acquire a replacement just because its name matches."""
+    if "vpn_chain" in record:
+        raise JournalRetained("Gateway domains must be recovered before the profile uplink")
     account = validate_account(record["account"])
     proof = record["network"]
     validate_network(proof)
@@ -185,7 +191,7 @@ def recover_networks(journal, store, *, accounts=None, sessions=None, command=No
     accounts = LocalAccounts() if accounts is None else accounts
     sessions = Sessions() if sessions is None else sessions
     records = [r for r in journal.snapshot()["profiles"] if r["token"] not in exclude]
-    if any("dns" in record or "forwarding" in record or "cold_network" in record or record["pending"] == "create" or record["network"] is None for record in records):
+    if any("vpn_chain" in record or "dns" in record or "forwarding" in record or "cold_network" in record or record["pending"] == "create" or record["network"] is None for record in records):
         raise JournalRetained("An unacknowledged profile creation requires administrator review")
     for expected in records:
         with store.locked():

@@ -2,7 +2,7 @@
 from dataclasses import replace
 from pathlib import Path
 import os
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Network
 import sys
 import unittest
 from unittest.mock import patch
@@ -11,10 +11,46 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from karyo_profiles.vpn_chain import ChainPolicy, ExitBinding, OuterState, PathGeneration, Transport
 from karyo_profiles.vpn_chain_controller import ChainController
 from karyo_profiles.vpn_chain_kernel import NetworkPin, kernel_controller
+from karyo_profiles.vpn_chain_topology import ChainNetworks, ChainSubnets
 from karyo_profiles.networks import NetworkError
 from karyo_profiles.vpn_chain_recovery import RecoveryGate
 from karyo_profiles.vpn_chain_guard import CarrierGate, TransitGate
 from karyo_profiles.vpn_chain_service import ServiceGate, Uplink
+
+
+class ChainStartupTest(unittest.TestCase):
+    def setUp(self):
+        self.pins = tuple(NetworkPin(100 + n, (4, n + 1)) for n in range(4))
+        self.roles = ChainNetworks(*self.pins)
+        self.nets = ChainSubnets(*(IPv4Network(f'192.168.{n}.0/30') for n in range(1, 4)))
+        self.policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-exit')
+
+    def test_require_distinct_links_and_private_point_to_point_subnets(self):
+        with self.assertRaises(ValueError):
+            ChainNetworks(*self.pins[:3], self.pins[0])
+        for block in (self.nets.physical, IPv4Network('192.168.10.0/24'), IPv4Network('127.0.0.0/30'),
+                      IPv4Network('169.254.0.0/30'), IPv4Network('0.0.0.0/30')):
+            with self.assertRaises(ValueError):
+                replace(self.nets, direct=block)
+
+    def test_preflight_happens_before_native_operations(self):
+        with patch.object(ChainNetworks, '_inventory') as inspect:
+            with self.assertRaises(ValueError):
+                self.roles.start(replace(self.policy, outer_loss='direct-inner-only'), self.nets,
+                                 (('tcp', IPv4Address('192.0.2.1'), 443),), uid=1000)
+            for block in (self.nets.applications, self.nets.physical, self.nets.carrier):
+                with self.assertRaises(ValueError):
+                    self.roles.start(self.policy, self.nets, (('tcp', block[1], 443),), uid=1000)
+            inspect.assert_not_called()
+
+    def test_foreign_default_is_never_replaced(self):
+        path = PathGeneration(self.policy, Transport.THROUGH_OUTER, 'a' * 32)
+        with patch('karyo_profiles.vpn_chain_topology._ip',
+                   return_value=b'[{"dev":"outer","gateway":"192.168.2.1","protocol":"static"}]') as ip:
+            with self.assertRaises(NetworkError):
+                self.roles.route(path, self.nets)
+            self.assertEqual(ip.call_count, 1)
+            self.assertIn('show', ip.call_args.args)
 
 
 class KernelBindingTest(unittest.TestCase):

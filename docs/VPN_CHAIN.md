@@ -46,6 +46,73 @@ It must not expose that source to applications or their DNS lookups.
    a client-supplied binding as evidence. The model alone does not filter
    packets or close races between an observation and a kernel change.
 
+## Cold startup
+
+`ChainNetworks.start` takes three fresh workspace namespaces and a fourth
+upstream namespace from the owner. Its four point-to-point networks are
+local to that workspace. A strict-only lifetime can omit the direct link
+entirely. In that case enabling direct recovery needs a new lifetime.
+
+Create both ends of each link down, without addresses. Capture peer indices,
+install the two empty gateway filters and recheck all pairs before enabling
+forwarding or configuring addresses. Leave the service without a default
+route until its first authorized transition. Applications have a single
+path to the service, with IPv6 disabled. Only a separate renewal may enable
+transport recovery. A failed startup retains the dedicated namespaces for
+owner cleanup and must never fall back to an ordinary workspace.
+
+The controller calls `ChainNetworks.route` inside the closed transition.
+An unexpected main default prevents the change. The upstream owner remains
+responsible for providing the physical path, preserving its own namespace
+and keeping session processes out of that path.
+
+## Profile uplink lifetime
+
+`ChainUplink` is a dedicated profile network. The host still sees one
+point-to-point link and a single source address. The uplink has no desktop
+processes. Inside it, only the captured outer and optional direct service
+links can forward IPv4 TCP or UDP to the profile link. Return packets must
+belong to established or related flows. Local input and output are closed.
+
+Under the profile lock, create the uplink, attach the three named domains,
+then pass the application domain to session consumers. Keep the outer
+transport and inner service in their respective domains. No application
+may run directly on the uplink. The host physical gateway still requires
+its regular forwarding lifecycle and route checks.
+
+Retire the controller before releasing services. A busy domain prevents
+detaching any of the three. Once all consumers are gone, detach the domains,
+wait for the captured virtual links to disappear, stop host forwarding,
+then close the uplink. Unknown identities and timeouts retain the lifetime.
+The installed login path still needs separate service and session integration.
+
+The diskless test uses a real profile link and a separate ordinary profile.
+A local receiver in the guest observes the recovery source and sends a
+reply. This particular test stops at that receiver and does not change
+host forwarding or use an external network.
+
+## Controller restart
+
+The runtime journal uses schema 24 when a chain is first attached. It writes
+a creation intent before allocating the domains and records their kernel
+identities and paired links before returning the controller. No endpoint,
+client secret, exit selection, permission or readiness flag is serialized.
+Unacknowledged creation stays pending for ownership review.
+
+On restart, match the uplink, child namespaces and surviving link ends.
+Disconnect the application interface and the two possible transport paths
+before checking for busy consumers. Never recreate a live controller from
+a receipt. An interrupted removal may have already removed a prefix of
+the ordered application, inner and outer domains. Retain the record on
+unexpected disappearance, changed identity or remaining consumers. Clear
+the chain receipt before the existing host forwarding and network recovery.
+
+The diskless tests kill a separate controller process during recovery traffic
+and after unlinking the first domain. A replacement with the same name must
+survive untouched. These tests use synthetic account and login records.
+The chain receipt currently excludes ordinary DNS, service and login records
+to prevent attaching those consumers to the forwarding-only uplink.
+
 ## Kernel transactions
 
 The root lifetime owner supplies `kernel_controller` with three independent

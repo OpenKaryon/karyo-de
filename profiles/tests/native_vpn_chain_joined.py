@@ -4,10 +4,11 @@
 The fixture supplies exit group evidence. Real packet routing, peer endpoints,
 source translation and delivery are observed independently of that evidence.
 """
-from contextlib import contextmanager, closing
+from contextlib import contextmanager, closing, ExitStack
 from dataclasses import replace
 import errno
-from ipaddress import IPv4Address
+import json
+from ipaddress import IPv4Address, IPv4Network
 import os
 from pathlib import Path
 import socket
@@ -19,7 +20,8 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from karyo_profiles.vpn_chain import ChainPolicy, ExitBinding, OuterState, PathGeneration, Transport
 from karyo_profiles.networks import NetworkError
-from karyo_profiles.vpn_chain_kernel import NetworkPin, kernel_controller
+from karyo_profiles.vpn_chain_kernel import NetworkPin
+from karyo_profiles.vpn_chain_topology import ChainNetworks, ChainSubnets
 from karyo_profiles.vpn_chain_guard import CarrierGate, TransitGate
 from karyo_profiles.vpn_chain_service import ServiceGate, Uplink
 
@@ -86,17 +88,23 @@ def tunnel(client, server, endpoint, subnet):
         run('ip', 'route', 'replace', 'default', 'dev', 'vpn')
 
 
-def topology():
+def topology(*, protected=False):
     for name in NAMES:
         run('ip', 'netns', 'add', name)
+        if protected and name in ('outer', 'service', 'apps'):
+            continue
         run('ip', '-n', name, 'link', 'set', 'lo', 'up')
         if name in ('observer', 'outer', 'service', 'first', 'exit'):
             with namespace(name):
                 Path('/proc/sys/net/ipv4/ip_forward').write_text('1')
     run('ip', '-n', 'observer', 'addr', 'add', TARGET + '/32', 'dev', 'lo')
     for number, name in enumerate(('outer', 'first', 'service', 'exit', 'neighbor'), 1):
+        if protected and name in ('outer', 'service'):
+            continue
         link('observer', name, f'10.10.{number}')
         route(name, 'default', f'10.10.{number}.1')
+    if protected:
+        return
     link('outer', 'service', '10.11.1')
     link('service', 'apps', '10.11.2')
     route('apps', 'default', '10.11.2.1')
@@ -125,14 +133,161 @@ def capture(stack, name):
     return NetworkPin(handle.fileno(), (info.st_dev, info.st_ino))
 
 
-def controller(stack, service, carrier, recovery):
-    return kernel_controller(service, carrier, recovery,
-                             applications=capture(stack, 'apps'), inner=capture(stack, 'service'),
-                             outer=capture(stack, 'outer'))
+def protected_networks(stack, *, direct):
+    roles = ChainNetworks(*(capture(stack, name) for name in ('observer', 'outer', 'service', 'apps')))
+    nets = ChainSubnets(IPv4Network('10.10.1.0/30'), IPv4Network('10.11.1.0/30'),
+                        IPv4Network('10.11.2.0/30'), IPv4Network('10.10.3.0/30') if direct else None)
+    return roles, nets
+
+
+def profile_uplink():
+    from karyo_profiles.networks import NetworkSpec, create_network
+    from karyo_profiles.storage import ConfigStore
+    from karyo_profiles.vpn_chain_uplink import ChainUplink
+
+    def snapshot():
+        return (run('ip', '-4', 'route', 'show', 'table', 'all'), run('ip', 'rule'),
+                run('nft', 'list', 'ruleset'), Path('/proc/sys/net/ipv4/ip_forward').read_text(),
+                sorted(socket.if_nameindex()))
+
+    # Minimal diskless guests can use the equivalent BusyBox applet.
+    sysctl = Path('/usr/sbin/sysctl')
+    if not sysctl.exists():
+        sysctl.symlink_to('/usr/bin/busybox')
+    store = ConfigStore()
+    original = snapshot()
+    with store.locked():
+        neighbor = create_network(store, 1002)
+        baseline = snapshot()
+        link = ChainUplink(store, NetworkSpec(1003, uuid.uuid4().hex)).create()
+        policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-exit', 'direct-inner-only')
+        nets = ChainSubnets(*(IPv4Network(f'10.20.{n}.0/30') for n in range(1, 5)))
+        with socket.socket(type=socket.SOCK_DGRAM) as receiver:
+            receiver.settimeout(.35)
+            receiver.bind((link.spec.host, 0))
+            target = receiver.getsockname()
+            owner, path = link.attach(policy, nets, (('udp', IPv4Address(target[0]), target[1]),),
+                                      mark=45678)
+            neighbor.verify()
+            link.verify()
+            with namespace(link.domains['outer'].name):
+                with socket.socket(type=socket.SOCK_DGRAM) as sender:
+                    sender.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, 45678)
+                    sender.settimeout(1)
+                    try:
+                        sender.sendto(b'closed', target)
+                    except PermissionError:
+                        pass
+                    try:
+                        receiver.recvfrom(1024)
+                    except TimeoutError:
+                        pass
+                    else:
+                        raise RuntimeError('Early recovery was forwarded')
+            owner.renew(path)
+            with namespace(link.domains['outer'].name), socket.socket(type=socket.SOCK_DGRAM) as sender:
+                sender.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, 45678)
+                sender.settimeout(1)
+                nonce = os.urandom(96)
+                sender.sendto(nonce, target)
+                packet, peer = receiver.recvfrom(1024)
+                check(packet == nonce and peer[0] == link.spec.guest, 'Recovery used the wrong uplink')
+                receiver.sendto(packet, peer)
+                check(sender.recvfrom(1024) == (nonce, target), 'Recovery reply missing')
+            print('PASS profile uplink admitted recovery only after renewal', flush=True)
+            with namespace(link.domains['apps'].name):
+                child = subprocess.Popen(['/usr/bin/sleep', '30'])
+            try:
+                try:
+                    link.detach()
+                except NetworkError:
+                    check(link.retired and not link.uncertain and len(link.domains) == 3,
+                          'Incomplete retention of busy networks')
+                else:
+                    raise RuntimeError('Busy workspace was discarded')
+                check(child.poll() is None, 'Foreign consumer was terminated')
+                link.verify()
+                try:
+                    owner.renew(path)
+                except RuntimeError:
+                    pass
+                else:
+                    raise RuntimeError('A busy but retired uplink was renewed')
+                with namespace(link.domains['outer'].name), socket.socket(type=socket.SOCK_DGRAM) as retry:
+                    retry.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, 45678)
+                    try:
+                        retry.sendto(b'retired', target)
+                    except PermissionError:
+                        pass
+                try:
+                    receiver.recvfrom(1024)
+                except TimeoutError:
+                    pass
+                else:
+                    raise RuntimeError('Retired workspace still reached the receiver')
+            finally:
+                child.terminate()
+                child.wait(3)
+            link.detach()
+            link.detach()  # A repeated release must not touch the neighboring lease.
+            link.close()
+        neighbor.verify()
+        check(snapshot() == baseline, 'Neighbor or host network state changed')
+        neighbor.close()
+    check(snapshot() == original and not run('ip', 'netns', 'list'), 'Profile network cleanup failed')
+    print('PASS busy workspace retained, neighbor and host baselines restored', flush=True)
+
+
+def interrupted_start():
+    topology(protected=True)
+    with ExitStack() as stack:
+        roles, nets = protected_networks(stack, direct=True)
+        policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-exit', 'direct-inner-only')
+        nft('outer', b'create table inet karyo_chain\ncreate chain inet karyo_chain preexisting\n')
+        with namespace('outer'):
+            before = run('nft', 'list', 'ruleset')
+        try:
+            roles.start(policy, nets, (('udp', IPv4Address('10.10.2.2'), 49000),), mark=45678)
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            raise RuntimeError('Second filter collision was ignored')
+        with namespace('outer'):
+            check(run('nft', 'list', 'ruleset') == before, 'Existing filter was changed')
+        with namespace('service'):
+            check(b'karyo_chain' in run('nft', 'list', 'tables'), 'First filter was never installed')
+        for ns in ('outer', 'service', 'apps'):
+            with namespace(ns):
+                links = json.loads(run('ip', '-j', 'addr', 'show'))
+                check(len(links) > 1 and all('UP' not in row['flags'] and not row['addr_info']
+                                             for row in links if row['ifname'] != 'lo'),
+                      'Link enabled before the second filter')
+        probe('neighbor', '10.10.5.2')
+        print('PASS interrupted startup kept all links down and foreign rules intact', flush=True)
+
+
+def cold_start():
+    topology(protected=True)
+    with ExitStack() as stack:
+        roles, nets = protected_networks(stack, direct=False)
+        policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-exit')
+        owner, path = roles.start(policy, nets, (('udp', IPv4Address('10.10.2.2'), 49000),), mark=45678)
+        try:
+            with namespace('service'):
+                check(set(dict(socket.if_nameindex()).values()) == {'lo', 'apps', 'outer'},
+                      'Strict service received a physical link')
+                check(not run('ip', 'route', 'show', 'default'), 'Premature service route')
+            with namespace('apps'):
+                check(set(dict(socket.if_nameindex()).values()) == {'lo', 'eth0'}, 'Unexpected application link')
+                check(not run('ip', '-6', 'addr', 'show'), 'Unexpected application IPv6')
+            probe('apps', None)
+            probe('neighbor', '10.10.5.2')
+            print('PASS cold startup without a direct service link', flush=True)
+        finally:
+            owner.retire()
 
 
 def check_replacement():
-    from contextlib import ExitStack
     name = 'replacement'
     run('ip', 'netns', 'add', name)
     try:
@@ -311,6 +466,13 @@ def main():
           and not run('ip', 'netns', 'list'), 'Only use a fresh, isolated QA guest')
     try:
         check_replacement()
+        profile_uplink()
+        import native_vpn_chain_recovery
+        native_vpn_chain_recovery.exercise(sys.modules[__name__])
+        for scenario in (interrupted_start, cold_start):
+            scenario()
+            for name in reversed(NAMES):
+                run('ip', 'netns', 'del', name)
         topology()
         exercise()
     finally:

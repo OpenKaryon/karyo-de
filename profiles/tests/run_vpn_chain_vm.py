@@ -16,6 +16,8 @@ mount -t devtmpfs devtmpfs /dev
 exec </dev/console >/dev/console 2>&1
 mount -t tmpfs tmpfs /run
 mount -t tmpfs tmpfs /tmp
+# Match installed profile directory permissions inside this initramfs.
+chmod 0755 / /run
 chmod 1777 /tmp
 echo QA_KERNEL
 uname -sr
@@ -46,6 +48,7 @@ def inputs():
         init.size = len(data)
         archive.addfile(init, io.BytesIO(data))
         archive.add(HERE / 'native_vpn_chain_joined.py', arcname='lab/main.py')
+        archive.add(HERE / 'native_vpn_chain_recovery.py', arcname='lab/native_vpn_chain_recovery.py')
         for path in (HERE.parent / 'karyo_profiles').glob('*.py'):
             archive.add(path, arcname='lab/karyo_profiles/' + path.name)
     return buf.getvalue()

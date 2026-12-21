@@ -71,7 +71,7 @@ def validate_network(value):
 
 def validate_record(value):
     base={"token","account","source","pending","network"}
-    if (not isinstance(value,dict) or not base<=set(value) or set(value)-base-{"dns","session","forwarding","provider","entry","main_login","network_service","host_bus","host_network_policy","workers","cold_network"}
+    if (not isinstance(value,dict) or not base<=set(value) or set(value)-base-{"dns","session","forwarding","provider","entry","main_login","network_service","host_bus","host_network_policy","workers","cold_network","vpn_chain"}
             or "session" in value and "dns" not in value):
         raise ValueError("Invalid host journal profile record")
     account = validate_account(value["account"])
@@ -96,6 +96,12 @@ def validate_record(value):
         if value["pending"] == "create":
             raise ValueError("Ambiguous host journal creation receipt")
         validate_network(value["network"])
+    if 'vpn_chain' in value:
+        if (value['pending'] is not None or value['network'] is None or 'contents' in value['network']
+                or set(value) - base - {'vpn_chain', 'entry', 'forwarding', 'cold_network'}):
+            raise ValueError('Gateway domains require an exclusive, acknowledged upstream')
+        from .journal_chain import validate_chain
+        validate_chain(value['vpn_chain'], value['network'])
     cold = value.get('cold_network')
     if 'cold_network' in value:
         if value['pending'] is not None or value['network'] is None:
@@ -275,13 +281,27 @@ class RuntimeJournal:
 
     def validate(self, data):
         if (not isinstance(data, dict) or set(data) != {"schema", "boot", "lock", "profiles"}
-                or type(data["schema"]) is not int or not 1 <= data["schema"] <= 23 or data["boot"] != self.boot
+                or type(data["schema"]) is not int or not 1 <= data["schema"] <= 24 or data["boot"] != self.boot
                 or data["lock"] != list(self.lock_identity)
                 or not isinstance(data["profiles"], list) or len(data["profiles"]) > 64):
             raise JournalRetained("Unsupported or foreign-boot host journal requires review")
         names, uids, tokens = set(), set(), set()
+        upstream, children = set(), set()
         for record in data["profiles"]:
             validate_record(record)
+            if record['network'] is not None:
+                identity = tuple(record['network']['namespace'])
+                if identity in children:
+                    raise ValueError('A profile uplink shares a gateway namespace')
+                upstream.add(identity)
+            chain = record.get('vpn_chain', {}).get('proof')
+            if chain:
+                for domain in chain['domains'].values():
+                    if tuple(domain) in children or tuple(domain) in upstream:
+                        raise ValueError('A gateway namespace belongs to another workspace')
+                    children.add(tuple(domain))
+            if 'vpn_chain' in record and data['schema'] < 24:
+                raise ValueError('Gateway domain receipts require journal schema 24')
             if 'registered' in record.get('network_service', {}).get('stock', {}) and data['schema'] < 23:
                 raise ValueError('Declared workspace services require journal schema 23')
             if 'stock' in record.get('network_service', {}) and data['schema'] < 22:
@@ -402,6 +422,7 @@ class RuntimeJournal:
     def _begin(self, account, source, *, main=False):
         data = self.snapshot()
         if any(record["token"] not in self.known or record["pending"] is not None
+                or record.get('vpn_chain', {}).get('pending') is not None
                 or ("dns" in record and record["dns"]["pending"] is not None)
                 or "refresh" in record.get("dns", {})
                 or ("session" in record and record["session"]["pending"] is not None)
@@ -440,6 +461,8 @@ class RuntimeJournal:
         data["profiles"].remove(expected)
         if replacement is not None:
             data["profiles"].append(replacement)
+        if replacement is not None and 'vpn_chain' in replacement:
+            data['schema'] = max(data['schema'], 24)
         if replacement is not None and any(login.get('stock_clients') for login in (replacement.get('session', {}), replacement.get('main_login', {}))):data['schema'] = max(data['schema'],22)
         if replacement is not None and 'workers' in replacement:data['schema'] = max(data['schema'],21)
         if replacement is not None and "dns" in replacement:

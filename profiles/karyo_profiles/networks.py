@@ -158,6 +158,25 @@ def _links(text):
     return result
 
 
+def pin_namespace(name):
+    if not isinstance(name, str) or not re.fullmatch(r'karyo-[a-f0-9]{32}(?:-(?:outer|inner|apps))?', name):
+        raise ValueError('Invalid owned namespace name')
+    directory = trusted_directory("/run/netns")
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
+    finally:
+        os.close(directory)
+    try:
+        # Linux NS_GET_NSTYPE, CLONE_NEWNET. A plain file is never a lease.
+        if fcntl.ioctl(fd, 0xb703) != 0x40000000:
+            raise NetworkError("The profile namespace path has the wrong native type")
+        info = os.fstat(fd)
+        return fd, (info.st_dev, info.st_ino)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 class ProfileNetwork:
     def __init__(self, store, spec, command=None):
         self.store, self.spec = store, spec
@@ -196,20 +215,7 @@ class ProfileNetwork:
         return _links(self._ip("-j", "-d", "link", "show", inside=inside))
 
     def _pin(self):
-        directory = trusted_directory("/run/netns")
-        try:
-            fd = os.open(self.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=directory)
-        finally:
-            os.close(directory)
-        try:
-            # Linux NS_GET_NSTYPE, CLONE_NEWNET. A plain file is never a lease.
-            if fcntl.ioctl(fd, 0xb703) != 0x40000000:
-                raise NetworkError("The profile namespace path has the wrong native type")
-            info = os.fstat(fd)
-            return fd, (info.st_dev, info.st_ino)
-        except BaseException:
-            os.close(fd)
-            raise
+        return pin_namespace(self.name)
 
     def _verify_namespace(self):
         if self.fd is None:
