@@ -7,6 +7,7 @@ import os
 import signal
 import socket
 import subprocess
+import time
 import traceback
 from types import SimpleNamespace
 import uuid
@@ -174,6 +175,135 @@ def with_zone(proxy, network, address, *, user_unit=False):
         forwarder.close()
 
 
+def activation_probe(dns, proxy):
+    """Observe the sender and descriptor on a guest-only fixture endpoint."""
+    import dbus
+    import dbus.service
+    from dbus.mainloop.glib import DBusGMainLoop
+    from gi.repository import GLib
+    from karyo_profiles.chain_activation import NAME, PATH
+    from karyo_profiles.chain_caller import OuterClientUnit
+    from karyo_profiles.worker_origin import WorkerOrigin, node
+    from karyo_profiles.worker_wire import sealed_record
+
+    activation = dns.activation
+    activation.verify()
+    outer = dns.transports['outer']
+    bus_path = activation.unit.socket
+    # The same UID in the application network sees its original filtered
+    # bus and cannot connect through the root-only activation directory.
+    ordinary = ['systemd-run', '--quiet', '--collect', '--wait', '--pipe',
+                '--uid=1003', '--gid=1003']
+    denied = """
+import os, socket, sys
+assert os.getuid() == 1003
+a = os.stat('/run/dbus/system_bus_socket')
+assert (a.st_dev, a.st_ino) == tuple(map(int, sys.argv[2:]))
+with socket.socket(socket.AF_UNIX) as s:
+    try:
+        s.connect(sys.argv[1])
+    except PermissionError:
+        sys.exit(0)
+    sys.exit(1)
+"""
+    subprocess.run([*ordinary, *('--property=' + v for v in proxy.client_properties()),
+                    '--', '/usr/bin/python3', '-I', '-B', '-c', denied, str(bus_path),
+                    *map(str, proxy.socket_identity)], check=True, timeout=12)
+
+    DBusGMainLoop(set_as_default=True)
+    bus = dbus.bus.BusConnection(activation.unit.address)
+    lookup = dbus.bus.BusConnection(activation.unit.address)
+    require(bus.request_name(NAME, dbus.bus.NAME_FLAG_DO_NOT_QUEUE) == dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER,
+            'Activation service name is already in use')
+    seen, refused, acknowledged = [], [], []
+    unit = OuterClientUnit(activation, '/usr/bin/python3')
+    request_id = uuid.uuid4().hex
+
+    class Fixture(dbus.service.Object):
+        @dbus.service.method(NAME, in_signature='ss', out_signature='h', sender_keyword='sender')
+        def Activate(self, declaration, request, sender=None):
+            origin = WorkerOrigin(lookup, str(sender))
+            try:
+                try:
+                    peer = unit.check_sender(origin)
+                except PermissionError:
+                    observed = origin.verify()
+                    require(observed.pid != unit.identity.pid and observed.cgroup == unit.caller.cgroup,
+                            'Unexpected activation refusal')
+                    refused.append(observed.pid)
+                    raise dbus.exceptions.DBusException('Wrong process', name=NAME + '.Error.Origin')
+
+                require(peer.uid == 1003 and peer.network == outer.files.network.identity
+                        and node(f'/proc/{peer.pid}/root/run/systemd/resolve') ==
+                        node(outer.files.plan.runtime_paths[0])
+                        and node(f'/proc/{peer.pid}/root/run/dbus/system_bus_socket') == node(bus_path),
+                        'Activation caller did not originate in the outer service view')
+                seen.append(peer.pid)
+                fd = sealed_record({'caller': peer.pid, 'request': str(request)})
+                try:
+                    return dbus.types.UnixFd(fd)
+                finally:
+                    os.close(fd)
+            finally:
+                origin.close()
+
+        @dbus.service.method(NAME, in_signature='s', out_signature='', sender_keyword='sender')
+        def Cancel(self, request, sender=None):
+            origin = WorkerOrigin(lookup, str(sender))
+            try:
+                require(unit.check_sender(origin).pid == unit.identity.pid and str(request) == request_id,
+                        'Unexpected acknowledgement')
+                acknowledged.append(str(request))
+            finally:
+                origin.close()
+
+    service = Fixture(bus, PATH)
+    client = """
+import dbus, json, os, signal, subprocess, sys
+name, path, request = sys.argv[1:4]
+child = len(sys.argv) == 5
+if not child:
+    subprocess.run([sys.executable, '-I', '-B', *sys.argv, 'child'], check=True, timeout=30)
+bus = dbus.SystemBus()
+owner = bus.get_name_owner(name)
+assert bus.get_unix_user(owner) == 0
+assert not bus.name_has_owner('org.freedesktop.resolve1')
+remote = dbus.Interface(bus.get_object(owner, path, introspect=False), name)
+try:
+    fd = remote.Activate('org.example.Fixture', request, timeout=24).take()
+except dbus.exceptions.DBusException as error:
+    assert child and error.get_dbus_name() == name + '.Error.Origin', error
+    sys.exit(0)
+assert not child
+with os.fdopen(fd, 'rb') as stream:
+    assert json.load(stream) == {'caller': os.getpid(), 'request': request}
+remote.Cancel(request, timeout=24)
+signal.pause()
+"""
+    script = Path('/usr/lib/qa-outer-client.py')
+    with script.open('x') as out:
+        out.write(client)
+    script.chmod(0o644)
+    try:
+        unit.launch(('-I', '-B', str(script), NAME, PATH, request_id))
+        deadline = time.monotonic() + 40
+        while not acknowledged and not unit.process.exited(unit.pidfd) and time.monotonic() < deadline:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.01)
+        require(acknowledged == [request_id] and seen == [unit.identity.pid] and len(refused) == 1,
+                'Activation did not bind the exact client process')
+        unit.close()
+        require(not unit.cgroup_pids(), 'Client survived unit retirement')
+        print('PASS only the main client process could activate from its shared service view', flush=True)
+    finally:
+        service.remove_from_connection()
+        bus.release_name(NAME)
+        lookup.close()
+        bus.close()
+    activation.verify()
+    print('PASS direct outer caller and sealed reply isolated from the application bus', flush=True)
+
+
 def service_owner(store, channel, accounts, sessions, policy, nets):
     account = accounts.by_uid(1003)
     with RuntimeJournal() as journal, store.locked():
@@ -182,9 +312,11 @@ def service_owner(store, channel, accounts, sessions, policy, nets):
         controller, path = lease.attach(policy, nets, (('udp', target, 45678),), mark=45678)
         dns = JournalDNS.start(journal, lease, DNSSeed(None, ()), service_view='chain-applications')
         dns.start_transports()
+        dns.start_activation()
         dns.verify_transports()
         proxy = JournalHostBus.start(journal, dns)
         proxy.verify()
+        activation_probe(dns, proxy.scope)
         view = ChainDNS('workspace.test', IPv4Address('198.51.100.4'),
                         (('peer.workspace.test', IPv4Address('192.0.2.9')),))
         forwarder = JournalForwarder.start(journal, dns, view)
@@ -245,6 +377,7 @@ def prepared_child(store, channel, accounts, sessions, policy, nets):
         controller, path = lease.attach(policy, nets, (('udp', target, 45678),), mark=45678)
         dns = JournalDNS.start(journal, lease, DNSSeed(None, ()), service_view='chain-applications')
         dns.start_transports()
+        dns.start_activation()
         view = ChainDNS('workspace.test', IPv4Address('198.51.100.4'),
                         (('peer.workspace.test', IPv4Address('192.0.2.9')),))
         forwarder = JournalForwarder.start(journal, dns, view)
@@ -284,7 +417,7 @@ def check_prepared_crash(store, token):
     policy = Path('/run/systemd/system/user@1003.service.d/90-karyo-profile.conf')
     with RuntimeJournal() as journal:
         before = journal.snapshot()
-        require(before['schema'] == 28 and {'outer_dns', 'inner_dns'} <= journal.record(token).keys(),
+        require(before['schema'] == 30 and {'outer_dns', 'inner_dns', 'activation_bus'} <= journal.record(token).keys(),
                 'Missing protected session transport inventory')
         require(policy.is_file(), 'Missing protected session policy')
         registry = SessionRegistry(journal, store).restore()
@@ -336,9 +469,9 @@ def crash(store, policy, nets, owner=service_owner):
         before = journal.snapshot()
         record = journal.record(token)
         units = [record['dns']['bus'], record['dns']['resolver'], record['host_bus']['unit'],
-                 record['chain_dns']['unit']]
+                 record['chain_dns']['unit'], record['activation_bus']['unit']]
         units.extend(record[key][name] for key in ('outer_dns', 'inner_dns') for name in ('bus', 'resolver'))
-        require(before['schema'] == 28, 'Missing service recovery schema')
+        require(before['schema'] == 30, 'Missing service recovery schema')
         consumer = spawn_consumer(name)
         try:
             require(consumer.stdout.readline().strip() == b'ready', 'No application')

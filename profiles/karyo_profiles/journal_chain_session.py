@@ -32,6 +32,10 @@ def retire_child(journal, store, record, *, accounts=None, sessions=None):
         _restore_closed(network, record)
         if asdict(accounts.by_uid(account.uid)) != record['account']:
             raise JournalRetained('The chained login account changed')
+        if 'outer_client' in record:
+            from .chain_client import retire_outer
+            retire_outer(journal, lease, account, accounts)
+            record = journal.record(lease.token)
         value = record['session']
         if value['manager'] is None:
             raise JournalRetained('Missing acknowledgement of the prepared manager')

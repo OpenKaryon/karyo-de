@@ -177,7 +177,8 @@ def logout(registry):
     print('PASS active login and its manager retired through the registry', flush=True)
 
 
-def activate(registry, source, neighbor, *, inner_digest=None):
+def activate(registry, source, neighbor, *, inner_digest=None, outer_digest=None,
+             outer_id='org.example.Outer', recovery_tcp=None):
     from dataclasses import replace
     from ipaddress import IPv4Address, IPv4Network
     from karyo_profiles.chain_start import ChainLaunch
@@ -193,14 +194,17 @@ def activate(registry, source, neighbor, *, inner_digest=None):
     switcher = RuntimeSwitcher(store, registry=registry)
     caller = switcher.accounts.by_uid(source.uid)
     account = switcher.accounts.by_uid(1003)
-    policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-exit')
+    policy = ChainPolicy(outer_id, 'org.example.Inner', 'qa-exit')
     nets = ChainSubnets(*(IPv4Network(f'10.20.{n}.0/30') for n in range(1, 4)))
     view = ChainDNS('workspace.test', IPv4Address('198.51.100.4'),
                     (('peer.workspace.test', IPv4Address('192.0.2.9')),))
     plan = ChainLaunch(account, policy, nets, view, (('udp', IPv4Address('198.51.100.5'), 45678),),
                        mark=45678)
+    if recovery_tcp is not None:
+        address, port = recovery_tcp
+        plan = replace(plan, endpoints=(('tcp', IPv4Address(address), port),), mark=None)
     from native_vpn_chain_physical import selected, verify
-    plan = replace(plan, physical=selected(), inner_digest=inner_digest)
+    plan = replace(plan, physical=selected(), inner_digest=inner_digest, outer_digest=outer_digest)
     with store.locked():
         store.save_settings(account.name, DesktopSettings(
             vpn='chain', vpn_chain=policy, workstation=inner_digest is not None))
@@ -252,10 +256,11 @@ def inspect_login(child, registry):
     peer = SimpleNamespace(verify=lambda: account,
                            identity=SimpleNamespace(session=session, pid=child.graph.pid))
     # Software CPU emulation stretches each systemctl invocation. Keep
-    # every native check but budget for both full inventory passes here.
+    # the 30s per-pass limit and leave time for resolver and peer
+    # inspection between the two inventory passes.
     saved = network_info.INSPECTION_SECONDS, network_info.INVENTORY_SECONDS
     try:
-        network_info.INSPECTION_SECONDS, network_info.INVENTORY_SECONDS = 60, 30
+        network_info.INSPECTION_SECONDS, network_info.INVENTORY_SECONDS = 90, 30
         inspection = network_info.describe(peer, registry, registry.store)
     finally:
         network_info.INSPECTION_SECONDS, network_info.INVENTORY_SECONDS = saved

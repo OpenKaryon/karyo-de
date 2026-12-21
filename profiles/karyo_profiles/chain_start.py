@@ -35,6 +35,7 @@ class ChainLaunch:
     mark: int | None = None
     physical: PhysicalUnderlay | None = None
     inner_digest: str | None = None
+    outer_digest: str | None = None
 
     @property
     def transport_uid(self):
@@ -47,6 +48,9 @@ class ChainLaunch:
         if self.inner_digest is not None and (
                 not isinstance(self.inner_digest, str) or not re.fullmatch('[a-f0-9]{64}', self.inner_digest)):
             raise ValueError('Expected the installed inner service digest')
+        if self.outer_digest is not None and (
+                not isinstance(self.outer_digest, str) or not re.fullmatch('[a-f0-9]{64}', self.outer_digest)):
+            raise ValueError('Expected the installed outer package digest')
         nets = self.nets
         if (nets.direct is not None) != (self.policy.outer_loss == 'direct-inner-only'):
             raise ValueError('Service link does not match the loss policy')
@@ -100,6 +104,8 @@ def start_child(switcher, caller, source, settings, plan, reauthorize):
         dns.start_transports()
         if plan.inner_digest is not None:
             dns.start_inner(path, plan.inner_digest)
+        elif plan.outer_digest is not None:
+            dns.start_activation()
         forwarder = JournalForwarder.start(journal, dns, plan.dns)
         forwarder.publish(path)
         binding = forwarder.session_path(plan.policy)

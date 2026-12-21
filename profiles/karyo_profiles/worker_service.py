@@ -47,16 +47,23 @@ def fixed_owner(bus):
 
 
 class DesktopWorkers(dbus.service.Object):
-    def __init__(self,bus,registry):
-        fixed_owner(bus)
+    def __init__(self,bus,registry,*,outer=None,host=None):
+        self.outer = outer
+        self.host = host
+        fixed_owner(bus if outer is None else host)
         self.bus,self.registry = bus,registry
         self.requests,self.queue,self.binding = {},[],[]
-        self.name = dbus.service.BusName(NAME,bus=bus,do_not_queue=True)
+        # Each producer owns this dedicated connection. Closing it releases
+        # the name, including when a transport bus disappears during teardown.
+        if bus.request_name(NAME, dbus.bus.NAME_FLAG_DO_NOT_QUEUE) != dbus.bus.REQUEST_NAME_REPLY_PRIMARY_OWNER:
+            raise PermissionError('The desktop worker name is already in use')
+        self.closed = False
         self.owner = owner_identity(bus,uuid.uuid4().hex)
         # Synchronous credential/property reads must not share the connection
         # dispatching Activate/Cancel. A nested libdbus read can otherwise leave
         # incoming service calls queued behind the very handler doing the read.
-        self.lookup = dbus.bus.BusConnection('unix:path=/run/dbus/system_bus_socket')
+        address = 'unix:path=/run/dbus/system_bus_socket' if outer is None else outer.activation.unit.address
+        self.lookup = dbus.bus.BusConnection(address)
         daemon = dbus.Interface(self.lookup.get_object('org.freedesktop.DBus',
             '/org/freedesktop/DBus',introspect=False),'org.freedesktop.DBus')
         if str(daemon.GetId(timeout=2)) != self.owner['bus_id']:
@@ -64,11 +71,42 @@ class DesktopWorkers(dbus.service.Object):
             raise PermissionError('Worker inspection must use the same native system bus')
         self.lost = False
         self.watched = set()
-        super().__init__(self.name,PATH)
+        super().__init__(bus,PATH)
         bus.add_signal_receiver(self.name_changed,signal_name='NameOwnerChanged',
                                 dbus_interface='org.freedesktop.DBus',arg0=NAME)
-        self.authority = dbus.Interface(self.lookup.get_object('org.freedesktop.PolicyKit1',
+        authority_bus = self.lookup if outer is None else host
+        self.authority = dbus.Interface(authority_bus.get_object('org.freedesktop.PolicyKit1',
             '/org/freedesktop/PolicyKit1/Authority'),'org.freedesktop.PolicyKit1.Authority')
+
+    @classmethod
+    def for_outer(cls, registry, child, digest):
+        from .chain_client import OuterClient
+        plan = registry.chain_plans.get(child.manager.account.uid)
+        if (plan is None or plan.account != child.manager.account or plan.outer_digest != digest
+                or digest is None or registry.store.settings(plan.account.name).vpn_chain != plan.policy):
+            raise PermissionError('Missing fixed outer package selection')
+        outer = OuterClient(registry, child, digest)
+        outer.session(True)
+        outer.activation.verify()
+        host = dbus.bus.BusConnection('unix:path=/run/dbus/system_bus_socket')
+        bus = None
+        try:
+            bus = dbus.bus.BusConnection(outer.activation.unit.address)
+            service = cls(bus, registry, outer=outer, host=host)
+            outer.activation.verify()
+            if plan.mark is None and plan.inner_digest is not None:
+                from .chain_transport import ManagedTransport
+                outer.transport = ManagedTransport(outer, plan)
+                outer.transport.start()
+            outer.launch(service)
+            return service
+        except BaseException:
+            if outer.transport is not None:
+                outer.transport.close()
+            host.close()
+            if bus is not None:
+                bus.close()
+            raise
 
     def pump(self):
         context = GLib.MainContext.default()
@@ -125,16 +163,25 @@ class DesktopWorkers(dbus.service.Object):
 
     def bind(self,key,value):
         self.current(value)
-        context = WorkerContext.capture(value['origin'],self.registry)
-        record = context.scope.journal.record(context.scope.token)
-        if 'host_network_policy' not in record or 'host_bus' in record:
-            raise failure('Unsupported')
+        if self.outer is None:
+            context = WorkerContext.capture(value['origin'],self.registry)
+            record = context.scope.journal.record(context.scope.token)
+            if 'host_network_policy' not in record or 'host_bus' in record:
+                raise failure('Unsupported')
+            value['declaration'] = InstalledDeclaration.capture(value['declaration_id'])
+            subject = dbus.Struct(('system-bus-name',dbus.Dictionary({'name':dbus.String(key[0])},signature='sv')),
+                                  signature='sa{sv}')
+        else:
+            context = self.outer.context(value['origin'], value['declaration_id'])
+            value['declaration'] = self.outer.package.worker
+            process = context.verify()
+            # Unique names on the activation bus have no meaning on the host.
+            subject = dbus.Struct(('unix-process', dbus.Dictionary({
+                'pid': dbus.UInt32(process.pid), 'uid': dbus.Int32(process.uid),
+                'start-time': dbus.UInt64(process.start)}, signature='sv')), signature='sa{sv}')
         value['context'] = context
-        value['declaration'] = InstalledDeclaration.capture(value['declaration_id'])
         value['auth'] = uuid.uuid4().hex
         self.trace(value['request'],'desktop-captured',value['created'])
-        subject = dbus.Struct(('system-bus-name',dbus.Dictionary({'name':dbus.String(key[0])},signature='sv')),
-                              signature='sa{sv}')
         def checked(result):
             self.trace(value['request'],'authorization-reply',value['created'])
             value['auth'] = None
@@ -202,9 +249,24 @@ class DesktopWorkers(dbus.service.Object):
                     else:value['release'] = True
 
     def scopes(self):
+        if self.outer is not None:
+            return [self.outer]
         return list(self.registry.profiles.values())+list(self.registry.main.entries.values())
 
     def poll(self):
+        if self.outer is None:
+            for child in tuple(self.registry.profiles.values()):
+                client = child.outer_client
+                if client is None:
+                    continue
+                if client.accepting and not client.unit.process.exited(client.unit.pidfd):
+                    client.producer.poll()
+                else:
+                    with self.registry.store.locked():
+                        try:
+                            client.close()
+                        except WorkerPending:
+                            pass
         self.pump()
         with self.registry.store.locked():
             for scope in self.scopes():
@@ -214,6 +276,8 @@ class DesktopWorkers(dbus.service.Object):
                     if value['context'] is not None and value['context'].scope is scope and value['release'] and value['instance'] in scope.workers.live:
                         scope.workers.retire(value['instance'])
                 scope.workers.poll(self.owner)
+                if self.outer is not None and self.outer.transport is not None:
+                    self.outer.transport.poll()
             if self.binding:
                 key = self.binding.pop(0)
                 value = self.requests[key]
@@ -234,6 +298,10 @@ class DesktopWorkers(dbus.service.Object):
                         self.trace(value['request'],'revalidate',value['created'])
                         self.pump()
                         self.current(value)
+                        if self.outer is not None:
+                            self.outer.package.verify()
+                            self.outer.unit.check_sender(value['origin'])
+                            value['context'].verify()
                     before_commit()
                     context = value['context']
                     collection = context.scope.workers
@@ -292,6 +360,16 @@ class DesktopWorkers(dbus.service.Object):
             for connection in connections:connection.close()
 
     def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        if self.host is not None:
+            for value in self.requests.values():
+                if value['pending']:
+                    self.cancel(value)
+                value['origin'].close()
+            self.host.close()
+            self.host = None
         self.remove_from_connection()
         self.lookup.close()
         self.bus.close()

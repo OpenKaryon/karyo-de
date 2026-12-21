@@ -107,6 +107,50 @@ class InnerWatch:
         self._controller.retire()
 
 
+class OuterWatch:
+    """Hold both process lifetimes until the sole outer association retires."""
+
+    def __init__(self, controller, caller, worker):
+        controller.check_admission()
+        self._stop = threading.Event()
+        self._controller = controller
+        self._thread = threading.Thread(target=self._observe, name='outer-exit', daemon=True)
+        self._fds = []
+        self._error = None
+        try:
+            self._poll = select.poll()
+            for source in (caller, worker):
+                fd = os.dup(source)
+                self._fds.append(fd)
+                self._poll.register(fd, select.POLLIN)
+            if self._poll.poll(0):
+                raise NetworkError('Lost an outer process before handoff')
+            self._thread.start()
+        except BaseException:
+            for fd in self._fds:
+                os.close(fd)
+            controller.stop_outer()
+            raise
+
+    def _observe(self):
+        try:
+            while not self._stop.is_set() and not self._poll.poll(200):
+                pass
+        finally:
+            for fd in self._fds:
+                os.close(fd)
+            try:
+                self._controller.stop_outer()
+            except Exception as error:
+                self._error = error
+
+    def close(self):
+        self._stop.set()
+        self._thread.join(6)
+        if self._thread.is_alive() or self._error is not None:
+            raise NetworkError('Outer revocation did not complete') from self._error
+
+
 def kernel_controller(service, carrier, recovery, *, applications, inner, outer):
     """Validate all roles before writing the first default-deny table."""
     roles = (applications, inner, outer)

@@ -26,8 +26,9 @@ class Kernel:
         self.calls.append(args)
         if args[0].endswith("systemd-run"):
             name = next(a.split("=", 1)[1] for a in args if a.startswith("--unit="))
+            parent = "/user.slice/user-1002.slice/" if "--slice=user-1002.slice" in args else "/system.slice/"
             self.rows.update(LoadState="loaded", MainPID="345", InvocationID="bc"*16,
-                ControlGroup="/system.slice/"+name, Transient="yes", ActiveState="active")
+                ControlGroup=parent+name, Transient="yes", ActiveState="active")
             self.alive = True
             if self.failure:
                 raise TimeoutError("Unacknowledged native launch")
@@ -85,6 +86,32 @@ class ServicesTest(unittest.TestCase):
         unit.verify();unit.close();unit.close()
         self.assertEqual(unit.uid,1002)
         self.assertEqual(len(self.stops()),1)
+
+    def test_outer_client_requires_workspace_credentials_before_launch(self):
+        def client(uid=1002, network=(45, 70)):
+            return OwnedUnit(self.store, self.unit.spec, 'outer-client', uid, self.kernel,
+                             process=self.kernel, host_guard=lambda: None,
+                             network=network, declared_program='/usr/bin/fixture')
+        with patch('karyo_profiles.services.program_identity', return_value=(1, 2)):
+            for uid in (0, 1003):
+                with self.assertRaises(ValueError):
+                    client(uid)
+            properties = ('User=1002', 'Group=1002', 'NoNewPrivileges=yes', 'CapabilityBoundingSet=',
+                          'NetworkNamespacePath=/run/netns/' + self.unit.spec.name + '-outer')
+            with self.assertRaises(ValueError):
+                client(network=None).start(properties)
+            for changed in (('User=root', *properties[1:]), properties[:-1],
+                            (*properties[:-2], properties[-1]),
+                            (*properties, 'AmbientCapabilities=CAP_NET_ADMIN'),
+                            (*properties, 'ExecStartPre=/usr/bin/other')):
+                with self.assertRaises(ValueError):
+                    client().start(changed)
+            self.assertEqual(self.kernel.calls, [])
+            unit = client().start(properties)
+            self.assertEqual(unit.identity.cgroup, "/user.slice/user-1002.slice/" + unit.name)
+            unit.verify()
+            unit.close()
+            self.assertEqual(len(self.stops()), 1)
 
     def test_collision_is_not_started_or_stopped(self):
         self.kernel.rows["LoadState"] = "loaded"

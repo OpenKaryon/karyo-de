@@ -83,13 +83,23 @@ class Resources:
             if len(text.encode('utf-8')) > 16*1024*1024:
                 raise RuntimeError('The private resource inventory exceeds its bound')
             return json.loads(text)
-        links = decode(network._ip('-j', 'link', 'show', inside=True))
+        from .vpn_chain_uplink import TransportNetwork
+        transport = isinstance(network, TransportNetwork)
+        if transport and network.role != 'outer':
+            raise PermissionError('Workers may inspect only the outer transport')
+        def read(*args):
+            if transport:
+                from .vpn_chain_topology import _native
+                return _native(network.domain.pin, *args).decode('utf-8')
+            if args[0] == '/usr/sbin/ip':
+                return network._ip(*args[1:], inside=True)
+            return network.command.run('/usr/bin/nsenter', '--net='+network.path, '--', *args)
+        links = decode(read('/usr/sbin/ip', '-j', 'link', 'show'))
         routes, rules = {}, {}
         for family, flag in (('ipv4', '-4'), ('ipv6', '-6')):
-            routes[family] = decode(network._ip('-j', '-N', flag, 'route', 'show', 'table', 'all', inside=True))
-            rules[family] = decode(network._ip('-j', '-N', flag, 'rule', 'show', inside=True))
-        nft = decode(network.command.run('/usr/bin/nsenter', '--net='+network.path, '--',
-                                        '/usr/sbin/nft', '-j', 'list', 'tables'))
+            routes[family] = decode(read('/usr/sbin/ip', '-j', '-N', flag, 'route', 'show', 'table', 'all'))
+            rules[family] = decode(read('/usr/sbin/ip', '-j', '-N', flag, 'rule', 'show'))
+        nft = decode(read('/usr/sbin/nft', '-j', 'list', 'tables'))
         if (not isinstance(links, list) or any(not isinstance(rows, list) for rows in (*routes.values(), *rules.values()))
                 or not isinstance(nft, dict) or not isinstance(nft.get('nftables'), list)):
             raise RuntimeError('Invalid native private resource inventory')

@@ -113,8 +113,8 @@ class ChainController:
         """
         with self._lock:
             self._require_active()
-            if path != self._carrier.path:
-                raise ValueError('Obsolete exit assignment')
+            if path != self._carrier.path or self._state is OuterState.ATTACHED:
+                raise ValueError('Missing a verified path for this exit assignment')
             self._withdraw_exit()
             self._pending_exit = object()
             return self._pending_exit
@@ -222,7 +222,7 @@ class ChainController:
                 elif mode is Transport.DIRECT_INNER_ONLY and service.direct is None:
                     raise ValueError('Direct service link unavailable')
                 self._state = state
-                self._index = tunnel_index if state is OuterState.UP else None
+                self._index = tunnel_index if mode is Transport.THROUGH_OUTER else None
                 configure(path)
                 self._apply(None)
                 return path
@@ -282,6 +282,50 @@ class ChainController:
                 self._close_both()
                 raise
             return True
+
+    def renew_transport(self, path):
+        """Refresh only bootstrap and transport. Never prolong another decision."""
+        with self._lock:
+            if self._closed:
+                return False
+            self._require_active()
+            if (self._carrier.path is not path
+                    or self._state not in (OuterState.STARTING, OuterState.ATTACHED)):
+                return False
+            try:
+                self._refresh_carrier(path)
+                self._write_service(self._service.update(self._state))
+            except BaseException:
+                self._close_both()
+                raise
+            return True
+
+    def stop_outer(self, *, expected=None):
+        """Revoke both paths on loss of the client or its worker.
+
+        The outer owner may disappear on deliberate disconnect or revocation.
+        Neither is evidence for a direct transition. Keep the application
+        resolver observation and the local session usable while disconnected.
+        """
+        with self._lock:
+            if self._closed or expected is not None and self._carrier.path is not expected:
+                return
+            self._require_active()
+            if self._state is OuterState.STOPPED:
+                return
+            self._ticket = self._assignment = self._pending_exit = None
+            try:
+                path = PathGeneration(self._carrier.path.policy, Transport.BLOCKED, uuid4().hex)
+                service, batch = self._service.replace_path(path)
+                self._write_service(batch)
+                self._service = service
+                self._write_carrier(self._carrier.replace_path(path) + self._recovery.close())
+                self._carrier = replace(self._carrier, path=path)
+                self._state, self._index = OuterState.STOPPED, None
+                self._dns_revision = object()
+            except BaseException:
+                self._close_both()
+                raise
 
     def retire(self):
         """Close both paths before tearing down either namespace."""

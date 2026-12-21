@@ -28,10 +28,15 @@ class ChainDependenciesTest(unittest.TestCase):
         for observer in dns.transports.values():
             observer.services.bus, observer.services.resolver = unit(), unit()
         original = dns.inner_service.scope.unit = unit()
+        channel = dns.activation.unit = unit()
         with patch("karyo_profiles.journal_forwarder.ForwarderUnit", return_value=unit()), \
                 patch("karyo_profiles.journal_forwarder._listeners", return_value=True) as listeners:
             forwarder = start.JournalForwarder(Mock(), dns)
             self.assertTrue(forwarder._live())
+            dns.activation.unit = unit()
+            channel.closed = True
+            self.assertFalse(forwarder._live())
+            channel.closed = False
             dns.transports['outer'].services.bus.closed = True
             self.assertFalse(forwarder._live())
             dns.transports['outer'].services.bus.closed = False

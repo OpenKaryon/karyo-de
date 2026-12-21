@@ -16,6 +16,8 @@ from .storage import trusted_directory
 
 
 def runtime_paths(files,role):
+    if role == "activation":
+        return ("/run/karyo-activation-bus-" + files.plan.spec.token,)
     if role == "dns-forwarder":
         return ()
     paths=files.plan.runtime_paths
@@ -47,14 +49,15 @@ def unit_receipt(files,role,unit):
 
 def _verified_receipt(files, role, unit):
     namespace=os.stat("/proc/"+str(unit.identity.pid)+"/ns/net")
-    expected=files.network.identity if role in ("resolver", "dns-forwarder") else None
+    expected=files.network.identity if role in ("resolver", "dns-forwarder", "activation") else None
     if role=="bus":
         info=os.stat("/proc/1/ns/net");expected=(info.st_dev,info.st_ino)
     if (namespace.st_dev,namespace.st_ino)!=expected:
         raise JournalRetained("Private DNS unit network context changed")
+    gid, mode = (0, 0o700) if role == "activation" else (files.plan.gid, 0o750)
     return {"invocation":unit.identity.invocation,"pid":unit.identity.pid,"start":unit.identity.start,
         "exe":list(unit.executable),"namespace":list(expected),
-        "runtime":[runtime_identity(path,unit.uid,files.plan.gid) for path in runtime_paths(files,role)]}
+        "runtime":[runtime_identity(path,unit.uid,gid,mode=mode) for path in runtime_paths(files,role)]}
 
 
 def restore_files(network,dns,accounts):
@@ -125,7 +128,7 @@ class JournalDNS:
         self.files,self.services=files,services
         self.token=network.token
         self.transports = {}
-        self.inner_service = None
+        self.inner_service = self.activation = None
         role = getattr(files.plan, 'transport', '')
         self.key = role + '_dns' if role in ('inner', 'outer') else 'dns'
 
@@ -144,6 +147,12 @@ class JournalDNS:
         if self.inner_service is not None:
             raise JournalRetained('An inner transport is already running')
         self.inner_service = InnerService.start(self.transports['inner'], path, digest)
+        self.start_activation()
+
+    def start_activation(self):
+        from .chain_activation import ActivationBus
+        self.verify_transports()
+        self.activation = ActivationBus.start(self.transports['outer'])
 
     def verify_transports(self):
         record = self.journal.record(self.token)
@@ -163,6 +172,10 @@ class JournalDNS:
             if self.inner_service is None or self.inner_service.owner is not self.transports['inner']:
                 raise JournalRetained('Lost the captured inner transport')
             self.inner_service.verify()
+        if 'activation_bus' in record or self.activation is not None:
+            if self.activation is None or self.activation.outer is not self.transports['outer']:
+                raise JournalRetained('Missing outer activation bus')
+            self.activation.verify()
 
     def _close_transports(self):
         for role in ('inner', 'outer'):
@@ -185,6 +198,16 @@ class JournalDNS:
                     observed.close()
                 finally:
                     observed.scope.release_handles()
+            if role == 'outer' and 'activation_bus' in self.journal.record(self.token):
+                from .chain_activation import ActivationBus
+                if self.activation is not None:
+                    self.activation.release_handles()
+                    self.activation = None
+                bus = ActivationBus.restore(self.transports[role])
+                try:
+                    bus.close()
+                finally:
+                    bus.release_handles()
             self.transports[role].close()
             self.transports.pop(role).release_handles()
 
@@ -312,6 +335,8 @@ class JournalDNS:
 
     def release_handles(self):
         # Detaching observers is never permission to destroy native resources.
+        if self.activation is not None:
+            self.activation.release_handles()
         if self.inner_service is not None:
             self.inner_service.scope.release_handles()
         for scope in self.transports.values():

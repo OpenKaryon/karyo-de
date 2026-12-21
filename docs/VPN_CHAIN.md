@@ -68,6 +68,7 @@ ordinary one.
 | Observed outer state | block | direct-inner-only |
 | --- | --- | --- |
 | Starting, unknown or deliberately stopped | Closed | Closed |
+| Declared TUN attached | Inner transport only | Inner transport only |
 | Ready | Inner through outer | Inner through outer |
 | Confirmed loss after connection | Closed | Inner transport may reconnect directly |
 
@@ -570,8 +571,8 @@ Startup follows creation of both private resolver pairs and precedes
 application DNS publication and PAM. The gateway must still be in its
 original blocked generation. The daemon runs in the inner network. Its
 control socket lives under a root-only directory from the first bind.
-Applications receive no operator access. The runtime journal uses schema
-29 when this service is present. It records the declaration digest,
+Applications receive no operator access. The runtime journal requires at least
+schema 29 when this service is present. It records the declaration digest,
 state directory identity, unit, private network and socket identities.
 
 The forwarder checks the original process handles for both resolver
@@ -600,6 +601,90 @@ namespaces set `tcp_orphan_retries` to 1 at creation to bound retransmission
 for sockets whose owners have already gone. Application and upstream
 namespaces retain their ordinary settings. Cleanup still verifies that
 the captured links disappear and retains any uncertain resources.
+
+## Separate activation bus
+
+Before starting graphical consumers with an inner daemon, create an
+additional system bus in the outer network. Its socket parent is accessible
+only to root. The owner can mount that socket in the outer client unit
+alongside its captured resolver directory. Ordinary applications retain
+the filtered host proxy, their original network and their private resolver.
+Keep both transport resolver buses inaccessible to the workspace UID.
+
+Only root can own the desktop worker name. The workspace account can use
+the bus daemon and the three worker calls at their fixed object path.
+The private bus has no service activation directories. Verify the original
+process descriptor, socket and native invocation. Journal schema 30
+records this unit separately and permits recovery for teardown only.
+
+The diskless services test exercises a direct unprivileged sender and
+sealed descriptor reply with a fixture on that bus. The owner starts a
+separate unprivileged client unit and checks its main process, invocation,
+cgroup, executable and mounts around each sender observation. A subprocess
+in the same unit cannot activate on behalf of the main process. The fixture
+uses a fixed guest program and arguments chosen by the test owner. Never
+take a program or argument vector from an activation request.
+
+### Managed graphical client
+
+For a prepared child login the supervisor can supply an outer declaration
+digest. The installed file at `/usr/share/karyo/outer-clients/<id>.json`
+is owned by root with mode 0644. It has exactly four fields. Set `version`
+to 1, `id` to the selected outer service, `worker_sha256` to the digest
+of its installed desktop worker declaration and `argv` to the fixed
+absolute program and literal arguments. The worker claims one interface.
+This requires a trusted launch plan. A workspace preference alone cannot
+supply an executable or enable network access.
+
+The owner checks the active graphical login and captures its compositor
+socket before starting the client. A system-managed unit in the workspace
+account's user slice allows logind to associate the ordinary process with
+the graphical login. Authorize its verified PID, start time and UID through
+host polkit. Private bus names are local to that bus. Recheck the sender,
+package and workspace before releasing the sealed result.
+
+Journal schema 31 keeps the outer client and worker separate from ordinary
+desktop workers. After owner loss close both routes before retiring the
+recorded client and worker. Retain incomplete launches or residual network
+resources requiring recovery. Never grant a new permit from this record.
+
+A worker handoff binds process descriptors for both the calling client
+and the worker. Exit of either or an explicit release rotates the two
+permission sets to a fresh blocked generation, revokes recovery and drops
+in-flight observations. The private application resolver can still serve
+the disconnected local session. Losing a process is ambiguous and cannot
+authorize direct reconnection. A live carrier reporting a confirmed
+transport outage is a different event. A new connection must separately
+configure its route and prove its exit.
+
+Use `--worker` in the diskless test runner for a graphical session with
+a test client, native self authentication, a real tunnel and a second
+active workspace. The fixture uses a terminal authentication agent.
+It does not test a graphical password prompt or an external provider.
+
+## Managed transport bootstrap
+
+When the owner starts the declared graphical carrier with a user-bound
+recovery endpoint and a registered inner daemon, it checks the saved plan,
+current session and installed identities. It renews only the narrow recovery
+path while waiting for the authenticated worker. The original resolver
+is published again on each route transition.
+
+The owner checks the committed worker, its captured service view and
+the single declared temporary TUN twice before moving the service route.
+Both the administrative and lower-layer link states must be up. The
+attached state lets the daemon register through this specific interface.
+It has no authority to publish application exits or switch to direct
+recovery. Loss of the tunnel, caller, worker or policy closes the path.
+A confirmed healthy carrier and enforced exit membership still need
+independent evidence before applications can use the network.
+
+The refresh thread uses the current generation only. Its owner deadline
+includes suspended time. A late poll after 30 seconds cannot extend an
+expired owner deadline. The kernel retains the shorter per-permit timeout
+if the owner process disappears. Explicit shutdown joins the refresh
+thread before retiring its descriptors. The owner still needs a trusted
+source for the initial launch inventory and an installed activation path.
 
 ## Network inspection
 

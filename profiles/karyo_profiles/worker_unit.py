@@ -139,37 +139,42 @@ class DeclaredUnit(OwnedUnit):
         proof = value['native']
         obj.executable = tuple(proof['exe'])
         obj.identity = UnitIdentity(proof['invocation'],proof['pid'],'/system.slice/'+obj.name,proof['start'])
-        obj.attempted, obj.closed, obj.pidfd = True, False, None
-        from .journal_dns import process_gone
-        try:
-            if not process_gone(proof['pid'],proof['start']):
-                try:obj.pidfd = obj.process.open(proof['pid'])
-                except ProcessLookupError:pass
-                else:
-                    if obj.process.exited(obj.pidfd):
-                        obj.process.close(obj.pidfd)
-                        obj.pidfd = None
-            rows = obj.info()
-            if obj.pidfd is not None:
-                obj.verify()
-                if (node('/proc/'+str(proof['pid'])+'/ns/mnt') != tuple(value['mount'])
-                        or node('/sys/fs/cgroup'+obj.identity.cgroup) != tuple(value['cgroup'])):
-                    raise WorkerRetained('The captured worker mount/cgroup lifetime changed')
+        return restore_process(obj, proof, value['mount'], value['cgroup'])
+
+
+def restore_process(obj, proof, mount, group):
+    """Observe a recorded service for removal only, without invoking its binary."""
+    obj.attempted, obj.closed, obj.pidfd = True, False, None
+    from .journal_dns import process_gone
+    try:
+        if not process_gone(proof['pid'],proof['start']):
+            try:obj.pidfd = obj.process.open(proof['pid'])
+            except ProcessLookupError:pass
             else:
-                if rows['LoadState'] != 'not-found':
-                    if (rows['Transient'] != 'yes' or rows['InvocationID'] != proof['invocation']
-                            or rows['MainPID'] not in {'0',str(proof['pid'])}
-                            or rows['ControlGroup'] not in {'',obj.identity.cgroup}):
-                        raise WorkerRetained('The dead worker service identity changed')
-                    if (rows['ActiveState'] not in {'inactive','failed'} or rows['ControlGroup']
-                            or rows['MainPID'] != '0'):
-                        raise WorkerPending('The same worker is still completing its native stop')
-                if obj.cgroup_pids():
-                    raise WorkerRetained('The completed worker still has cgroup consumers')
-                obj.closed = True
-            return obj
-        except BaseException:
-            if obj.pidfd is not None:
-                obj.process.close(obj.pidfd)
-                obj.pidfd = None
-            raise
+                if obj.process.exited(obj.pidfd):
+                    obj.process.close(obj.pidfd)
+                    obj.pidfd = None
+        rows = obj.info()
+        if obj.pidfd is not None:
+            obj.verify()
+            if (node('/proc/'+str(proof['pid'])+'/ns/mnt') != tuple(mount)
+                    or node('/sys/fs/cgroup'+obj.identity.cgroup) != tuple(group)):
+                raise WorkerRetained('The captured worker mount/cgroup lifetime changed')
+        else:
+            if rows['LoadState'] != 'not-found':
+                if (rows['Transient'] != 'yes' or rows['InvocationID'] != proof['invocation']
+                        or rows['MainPID'] not in {'0',str(proof['pid'])}
+                        or rows['ControlGroup'] not in {'',obj.identity.cgroup}):
+                    raise WorkerRetained('The dead worker service identity changed')
+                if (rows['ActiveState'] not in {'inactive','failed'} or rows['ControlGroup']
+                        or rows['MainPID'] != '0'):
+                    raise WorkerPending('The same worker is still completing its native stop')
+            if obj.cgroup_pids():
+                raise WorkerRetained('The completed worker still has cgroup consumers')
+            obj.closed = True
+        return obj
+    except BaseException:
+        if obj.pidfd is not None:
+            obj.process.close(obj.pidfd)
+            obj.pidfd = None
+        raise

@@ -28,7 +28,7 @@ def process(value):
         raise ValueError('Invalid captured worker process')
 
 
-def origin(value, uid, namespace):
+def origin(value, uid, namespace, *, outer_token=None):
     fields = {'uid','gid','pid','start','executable','network','mount','user','cgroup','cgroup_node'}
     if not isinstance(value, dict) or set(value) != fields or value['uid'] != uid or type(value['uid']) is not int:
         raise ValueError('Invalid captured application origin')
@@ -39,6 +39,11 @@ def origin(value, uid, namespace):
         identity(value[key])
     if value['network'] != namespace:
         raise ValueError('The worker origin belongs to another desktop namespace')
+    if outer_token is not None:
+        opaque(outer_token)
+        if value['cgroup'] != f'/user.slice/user-{uid}.slice/karyo-outer-client-' + outer_token + '.service':
+            raise ValueError('The outer client belongs to another workspace')
+        return
     prefix = '/user.slice/user-'+str(uid)+'.slice/user@'+str(uid)+'.service/app.slice/'
     group = value['cgroup']
     if (not isinstance(group, str) or not group.startswith(prefix)
@@ -94,7 +99,7 @@ def source(value):
     process(value)
 
 
-def validate_worker(value, uid, gid, namespace):
+def validate_worker(value, uid, gid, namespace, *, outer_token=None):
     fields = {'version','request','source','origin','declaration','phase','files','unit','endpoint','recovery'}
     if (not isinstance(value, dict) or set(value) != fields or type(value['version']) is not int
             or value['version'] != 1 or value['phase'] is not None and not isinstance(value['phase'],str)
@@ -102,7 +107,7 @@ def validate_worker(value, uid, gid, namespace):
         raise ValueError('Invalid desktop worker receipt')
     opaque(value['request'])
     source(value['source'])
-    origin(value['origin'],uid,namespace)
+    origin(value['origin'],uid,namespace,outer_token=outer_token)
     parsed = declaration(value['declaration'])
     receipt, native = value['files'], value['unit']
     if receipt is None:

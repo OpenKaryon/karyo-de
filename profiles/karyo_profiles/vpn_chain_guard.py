@@ -126,7 +126,7 @@ class CarrierGate(_ForwardGate):
             raise ValueError('Carrier and physical links coincide')
 
     def update(self, state, path, tunnel_index):
-        if (state is not OuterState.UP or path != self.path
+        if (state not in (OuterState.ATTACHED, OuterState.UP) or path != self.path
                 or self.path.transport is not Transport.THROUGH_OUTER
                 or tunnel_index == self.physical_index):
             return self.close()

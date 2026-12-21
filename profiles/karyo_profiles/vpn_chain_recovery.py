@@ -77,7 +77,7 @@ class RecoveryGate:
         return f'flush set {TABLE} recovery\n'.encode('ascii')
 
     def update(self, state):
-        if state not in (OuterState.STARTING, OuterState.UP, OuterState.LOST):
+        if state not in (OuterState.STARTING, OuterState.ATTACHED, OuterState.UP, OuterState.LOST):
             return self.close()
         values = ', '.join(f'{proto} . {addr} . {port}' for proto, addr, port in self.endpoints)
         return self.close() + f'add element {TABLE} recovery {{ {values} }}\n'.encode('ascii')

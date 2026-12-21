@@ -155,7 +155,9 @@ def change_route(child, path, carrier, receiver):
 
 
 def verify(child, path, plan):
-    schema = 29 if plan.inner_digest is not None else 28
+    schema = 30 if plan.inner_digest is not None or plan.outer_digest is not None else 28
+    if schema == 30:
+        require(child.dns.activation is not None, 'Missing activation channel')
     require(child.journal.snapshot()['schema'] == schema, 'Transport services were not journaled')
     child.dns.verify_transports()
     for role in ('outer', 'inner'):
@@ -167,6 +169,15 @@ def verify(child, path, plan):
     with udp(PEER) as receiver, udp(uplink.domains['outer'].name) as carrier, udp(
             uplink.domains['apps'].name) as application:
         receiver.bind(TARGET)
+        if plan.mark is None:
+            # The external test supplies a user-owned TCP client. Neither
+            # this root socket nor the application can use the UDP target.
+            require(plan.transport_uid == plan.account.uid and uplink.controller.renew(path),
+                    'Expected a user-owned recovery path')
+            refused(carrier, receiver)
+            refused(application, receiver)
+            print('PASS unrelated datagrams blocked during user transport recovery', flush=True)
+            return
         carrier.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, plan.mark)
         refused(carrier, receiver)
         refused(application, receiver)

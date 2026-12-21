@@ -32,6 +32,8 @@ class JournalForwarder:
                                   for unit in (observer.services.bus, observer.services.resolver))
         if dns.inner_service is not None:
             self.dependencies += (dns.inner_service.scope.unit,)
+        if getattr(dns, 'activation', None) is not None:
+            self.dependencies += (dns.activation.unit,)
 
     def _proof(self):
         return unit_receipt(self.dns.files, 'dns-forwarder', self.unit)

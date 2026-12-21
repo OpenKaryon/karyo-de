@@ -78,10 +78,12 @@ class NativeProcess:
 
 PROGRAMS = {"dns-forwarder": "/usr/sbin/dnsmasq",
             "dns-bus": "/usr/bin/dbus-daemon",
+            "activation-bus": "/usr/bin/dbus-daemon",
             "dns-resolver": "/usr/lib/systemd/systemd-resolved",
             "network-manager": "/usr/sbin/NetworkManager",
             "tailscale": "/usr/sbin/tailscaled",
             "registered-service": None,
+            "outer-client": None,
             "host-bus": "/usr/bin/xdg-dbus-proxy"}
 PROPERTIES = frozenset(("User", "Group", "RuntimeDirectory", "RuntimeDirectoryMode",
     "NoNewPrivileges", "PrivateTmp", "NetworkNamespacePath", "Environment",
@@ -112,7 +114,7 @@ class OwnedUnit:
         if not isinstance(spec, NetworkSpec) or role not in PROGRAMS:
             raise ValueError("Invalid private service identity")
         if type(uid) is not int:raise ValueError('Invalid private service account')
-        if role == 'host-bus':valid_uid = uid == spec.uid
+        if role in ('host-bus', 'outer-client'):valid_uid = uid == spec.uid
         elif role in ('dns-resolver', 'dns-forwarder'):valid_uid = 1 <= uid <= 999
         else:valid_uid = uid == 0
         if not valid_uid:
@@ -122,7 +124,7 @@ class OwnedUnit:
             raise ValueError("Invalid private service namespace identity")
         self.store, self.spec, self.role, self.uid = store, spec, role, uid
         self.name = "karyo-" + role + "-" + spec.token + ".service"
-        if role == 'registered-service':
+        if role in ('registered-service', 'outer-client'):
             if not isinstance(declared_program, str):
                 raise ValueError('A registered service requires its fixed installed executable')
             program_identity(declared_program)
@@ -190,6 +192,12 @@ class OwnedUnit:
         if self.attempted:
             raise ServiceRetained(self)
         properties = self.properties(properties)
+        if self.role == "outer-client":
+            required = {"User=" + str(self.uid), "CapabilityBoundingSet=", "NoNewPrivileges=yes",
+                        "NetworkNamespacePath=/run/netns/" + self.spec.name + "-outer"}
+            if (not required.issubset(properties) or self.network is None
+                    or any(item.startswith(("AmbientCapabilities=", "ExecStartPre=")) for item in properties)):
+                raise ValueError("An outer client must run unprivileged in its captured network")
         if len(arguments) > 16 or any(not isinstance(arg, str) or len(arg) > 4096
                 or any(c in arg for c in "\0\r\n") for arg in arguments):
             raise ValueError("Invalid private service arguments")
@@ -199,6 +207,13 @@ class OwnedUnit:
         options = ["/usr/bin/systemd-run", "--quiet", "--collect", "--unit=" + self.name,
             "--property=Type=exec", "--property=Restart=no", "--property=KillMode=control-group",
             "--property=TimeoutStopSec=" + str(self.stop_seconds()) + "s"]
+        expected_group = "/system.slice/" + self.name
+        if self.role == "outer-client":
+            # Keep system ownership while allowing logind to associate the
+            # process with its user's active graphical login for polkit.
+            user_slice = "user-" + str(self.uid) + ".slice"
+            options.append("--slice=" + user_slice)
+            expected_group = "/user.slice/" + user_slice + "/" + self.name
         options.extend("--property=" + value for value in properties)
         self.attempted = True
         try:
@@ -207,7 +222,7 @@ class OwnedUnit:
             if (rows["Transient"] != "yes" or rows["ActiveState"] != "active"
                     or re.fullmatch("[a-f0-9]{32}", rows["InvocationID"]) is None
                     or not rows["MainPID"].isdigit() or int(rows["MainPID"]) <= 1
-                    or rows["ControlGroup"] != "/system.slice/" + self.name):
+                    or rows["ControlGroup"] != expected_group):
                 raise ServiceError("Fresh private service identity was not captured")
             pid = int(rows["MainPID"])
             self.pidfd = self.process.open(pid)

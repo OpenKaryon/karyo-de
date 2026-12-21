@@ -15,6 +15,7 @@ from .service_declaration import identifier
 
 class OuterState(Enum):
     STARTING = 'starting'
+    ATTACHED = 'attached'
     UP = 'up'
     LOST = 'lost'
     STOPPED = 'stopped'
@@ -51,7 +52,7 @@ class ChainPolicy:
         return cls(**value)
 
     def transport(self, state):
-        if state is OuterState.UP:
+        if state in (OuterState.ATTACHED, OuterState.UP):
             return Transport.THROUGH_OUTER
         # Unknown readiness, initial startup and deliberate disconnect never
         # grant direct transport. Only the owner can report an actual loss.
@@ -76,7 +77,8 @@ class PathGeneration:
             raise ValueError('Direct transport is disabled')
 
     def permits_internet(self, state, observation):
-        if (self.transport is Transport.BLOCKED or self.policy.transport(state) is not self.transport
+        if (state not in (OuterState.UP, OuterState.LOST) or self.transport is Transport.BLOCKED
+                or self.policy.transport(state) is not self.transport
                 or not isinstance(observation, ExitBinding) or observation.path != self):
             return False
         return (observation.exit_group == self.policy.exit_group

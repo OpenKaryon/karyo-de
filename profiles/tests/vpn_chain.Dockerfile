@@ -45,10 +45,14 @@ COPY --from=desktopbuild /stage/ /
 RUN karyo-session --check && ! (ldd /usr/bin/karyo-shell; ldd /usr/bin/karyo-lock) | grep 'not found'
 
 FROM ${PAYLOAD} AS image
+ARG SERVICES
+ARG LOGIN
+RUN if [ "$SERVICES" = yes ]; then extra=; if [ "$LOGIN" = yes ]; then extra="polkitd pkexec"; fi; \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -qq python3-dbus python3-gi gir1.2-glib-2.0 $extra; fi
 RUN set -eu; cd /; \
     mkdir -p run tmp proc sys dev lab; \
     { find usr usr/share run tmp proc sys dev lab -maxdepth 0 -print0; find bin sbin lib lib64 etc usr/bin usr/sbin usr/lib usr/lib64 usr/libexec \
-      usr/share/dbus-1 usr/share/karyo usr/share/fonts usr/share/fontconfig usr/share/X11 usr/share/xkeyboard-config-* usr/share/labwc usr/share/icons -xdev \
+      usr/share/dbus-1 usr/share/polkit-1 usr/share/karyo usr/share/fonts usr/share/fontconfig usr/share/X11 usr/share/xkeyboard-config-* usr/share/labwc usr/share/icons -xdev \
       ! -path 'usr/lib/firmware*' ! -path 'usr/lib/debug*' ! -path 'usr/lib/modules/*/kernel/drivers/gpu/*' ! -path 'usr/lib/modules/*/kernel/drivers/media/*' ! -path 'usr/lib/modules/*/kernel/drivers/sound/*' \
       ! -path 'etc/hosts' ! -path 'etc/hostname' ! -path 'etc/resolv.conf' -print0 2>/dev/null; } \
       | cpio --quiet --null -o -H newc > /kernel/base.cpio; du -h /kernel/base.cpio

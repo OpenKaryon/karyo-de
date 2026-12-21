@@ -10,8 +10,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from karyo_profiles.vpn_chain import ChainPolicy, ExitBinding, OuterState, PathGeneration, Transport
+from karyo_profiles.chain_transport import TransportLease, active_tun
 from karyo_profiles.vpn_chain_controller import ChainController
-from karyo_profiles.vpn_chain_kernel import InnerWatch, NetworkPin, kernel_controller
+from karyo_profiles.vpn_chain_kernel import InnerWatch, NetworkPin, OuterWatch, kernel_controller
 from karyo_profiles.vpn_chain_topology import ChainNetworks, ChainSubnets
 from karyo_profiles.networks import NetworkError
 from karyo_profiles.vpn_chain_recovery import RecoveryGate
@@ -25,6 +26,21 @@ class ChainStartupTest(unittest.TestCase):
         self.roles = ChainNetworks(*self.pins)
         self.nets = ChainSubnets(*(IPv4Network(f'192.168.{n}.0/30') for n in range(1, 4)))
         self.policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-exit')
+
+    def test_only_the_declared_attached_tun_can_receive_the_inner_service(self):
+        base = {name: {'ifindex': i} for i, name in enumerate(('lo', 'eth0', 'service'), 1)}
+        link = dict(ifindex=9, flags=['UP', 'LOWER_UP'],
+                    linkinfo=dict(info_kind='tun', info_data=dict(type='tun', persist=False)))
+        self.assertIsNone(active_tun(base, 'qa0'))
+        self.assertIsNone(active_tun(dict(base, qa0=dict(link, flags=['UP'])), 'qa0'))
+        self.assertEqual(active_tun(dict(base, qa0=link), 'qa0'), 9)
+        for override in (dict(ifindex=2), dict(master='eth0'), dict(linkinfo={}),
+                         dict(linkinfo=dict(info_kind='tun', info_data=dict(type='tap', persist=False))),
+                         dict(linkinfo=dict(info_kind='tun', info_data=dict(type='tun', persist=True)))):
+            with self.assertRaises(NetworkError):
+                active_tun(dict(base, qa0=dict(link, **override)), 'qa0')
+        with self.assertRaises(NetworkError):
+            active_tun(dict(base, qa0=link, extra=link), 'qa0')
 
     def test_require_distinct_links_and_private_point_to_point_subnets(self):
         with self.assertRaises(ValueError):
@@ -129,6 +145,85 @@ class ControllerTest(unittest.TestCase):
         self.assertTrue(self.owner.renew(path, lambda: proof))
         return b'add element inet karyo_chain permit_' in self.events[-1][1]
 
+    def test_late_poll_cannot_restart_bootstrap_after_suspend(self):
+        lease = TransportLease(self.owner, self.path).start()
+        try:
+            with patch('karyo_profiles.chain_transport.time.clock_gettime', return_value=lease.until + 1):
+                self.assertFalse(lease.touch())
+                with self.assertRaises(NetworkError):
+                    lease.attach(lambda path: None, 8)
+            self.assertFalse(lease.touch())
+        finally:
+            lease.close()
+        self.assertFalse(self.owner.renew_transport(self.path))
+
+    def test_normal_retirement_is_not_a_renewal_failure(self):
+        lease = TransportLease(self.owner, self.path).start()
+        try:
+            self.owner.retire()
+            self.assertFalse(self.owner.renew_transport(self.path))
+            lease.thread.join(3)
+            self.assertFalse(lease.thread.is_alive())
+        finally:
+            lease.close()
+
+    def test_silent_owner_stops_refreshing_an_attached_service(self):
+        lease = TransportLease(self.owner, self.path).start()
+        try:
+            active = lease.attach(lambda path: None, 8)
+            self.assertTrue(self.owner.renew_transport(active))
+            lease.until = 0
+            lease.thread.join(3)
+            self.assertFalse(lease.thread.is_alive())
+            self.assertFalse(self.owner.renew_transport(active))
+            self.assertFalse(self.owner.renew(active))
+        finally:
+            lease.close()
+
+    def test_release_cannot_close_a_new_authorization_with_a_stale_lease(self):
+        lease = TransportLease(self.owner, self.path).start()
+        try:
+            attached = lease.attach(lambda path: None, 8)
+            verified = self.change(attached, OuterState.UP)
+            proof = self.publish(verified)
+        finally:
+            lease.close()
+        self.assertTrue(self.grants(verified, proof))
+
+    def test_stale_lease_start_does_not_close_the_current_transport(self):
+        attached = self.change(self.path, OuterState.ATTACHED)
+        with self.assertRaises(NetworkError):
+            TransportLease(self.owner, self.path).start()
+        self.assertTrue(self.owner.renew_transport(attached))
+
+    def test_attached_tunnel_can_only_bootstrap_the_inner_service(self):
+        self.assertTrue(self.owner.renew_transport(self.path))
+        path = self.change(self.path, OuterState.ATTACHED)
+        self.assertFalse(self.owner.renew_transport(self.path))
+        self.events.clear()
+        self.assertTrue(self.owner.renew_transport(path))
+        self.assertIn(b'add element inet karyo_chain permit_', self.events[0][1])
+        self.assertIn(b'add element inet karyo_chain transport_', self.events[-1][1])
+        self.assertNotIn(b'add element inet karyo_chain permit_', self.events[-1][1])
+        with self.assertRaises(ValueError):
+            self.publish(path)
+        # A disappearing device cannot grant direct access even when the
+        # policy permits recovery after a confirmed carrier outage.
+        lost = self.change(path, OuterState.LOST)
+        self.assertIs(lost.transport, Transport.BLOCKED)
+        self.assertFalse(self.owner.renew_transport(lost))
+
+    def test_stale_transport_cannot_revoke_or_extend_verified_exit(self):
+        attached = self.change(self.path, OuterState.ATTACHED)
+        verified = self.change(attached, OuterState.UP)
+        proof = self.publish(verified)
+        self.events.clear()
+        self.owner.stop_outer(expected=attached)
+        for old in (attached, verified):
+            self.assertFalse(self.owner.renew_transport(old))
+        self.assertEqual(self.events, [])
+        self.assertTrue(self.grants(verified, proof))
+
     def test_inner_process_exit_during_a_live_sample_retires_both_gates(self):
         with subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE) as child:
             fd = os.pidfd_open(child.pid)
@@ -163,6 +258,77 @@ class ControllerTest(unittest.TestCase):
             finally:
                 watch.close()
             self.assertEqual(len(self.events), 2)
+
+    def test_outer_process_loss_revokes_both_paths_without_authorizing_direct(self):
+        for caller_exits in (True, False):
+            with self.subTest(caller_exits=caller_exits), subprocess.Popen(
+                    [sys.executable, '-c', 'input()'], stdin=subprocess.PIPE) as child:
+                child_fd = os.pidfd_open(child.pid)
+                other_fd = os.pidfd_open(os.getpid())
+                try:
+                    watch = OuterWatch(self.owner, child_fd, other_fd) if caller_exits else OuterWatch(
+                        self.owner, other_fd, child_fd)
+                finally:
+                    os.close(child_fd)
+                    os.close(other_fd)
+                try:
+                    path = self.change(self.path, OuterState.UP)
+                    if not caller_exits:
+                        path = self.change(path, OuterState.LOST)
+                    def dns():
+                        return True
+                    self.owner.application_dns(path, dns)
+                    proof = self.publish(path)
+                    self.assertTrue(self.grants(path, proof))
+                    self.events.clear()
+
+                    def delayed():
+                        child.kill()
+                        child.wait(3)
+                        watch._thread.join(3)
+                        self.assertFalse(watch._thread.is_alive())
+                        return proof
+
+                    self.assertFalse(self.owner.renew(path, delayed))
+                    self.assertEqual([hop for hop, _ in self.events], ['service', 'carrier'])
+                    self.assertTrue(all(b'add element' not in batch for _, batch in self.events))
+                    self.assertIn(b'flush set inet karyo_chain recovery', self.events[1][1])
+                    self.path, _ = self.owner.session_path(self.policy, dns)
+                    self.assertIs(self.path.transport, Transport.BLOCKED)
+                    self.assertFalse(self.owner.renew(path))
+                    self.path = self.change(self.path, OuterState.LOST)
+                    self.assertIs(self.path.transport, Transport.BLOCKED)
+                finally:
+                    watch.close()
+
+    def test_outer_stop_during_startup_revokes_recovery_and_stale_assignments(self):
+        def current():
+            return True
+        self.owner.application_dns(self.path, current)
+        self.assertTrue(self.owner.renew(self.path))
+        self.events.clear()
+        self.owner.stop_outer()
+        self.assertIn(b'flush set inet karyo_chain recovery', self.events[-1][1])
+        self.assertFalse(self.owner.renew(self.path))
+        stopped, _ = self.owner.session_path(self.policy, current)
+        self.assertIs(stopped.transport, Transport.BLOCKED)
+        self.assertNotEqual(stopped, self.path)
+        self.owner.stop_outer()
+        self.assertEqual(len(self.events), 2)
+        restarted = self.change(stopped, OuterState.STARTING)
+        self.assertTrue(self.owner.renew(restarted))
+
+    def test_failed_outer_withdrawal_cannot_reopen_the_previous_route(self):
+        live = self.change(self.path, OuterState.UP)
+        proof = self.publish(live)
+        self.assertTrue(self.grants(live, proof))
+        self.fail_once = 'carrier'
+        with self.assertRaises(OSError):
+            self.owner.stop_outer()
+        with self.assertRaises(RuntimeError):
+            self.owner.renew(live, lambda: proof)
+        with self.assertRaises(RuntimeError):
+            self.owner.stop_outer()
 
     def test_release_joins_inner_observer_without_stopping_the_daemon(self):
         fd = os.pidfd_open(os.getpid())
@@ -539,7 +705,8 @@ class VPNChainTest(unittest.TestCase):
 
     def test_strict_by_default(self):
         for state in (*OuterState, None, 'up'):
-            expected = Transport.THROUGH_OUTER if state is OuterState.UP else Transport.BLOCKED
+            expected = (Transport.THROUGH_OUTER if state in (OuterState.ATTACHED, OuterState.UP)
+                        else Transport.BLOCKED)
             self.assertIs(self.strict.transport(state), expected)
             self.assertEqual(self.path.permits_internet(state, self.proof), state is OuterState.UP)
         with self.assertRaises(ValueError):

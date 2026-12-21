@@ -195,6 +195,7 @@ class JournalSession:
         self.closed = False
         from .worker_collection import WorkerCollection
         self.workers = WorkerCollection(self).restore()
+        self.outer_client = None
 
     def update(self,**values):
         before=self.journal.record(self.token)
@@ -339,6 +340,8 @@ class JournalSession:
         if self.closed:return
         if self.chain_forwarder is not None:
             self.network.network.retire()
+            if self.outer_client is not None:
+                self.outer_client.close()
         from .host_network_policy import retire_host_network_policy
         if 'session' not in self.journal.record(self.token):
             retire_host_network_policy(self.journal,self.network.network,
@@ -367,6 +370,8 @@ class JournalSession:
         self.closed = True
 
     def release_handles(self):
+        if self.outer_client is not None:
+            self.outer_client.release_handles()
         self.workers.release_handles()
         if self.chain_forwarder is not None:
             self.chain_forwarder.release_handles()

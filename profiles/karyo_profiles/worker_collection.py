@@ -3,13 +3,11 @@
 from dataclasses import asdict
 import os
 import json
-from pathlib import Path
 import select
 import time
 from types import SimpleNamespace
 import uuid
 
-from .journal import JournalRetained
 from .worker_control import WorkerControl
 from .worker_declaration import InstalledDeclaration
 from .worker_errors import WorkerPending, WorkerRetained
@@ -33,41 +31,43 @@ class RecoveryContext:
 
 
 class WorkerCollection:
+    key = 'workers'
+
     def __init__(self,scope):
         self.scope,self.journal = scope,scope.journal
         self.live = {}
         self.notify = self.owner = None
 
     def record(self,instance):
-        return self.journal.record(self.scope.token)['workers'][instance]
+        return self.journal.record(self.scope.token)[self.key][instance]
 
     def change(self,instance,**fields):
         before = self.journal.record(self.scope.token)
-        workers = dict(before.get('workers',{}))
+        workers = dict(before.get(self.key,{}))
         workers[instance] = dict(workers[instance],**fields)
-        self.journal.change(before,dict(before,workers=workers))
+        self.journal.change(before,{**before,self.key:workers})
 
     def add(self,instance,value):
         before = self.journal.record(self.scope.token)
-        workers = dict(before.get('workers',{}))
+        workers = dict(before.get(self.key,{}))
         if instance in workers or len(workers) >= 16:
             raise WorkerRetained('The desktop worker collection is occupied')
         workers[instance] = value
-        self.journal.change(before,dict(before,workers=workers))
+        self.journal.change(before,{**before,self.key:workers})
 
     def forget(self,instance):
         before = self.journal.record(self.scope.token)
-        workers = dict(before['workers'])
+        workers = dict(before[self.key])
         del workers[instance]
         after = dict(before)
-        if workers:after['workers'] = workers
-        else:after.pop('workers')
+        if workers:after[self.key] = workers
+        else:after.pop(self.key)
         self.journal.change(before,after)
         item = self.live.pop(instance)
         self.handles(item)
 
     def restore(self):
-        for instance,value in self.journal.record(self.scope.token).get('workers',{}).items():
+        for instance,value in self.journal.record(self.scope.token).get(self.key,{}).items():
             installed = InstalledDeclaration.from_receipt(value['declaration'])
             if value['files'] is None or value['unit'] is None and value['phase'] not in REMOVING:
                 raise WorkerRetained('An unacknowledged worker preparation needs review')
@@ -88,6 +88,9 @@ class WorkerCollection:
                 # bus/epoch loss. Retire known objects; never republish them.
                 self.retire(instance)
         return self
+
+    def occupied(self):
+        return bool(set(self.scope.network.network._inventory(inside=True)) - {'lo', 'eth0'})
 
     def start(self,context,installed,owner,request,*,before_commit,progress=None):
         progress = (lambda unused:None) if progress is None else progress
@@ -126,7 +129,7 @@ class WorkerCollection:
                 return instance,descriptor
         if installed.declaration.resources.interfaces:
             if (any(item.declaration.declaration.resources.interfaces for item in self.live.values())
-                    or set(self.scope.network.network._inventory(inside=True))-{'lo','eth0'}):
+                    or self.occupied()):
                 raise WorkerPending('A VPN already uses this desktop network')
         for item in self.live.values():
             if installed.declaration.resources.conflicts(item.declaration.declaration.resources):

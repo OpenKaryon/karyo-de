@@ -116,6 +116,31 @@ class JournalChainTest(JournalFixture, unittest.TestCase):
         self.reopen()
         return current, active
 
+    def test_activation_bus_is_distinct_from_the_transport_resolvers(self):
+        from test_journal_dns import proof
+        _, active = self.stage_transports()
+        unit = dict(proof(), namespace=PROOF['domains']['outer'], pid=991, runtime=[[45, 55]])
+        bus = dict(pending=None, unit=unit, socket=[45, 56])
+        pending = dict(active, activation_bus=dict(pending='start', unit=None, socket=None))
+        running = dict(active, activation_bus=bus)
+        self.journal.change(active, pending)
+        self.journal.change(pending, running)
+        self.reopen()
+        data = self.journal.snapshot()
+        self.assertEqual(data['schema'], 30)
+        with self.assertRaises(ValueError):
+            self.journal.validate(dict(data, schema=29))
+        for changed in (dict(bus, pending='start'), dict(bus, socket=None),
+                        dict(bus, socket=unit['runtime'][0]),
+                        dict(bus, unit=dict(unit, namespace=PROOF['domains']['inner'])),
+                        dict(bus, unit=dict(unit, pid=active['outer_dns']['resolver']['pid'])),
+                        dict(bus, unit=dict(unit, runtime=active['inner_dns']['bus']['runtime']))):
+            with self.assertRaises(ValueError):
+                self.journal.change(running, dict(running, activation_bus=changed))
+        closing = dict(active, activation_bus=dict(bus, pending='stop'))
+        self.journal.change(running, closing)
+        self.journal.change(closing, active)
+
     def test_inner_service_requires_its_own_resolver_and_closed_control_plane(self):
         from test_journal_dns import proof
         current, active = self.stage_transports()

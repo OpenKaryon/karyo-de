@@ -111,12 +111,12 @@ def login_inputs(archive, desktop):
     archive.add(HERE / 'native_vpn_chain_services.py', arcname='lab/native_vpn_chain_services.py')
 
 
-def inputs(services=False, *, login=False, crash=False, desktop=False):
+def inputs(services=False, *, login=False, crash=False, desktop=False, worker=False):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode='w') as archive:
         data = (SYSTEM_INIT if services else INIT).encode('ascii')
         if services:
-            data = data.replace(b'TimeoutStartSec=180', b'TimeoutStartSec=310')
+            data = data.replace(b'TimeoutStartSec=180', b'TimeoutStartSec=470' if worker else b'TimeoutStartSec=310')
         init = tarfile.TarInfo('init')
         init.size = len(data)
         archive.addfile(init, io.BytesIO(data))
@@ -125,6 +125,13 @@ def inputs(services=False, *, login=False, crash=False, desktop=False):
             if desktop:
                 script_text = GUEST.replace('python3 -B main.py', 'python3 -B main.py --desktop').replace(
                     'journalctl --no-pager -n 12', 'journalctl --no-pager -n 28\n    journalctl --no-pager -u qa-origin.service -n 12\n    tail -n 25 /home/qa*/.local/state/karyo/session.log')
+            if worker:
+                archive.add(HERE / 'native_worker_fixture.py', arcname='lab/tests/native_worker_fixture.py')
+                archive.add(HERE / 'native_chain_worker.py', arcname='lab/native_chain_worker.py')
+                archive.add(HERE.parent / 'org.karyo.desktops.policy.in', arcname='lab/policy.in')
+                runner = ('systemd-run --quiet --collect --wait --pipe --unit=karyo-profile-host.service '
+                          '--working-directory=/lab /usr/bin/python3 -B native_chain_worker.py --desktop')
+                script_text = GUEST.replace('python3 -B main.py', runner)
             data = script_text.encode('ascii')
             script = tarfile.TarInfo('lab/guest.sh')
             script.size = len(data)
@@ -193,7 +200,10 @@ def main():
     parser.add_argument('--crash', action='store_true', help='Lose the login controller before seat activation')
     parser.add_argument('--desktop', action='store_true', help='Activate the compositor and launch from Start')
     parser.add_argument('--uplink', action='store_true', help='Connect two guest NICs to a private QEMU hub')
+    parser.add_argument('--worker', action='store_true', help='Exercise outer activation with native polkit')
     args = parser.parse_args()
+    if args.worker:
+        args.desktop = args.uplink = True
     if args.uplink and not args.desktop:
         parser.error('The private hub requires --desktop')
     if args.desktop:
@@ -209,10 +219,16 @@ def main():
     if args.build:
         build(args.dist, tag, services, args.login, args.desktop)
     command = guest_command(tag, services=services, login=args.login, desktop=args.desktop, uplink=args.uplink)
-    payload = inputs(services, login=args.login, crash=args.crash, desktop=args.desktop)
-    result = subprocess.run(command, input=payload, stdout=subprocess.PIPE, timeout=410 if services else 265)
+    payload = inputs(services, login=args.login, crash=args.crash, desktop=args.desktop, worker=args.worker)
+    if args.worker:
+        command[-1] = command[-1].replace('timeout 385', 'timeout 535')
+    result = subprocess.run(command, input=payload, stdout=subprocess.PIPE, timeout=565 if args.worker else 410 if services else 265)
     lines = result.stdout.decode('utf-8', 'replace').replace('\r', '').splitlines()
     print('\n'.join(lines))
+    if args.worker and ('PASS outer activation with self authorization, TUN and retirement' not in lines
+                        or 'PASS native password prompt answered in disposable guest' not in lines
+                        or any('Exception ignored in:' in line for line in lines)):
+        raise SystemExit('Missing native outer worker evidence')
     if args.login:
         required = ('PASS timed-out PAM login and its manager retired after owner loss' if args.crash
                     else 'PASS natural manager exit and cleanup after inactive PAM login')
@@ -229,6 +245,8 @@ def main():
         if required not in lines:
             raise SystemExit('Missing requested PAM lifetime observation')
     if args.services and ('PASS independent transport resolver updates, private buses and application view' not in lines
+                          or 'PASS direct outer caller and sealed reply isolated from the application bus' not in lines
+                          or 'PASS only the main client process could activate from its shared service view' not in lines
                           or 'PASS both transport resolvers and buses survived quarantine and retired' not in lines
                           or 'PASS both transport views retired after application logout' not in lines):
         raise SystemExit('Missing transport resolver observation')
