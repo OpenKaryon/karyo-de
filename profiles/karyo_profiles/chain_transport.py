@@ -94,9 +94,9 @@ class TransportLease:
                     elif (self.path.transport is Transport.DIRECT_INNER_ONLY
                           and self.until - boot_time() <= WRITE_MARGIN):
                         continue
-                    elif not self.controller.renew(self.path):
-                        # No exit evidence comes from the outer client. This
-                        # withdrawal also clears any pending exit assignment.
+                    elif not self.controller.refresh_links(self.path):
+                        # Carrier health cannot create, renew or cancel a
+                        # separate exit observation on the same path.
                         break
         except Exception as exc:
             self.error = exc

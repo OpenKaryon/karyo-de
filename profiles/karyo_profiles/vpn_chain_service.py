@@ -85,19 +85,29 @@ class ServiceGate:
     def close(self):
         return self.applications.close() + f'flush set {TABLE} {self.permit}\n'.encode('ascii')
 
-    def update(self, state: OuterState, binding: ExitBinding | None = None):
-        """One transaction. Transport may bootstrap before an exit is ready."""
+    def transport(self, state: OuterState):
+        """Refresh only the local daemon. Leave the forwarding set untouched."""
+        closed = f'flush set {TABLE} {self.permit}\n'.encode('ascii')
         path = self.applications.path
         if path.policy.transport(state) is not path.transport or path.transport is Transport.BLOCKED:
-            return self.close()
+            return closed
         link = self.carrier if path.transport is Transport.THROUGH_OUTER else self.direct
         if link is None:
-            return self.close()
+            return closed
+        return closed + (
+            f'add element {TABLE} {self.permit} {{ {link.index} . {link.address} }}\n'
+        ).encode('ascii')
+
+    def forwarding(self, state: OuterState, binding: ExitBinding | None):
+        """Refresh only the application set. Never rearm a transport link."""
+        if self.applications.path.transport is Transport.DIRECT_INNER_ONLY and self.direct is None:
+            return self.applications.close()
         if isinstance(binding, ExitBinding) and (
                 binding.tunnel_index == self.carrier.index
                 or self.direct is not None and binding.tunnel_index == self.direct.index):
             binding = None
-        return self.applications.update(state, binding) + (
-            f'flush set {TABLE} {self.permit}\n'
-            f'add element {TABLE} {self.permit} {{ {link.index} . {link.address} }}\n'
-        ).encode('ascii')
+        return self.applications.update(state, binding)
+
+    def update(self, state: OuterState, binding: ExitBinding | None = None):
+        """One transaction. Transport may bootstrap before an exit is ready."""
+        return self.forwarding(state, binding) + self.transport(state)

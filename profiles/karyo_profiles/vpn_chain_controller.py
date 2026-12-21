@@ -237,9 +237,25 @@ class ChainController:
         transition invalidates every earlier callback, including on the
         same path. Slow observations cannot extend a kernel permit.
         """
+        return self._renew(path, observe, None)
+
+    def renew_exit(self, path, assignment, observe):
+        """Sample a current exclusive assignment without extending service access.
+
+        A managed session needs its own live DNS probe. Only the trusted
+        inventory owner can supply the assignment and the local observer.
+        """
+        if assignment is None or not callable(observe):
+            raise ValueError('Missing exit authorization or observation')
+        return self._renew(path, observe, assignment)
+
+    def _renew(self, path, observe, expected):
         with self._lock:
             self._require_active()
             if path != self._carrier.path:
+                return False
+            if expected is not None and (expected is not self._assignment or not self._dns_required
+                                         or self._dns_probe is None):
                 return False
             if observe is None:
                 # A withdrawal must commit before another sampler can start.
@@ -277,7 +293,28 @@ class ChainController:
                     raise TimeoutError('Expired gateway observation')
                 if not path.permits_internet(self._state, binding):
                     self._assignment = binding = None
+                if expected is not None:
+                    self._write_service(self._service.forwarding(self._state, binding))
+                    if _now() >= deadline:
+                        raise TimeoutError('Expired forwarding update')
+                    return binding is not None
                 self._apply(binding, deadline)
+            except BaseException:
+                self._close_both()
+                raise
+            return True
+
+    def refresh_links(self, path):
+        """Keep the live service route without touching an independent exit lease."""
+        with self._lock:
+            if self._closed:
+                return False
+            self._require_active()
+            if self._carrier.path is not path or self._state not in (OuterState.UP, OuterState.LOST):
+                return False
+            try:
+                self._write_service(self._service.transport(self._state))
+                self._refresh_carrier(path)
             except BaseException:
                 self._close_both()
                 raise

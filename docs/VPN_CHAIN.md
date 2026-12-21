@@ -177,13 +177,25 @@ passed.
 3. On each renewal, observe the actual service and supply an `ExitBinding`
    referencing that exact assignment object. A peer switch within the same
    published set is permitted. A different interface or an unlisted peer
-   invalidates the assignment. A successful renewal call can mean the
-   controller applied a closed policy.
+   invalidates the assignment. For a managed carrier use
+   `renew_exit(path, assignment, observe)`. It requires the current private
+   resolver and returns true only after applying a valid forwarding permit.
+   The combined `renew(path, observe)` operation for a single owner can
+   also return true after applying a closed policy.
 4. Repeat discovery after any withdrawal, transport transition, change
    to the DNS observer or failed readiness check. Pending discoveries and
    old observations cannot restore a revoked assignment, even when the
    group, interface and peers are unchanged. Keep both tickets and
    assignments in the owner process only.
+
+The managed carrier uses `refresh_links(path)` for the two service links.
+It never refreshes an application permit, cancels discovery or invalidates
+an outstanding observation. Conversely, an exit observation only updates
+the application forwarding set. It cannot extend direct recovery. An
+expired set stops matching even if the other owner is healthy. Every
+transport transition still replaces both sets before changing routes.
+An installed workspace without an exclusive assignment authority retains
+the closed policy.
 
 ## Cold startup
 
@@ -801,8 +813,8 @@ path must arrive less than four seconds after sending and expire eight
 seconds after sending, including suspend time. Expiry closes the path
 even if the desktop owner is polling normally. Repeated observations of
 the same phase cannot rotate routes or enable applications. Application
-internet remains blocked until an independent exit membership check is
-implemented for this managed path.
+internet remains blocked unless an independent owner can enforce exclusive
+membership and keep supplying current observations for this path.
 
 The refresh thread uses the current generation only. Its owner deadline
 includes suspended time. A late poll after 30 seconds cannot extend an

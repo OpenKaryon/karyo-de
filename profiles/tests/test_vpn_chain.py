@@ -280,6 +280,71 @@ class ControllerTest(unittest.TestCase):
         self.assertIs(carrier.lease.report(lambda path: None, 8, OuterState.UP, 1, 100000000).transport,
                       Transport.THROUGH_OUTER)
 
+    def test_managed_heartbeats_do_not_touch_application_sets(self):
+        path = self.change(self.path, OuterState.UP)
+        self.owner.application_dns(path, lambda: True)
+        ticket = self.owner.begin_exit_change(path)
+        self.events.clear()
+        self.assertTrue(self.owner.refresh_links(path))
+        assignment = self.owner.publish_exits(path, ticket, group='qa-group',
+                                               members=frozenset({'test-member'}), tunnel_index=9)
+        proof = ExitBinding(path, 'qa-group', 'test-member', True, True, True, True, 9, assignment)
+
+        def sample():
+            self.assertTrue(self.owner.refresh_links(path))
+            return proof
+
+        self.assertTrue(self.owner.renew_exit(path, assignment, sample))
+        self.assertTrue(self.owner.refresh_links(path))
+        service = [data for role, data in self.events if role == 'service']
+        self.assertEqual(len(service), 4)
+        for data in (service[0], service[1], service[3]):
+            self.assertNotIn(b'permit_', data)
+            self.assertIn(b'add element inet karyo_chain transport_', data)
+        self.assertIn(b'add element inet karyo_chain permit_', service[2])
+        self.assertNotIn(b'transport_', service[2])
+
+    def test_managed_observation_needs_current_dns_and_membership(self):
+        path = self.change(self.path, OuterState.UP)
+        proof = self.publish(path)
+        self.assertFalse(self.owner.renew_exit(path, proof.assignment, self.fail))
+        probe = Mock(return_value=True)
+        self.owner.application_dns(path, probe)
+        first = self.publish(path)
+        second = self.publish(path)
+        self.assertFalse(self.owner.renew_exit(path, first.assignment, self.fail))
+        self.assertTrue(self.owner.renew_exit(path, second.assignment, lambda: second))
+        probe.return_value = False
+        self.assertFalse(self.owner.renew_exit(path, second.assignment, lambda: second))
+        self.assertNotIn(b'add element', self.events[-1][1])
+        self.assertFalse(self.owner.renew_exit(path, second.assignment, self.fail))
+        self.assertTrue(self.owner.refresh_links(path))
+
+    def test_late_exit_cannot_restart_a_replaced_or_closed_service(self):
+        path = self.change(self.path, OuterState.UP)
+        self.owner.application_dns(path, lambda: True)
+        proof = self.publish(path)
+
+        def sample():
+            nonlocal lost
+            lost = self.change(path, OuterState.LOST)
+            return proof
+
+        lost = None
+        self.assertFalse(self.owner.renew_exit(path, proof.assignment, sample))
+        self.assertFalse(self.owner.refresh_links(path))
+        self.assertTrue(self.owner.refresh_links(lost))
+        self.assertFalse(self.owner.renew_exit(lost, proof.assignment, self.fail))
+        self.owner.application_dns(lost, lambda: True)
+        new = self.publish(lost)
+        self.events.clear()
+        self.assertTrue(self.owner.renew_exit(lost, new.assignment, lambda: new))
+        self.assertEqual(len(self.events), 1)
+        self.assertNotIn(b'transport_', self.events[0][1])
+        self.owner.stop_outer(expected=lost)
+        self.assertFalse(self.owner.refresh_links(lost))
+        self.assertFalse(self.owner.renew_exit(lost, new.assignment, self.fail))
+
     def test_attached_tunnel_can_only_bootstrap_the_inner_service(self):
         self.assertTrue(self.owner.renew_transport(self.path))
         path = self.change(self.path, OuterState.ATTACHED)
