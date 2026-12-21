@@ -116,6 +116,30 @@ class DNSTest(unittest.TestCase):
             self.assertIn(value, options)
         self.assertNotIn(b"NetworkManager", scoped.files()["bus.conf"])
 
+    def test_private_transport_resolvers_have_distinct_service_only_views(self):
+        def scoped(role, seed=DNSSeed(None, ())):
+            return ResolverPlan(SPEC, seed, 1001, 990, "/run/karyo/test", "chain-" + role)
+
+        plans = [scoped(role) for role in ("outer", "inner", "applications")]
+        self.assertEqual(len({p.bus_address for p in plans}), 3)
+        self.assertEqual(len({r for p in plans for r in p.runtime_paths}), 9)
+        for role, plan in zip(("outer", "inner"), plans):
+            self.assertEqual(plan.namespace_path, "/run/netns/" + SPEC.name + "-" + role)
+            self.assertIn("NetworkNamespacePath=" + plan.namespace_path, plan.resolver_properties())
+            self.assertTrue(plan.runtime_paths[0].startswith("/run/karyo/transport-dns/"))
+            self.assertNotIn(b'1001', plan.files()['bus.conf'].split(b'</listen>')[-1])
+            root = ET.fromstring(plan.files()["bus.conf"])
+            self.assertEqual([x.get("user") for x in root.findall("./policy/allow[@user]")], ["root", "990"])
+            lines = plan.files()['resolved.conf'].decode().splitlines()
+            for field in ('DNS', 'FallbackDNS', 'Domains'):
+                self.assertEqual([v for v in lines if v.startswith(field + '=')], [field + '='])
+            with self.assertRaises(NetworkError):
+                scoped(role, SEED)
+            with self.assertRaises(NetworkError):
+                plan.client_properties()
+            with self.assertRaises(NetworkError):
+                ResolverFiles(SimpleNamespace(spec=SPEC), plan.seed, service_view=plan.service_view)
+
     def test_plain_network_cannot_request_application_role(self):
         with self.assertRaises(NetworkError):
             ResolverFiles(SimpleNamespace(spec=SPEC), DNSSeed(None, ()), service_view="chain-applications")

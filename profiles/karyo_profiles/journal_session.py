@@ -128,6 +128,7 @@ def _consumer_network(scope):
             or scope.host_bus is None or scope.host_bus.dns is not scope.dns
             or scope.host_bus.scope.unit.closed):
         raise JournalRetained('Missing application network services')
+    scope.dns.verify_transports()
     forwarder.verify()
     return target, forwarder
 
@@ -227,6 +228,7 @@ class JournalSession:
                     or chain_forwarder.journal is not journal or chain_forwarder.dns is not dns
                     or 'entry' in record or 'host_bus' in record):
                 raise JournalRetained('A chained child needs its own DNS and a fresh filtered proxy')
+            dns.verify_transports()
             chain_forwarder.verify()
         elif chain_forwarder is not None or isinstance(dns.network, JournalChainNetwork):
             raise JournalRetained('Unexpected gateway on an ordinary child')

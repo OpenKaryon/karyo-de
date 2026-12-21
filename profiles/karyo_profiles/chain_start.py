@@ -92,6 +92,7 @@ def start_child(switcher, caller, source, settings, plan, reauthorize):
                                uid=plan.transport_uid, mark=plan.mark)
         dns = JournalDNS.start(journal, lease, DNSSeed(None, ()), accounts=switcher.accounts,
                                service_view='chain-applications')
+        dns.start_transports()
         forwarder = JournalForwarder.start(journal, dns, plan.dns)
         forwarder.publish(path)
         binding = forwarder.session_path(plan.policy)

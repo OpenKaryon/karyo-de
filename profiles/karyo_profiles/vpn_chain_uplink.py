@@ -203,6 +203,50 @@ def _application_pair(roles):
     return local, peer
 
 
+class TransportNetwork:
+    """Borrow exactly one non-application role for an owned transport service."""
+
+    def __init__(self, owner, role, *, draining=False):
+        if (not isinstance(owner, ChainUplink) or role not in ('outer', 'inner')
+                or owner.roles is None or role not in owner.domains):
+            raise NetworkError('Missing transport network')
+        self.owner, self.role = owner, role
+        self.domain = owner.domains[role]
+        self.store, self.spec, self.command = owner.store, owner.spec, owner.command
+        self.name, self.path = self.domain.name, self.domain.path
+        self.identity = self.domain.pin.identity
+        if draining:
+            if not owner.retired or owner.controller is not None:
+                raise NetworkError('Transport recovery requires a quarantined uplink')
+            self.verify()
+        else:
+            self.check_admission()
+
+    def verify(self):
+        self.owner.verify()
+        if (self.owner.uncertain or self.owner.domains.get(self.role) is not self.domain
+                or self.domain.pin is not getattr(self.owner.roles, self.role)
+                or self.name != self.spec.name + '-' + self.role
+                or self.path != self.domain.path or self.identity != self.domain.pin.identity):
+            raise NetworkError('Lost the captured transport network')
+
+    def check_admission(self):
+        self.verify()
+        if self.owner.retired or self.owner.controller is None:
+            raise NetworkError('The workspace transport has retired')
+        self.owner.controller.check_admission()
+
+    def _ip(self, *args):
+        if args != ('netns', 'pids', self.name):
+            raise NetworkError('Only transport consumer inspection is available')
+        self.verify()
+        return self.owner._ip(*args)
+
+    def _empty(self):
+        if self._ip('netns', 'pids', self.name).strip():
+            raise NetworkError('The workspace transport network is busy')
+
+
 class ApplicationNetwork:
     """Borrow the captured consumer network. Only the uplink owner may remove it."""
 

@@ -517,6 +517,46 @@ supervisor inventory and uses the same switcher for first entry and
 return. Installed inventory discovery, provider authorization and
 successful internet delivery through an exit remain separate checks.
 
+## Separate transport resolvers
+
+Each transport can borrow only its captured network. Use a distinct
+resolver configuration, service pair and system bus for each of the
+outer, inner and application domains. The transport buses accept only
+root and the resolver identity. Keep their resolver sockets beneath a
+root-only directory and bind each runtime into its own service view.
+Ordinary applications keep the application resolver and filtered bus.
+
+Start transport resolvers without host DNS, multicast resolution, cache
+or fallback servers. An authorized transport can set and revert link
+settings through its private bus. The services guest changes each link
+in turn, reads back all three inventories and checks that a regular
+application cannot use either transport bus or resolver directory.
+
+Journal schema 28 records the configuration directory, files, service
+identities and runtime directories for each transport. New protected
+logins require both inventories before manager preparation. Resolver
+namespaces must match their respective gateway domains. A switch
+checks the captured services again. No saved record grants connectivity.
+
+After owner loss, quarantine the workspace before checking the login.
+While the original application is alive, retain the transport services.
+After its exit, close the inner pair followed by the outer pair and
+finally the application resolver. Recover incomplete creation only when
+ownership has been acknowledged. The services guest checks the recorded
+processes on both sides of application exit.
+
+## Network inspection
+
+The current login and its resolver report the application namespace.
+Only the physical peer entry describes the upstream namespace. Inspection
+pins both descriptors, checks the caller against the application network
+and refuses pending transport changes. It grants no service authority.
+
+The graphical guest models the caller with the captured compositor.
+It checks both kernel identities with longer inspection deadlines under
+CPU emulation. This does not measure native response time or test the
+interactive authorization prompt.
+
 ## Emulated physical link
 
 Add `--uplink` to the desktop test to exercise the host forwarding path.

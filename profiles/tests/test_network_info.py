@@ -93,6 +93,21 @@ class OwnerInfoTests(unittest.TestCase):
         self.assertEqual(result['resolver']['namespace'], list(self.namespace))
         self.assertEqual(result['resolver']['pid'], 345)
 
+    def test_transport_transitions_refuse_inspection_before_disclosing_a_stale_view(self):
+        for name in ('outer_dns', 'inner_dns', 'chain_dns', 'vpn_chain'):
+            self.record[name] = {'pending': 'stop'}
+            with self.subTest(role=name), self.assertRaisesRegex(NetworkError, 'transition'):
+                self.capture()
+            del self.record[name]
+
+    def test_mismatched_application_and_uplink_owners_never_use_the_uplink_as_a_fallback(self):
+        self.peer.verify.return_value = WORK
+        self.peer.identity.session = ('c2', WORK.uid, WORK.name, 9)
+        self.record['vpn_chain'] = {'pending': None}
+        self.scope.dns.files.network = self.scope.network.network
+        with self.assertRaisesRegex(NetworkError, 'application network'):
+            self.capture()
+
     def test_repeated_inspection_closes_all_temporary_descriptors(self):
         before = len(os.listdir('/proc/self/fd'))
         for unused in range(8):

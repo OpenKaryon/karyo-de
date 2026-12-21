@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Typed private DNS receipts; paths and service names are always derived."""
-from dataclasses import asdict
 import re
 
 from .dns import DNSSeed,ResolverPlan
@@ -40,16 +39,19 @@ def validate_unit(value,role):
     for item in value["runtime"]:identity(item)
 
 
-def validate_dns(value,spec,gid,*,routing=False,applications=None):
+def validate_dns(value,spec,gid,*,routing=False,applications=None,transport=None):
     required={"seed","service_uid","gid","pending","files","bus","resolver"}
     if not isinstance(value,dict) or not required<=set(value) or set(value)-required-{"refresh","view"}:
         raise ValueError("Invalid DNS journal record")
     if applications is not None:
         identity(applications)
-        if (value.get("view") != "chain-applications" or "refresh" in value
+        if transport not in (None, 'outer', 'inner'):
+            raise ValueError('Unknown transport role')
+        expected = 'chain-' + (transport or 'applications')
+        if (value.get("view") != expected or "refresh" in value
                 or seed(value["seed"]).physical is not None):
             raise ValueError("Application DNS cannot inherit or refresh physical upstreams")
-    elif "view" in value and value["view"] != "network-manager":
+    elif transport is not None or "view" in value and value["view"] != "network-manager":
         raise ValueError("Invalid private DNS service view receipt")
     # ResolverPlan validates scalar identities without accepting a recorded path.
     ResolverPlan(spec,seed(value["seed"]),value["gid"],value["service_uid"],"/run/karyo/validation-only",
@@ -88,3 +90,45 @@ def validate_dns(value,spec,gid,*,routing=False,applications=None):
         if pending is not None or value["bus"] is None or value["resolver"] is None:
             raise ValueError("DNS refresh requires its acknowledged live services")
         validate_refresh(value["refresh"],seed(value["seed"]),routing=routing)
+
+
+def validate_transports(record, spec, gid):
+    """The application view outlives outer DNS, which outlives inner DNS."""
+    def complete(view):
+        return view['pending'] is None and view['resolver'] is not None
+
+    dns = record['dns']
+    if not complete(dns) or 'outer_dns' not in record:
+        raise ValueError('Missing parent resolver')
+    domains = record['vpn_chain']['proof']['domains']
+    pids, nodes = set(), set()
+    for role in ('apps', 'outer', 'inner'):
+        if role == 'apps':
+            view = dns
+        else:
+            key = role + '_dns'
+            if key not in record:
+                if 'session' in record:
+                    raise ValueError('A protected session needs both transport resolvers')
+                continue
+            view = record[key]
+            validate_dns(view, spec, gid, applications=domains[role], transport=role)
+            if (not complete(view) and ('session' in record or role == 'outer' and 'inner_dns' in record)
+                    or view['service_uid'] != dns['service_uid']):
+                raise ValueError('Inconsistent transport DNS lifetime')
+        if view['files'] is not None:
+            files = view['files']
+            for node in (files['directory'], *files['files'].values()):
+                if tuple(node) in nodes:
+                    raise ValueError('Shared transport DNS configuration')
+                nodes.add(tuple(node))
+        for component in ('bus', 'resolver'):
+            unit = view[component]
+            if unit is not None:
+                if unit['pid'] in pids:
+                    raise ValueError('Shared transport DNS process')
+                pids.add(unit['pid'])
+                for node in unit['runtime']:
+                    if tuple(node) in nodes:
+                        raise ValueError('Shared transport DNS directory')
+                    nodes.add(tuple(node))

@@ -33,6 +33,13 @@ class GraphicalIdentity:
     cgroup: str
 
 
+def _scope_released(rows, identity):
+    # The transient scope can disappear before logind forgets its login.
+    return rows["LoadState"] == "not-found" or (
+        rows["InvocationID"] == identity.scope_invocation and not rows["ControlGroup"]
+        and rows["ActiveState"] in {"inactive", "failed"})
+
+
 def finish_abandoned_login(identity, sessions, command, *, exited=None):
     """Finish only a captured closing login whose original leader has exited."""
     host_controller()
@@ -50,7 +57,7 @@ def finish_abandoned_login(identity, sessions, command, *, exited=None):
         return
     # With KillUserProcesses=no logind can abandon a scope at leader exit.
     # TerminateSession becomes a no-op once that session is already stopping.
-    keys = ("LoadState", "Transient", "InvocationID", "ControlGroup")
+    keys = ("LoadState", "Transient", "InvocationID", "ControlGroup", "ActiveState")
     text = command.run("/usr/bin/systemctl", "show", identity.login.scope, "--no-pager",
                        *("--property=" + key for key in keys))
     rows = {}
@@ -59,6 +66,11 @@ def finish_abandoned_login(identity, sessions, command, *, exited=None):
         if not separator or key not in keys or key in rows:
             raise ServiceError("Ambiguous closing graphical scope inventory")
         rows[key] = value
+    if set(rows) != set(keys):
+        raise ServiceError("Incomplete closing graphical scope inventory")
+    if _scope_released(rows, identity):
+        return
+    del rows["ActiveState"]
     if rows != dict(LoadState="loaded", Transient="yes", InvocationID=identity.scope_invocation,
                     ControlGroup=identity.cgroup):
         raise ServiceError("The captured closing graphical scope changed")
@@ -311,6 +323,8 @@ class GraphicalSession:
         owner = self.login()
         if owner is not None:
             scope = self.info(owner.scope)
+            if _scope_released(scope, self.identity) and self.process.exited(self.pidfd):
+                raise GraphicalPending("Waiting for logind to release the exited graphical login")
             if (scope["LoadState"] != "loaded" or scope["Transient"] != "yes"
                     or scope["InvocationID"] != self.identity.scope_invocation or scope["ControlGroup"] != self.identity.cgroup):
                 raise GraphicalRetained(self)
@@ -325,9 +339,7 @@ class GraphicalSession:
                     raise GraphicalPending("Waiting for the captured graphical login to close")
                 self.sleep(0.05)
         scope = self.info(self.identity.login.scope)
-        if scope["LoadState"] != "not-found" and (
-                scope["InvocationID"] != self.identity.scope_invocation or scope["ControlGroup"]
-                or scope["ActiveState"] not in {"inactive", "failed"}):
+        if not _scope_released(scope, self.identity):
             raise GraphicalRetained(self)
         rows = self.info()
         if rows["LoadState"] != "not-found":

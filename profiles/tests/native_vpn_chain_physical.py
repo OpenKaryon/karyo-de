@@ -155,6 +155,12 @@ def change_route(child, path, carrier, receiver):
 
 
 def verify(child, path, plan):
+    require(child.journal.snapshot()['schema'] == 28, 'Transport services were not journaled')
+    child.dns.verify_transports()
+    for role in ('outer', 'inner'):
+        target = child.dns.transports[role].files.network
+        require(target.domain is child.network.network.domains[role], 'Wrong transport domain')
+    print('PASS transport resolvers captured by the first desktop entry', flush=True)
     require(child.forwarding.gateway.physical == plan.physical, 'Missing captured host forwarding')
     uplink = child.network.network
     with udp(PEER) as receiver, udp(uplink.domains['outer'].name) as carrier, udp(

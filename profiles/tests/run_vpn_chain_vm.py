@@ -115,8 +115,8 @@ def inputs(services=False, *, login=False, crash=False, desktop=False):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode='w') as archive:
         data = (SYSTEM_INIT if services else INIT).encode('ascii')
-        if desktop:
-            data = data.replace(b'TimeoutStartSec=180', b'TimeoutStartSec=260')
+        if services:
+            data = data.replace(b'TimeoutStartSec=180', b'TimeoutStartSec=310')
         init = tarfile.TarInfo('init')
         init.size = len(data)
         archive.addfile(init, io.BytesIO(data))
@@ -186,12 +186,12 @@ def main():
     tag = ('karyo-qa-desktop:' if args.desktop else 'karyo-qa-login:' if args.login else 'karyo-qa-services:' if services else 'karyo-qa-vm:') + args.dist
     if args.build:
         build(args.dist, tag, services, args.login, args.desktop)
-    boot = BOOT
+    boot = BOOT.replace('timeout 240', 'timeout 385') if services else BOOT
     if args.login:
         # Keep room for both the cpio archive and the unpacked graphics libraries.
         boot = boot.replace('-display none', '-device VGA -display none').replace('1536M', '2304M')
     if args.desktop:
-        boot = boot.replace('2304M', '3072M').replace('timeout 240', 'timeout 330')
+        boot = boot.replace('2304M', '3072M')
     if args.uplink:
         # Only hub ports. Neither a host interface nor user-mode networking.
         ports = ' '.join(f'-netdev hubport,id=p{i},hubid=0 '
@@ -206,7 +206,7 @@ def main():
         '-i', tag, 'sh', '-ec', boot,
     ]
     payload = inputs(services, login=args.login, crash=args.crash, desktop=args.desktop)
-    result = subprocess.run(command, input=payload, stdout=subprocess.PIPE, timeout=355 if args.desktop else 265)
+    result = subprocess.run(command, input=payload, stdout=subprocess.PIPE, timeout=410 if services else 265)
     lines = result.stdout.decode('utf-8', 'replace').replace('\r', '').splitlines()
     print('\n'.join(lines))
     if args.login:
@@ -224,8 +224,14 @@ def main():
             raise SystemExit('Missing stored policy verification')
         if required not in lines:
             raise SystemExit('Missing requested PAM lifetime observation')
-    if args.uplink and ('PASS closed startup and restricted recovery across isolated NICs' not in lines
+    if args.services and ('PASS independent transport resolver updates, private buses and application view' not in lines
+                          or 'PASS both transport resolvers and buses survived quarantine and retired' not in lines
+                          or 'PASS both transport views retired after application logout' not in lines):
+        raise SystemExit('Missing transport resolver observation')
+    if args.uplink and ('PASS transport resolvers captured by the first desktop entry' not in lines
+                        or 'PASS closed startup and restricted recovery across isolated NICs' not in lines
                         or 'PASS existing carrier socket could not follow a different next hop' not in lines
+                        or 'PASS inspection distinguished the application network from the physical peer' not in lines
                         or 'PASS original host routes and firewall inventory' not in lines):
         raise SystemExit('Missing guest physical forwarding observation')
     if result.returncode or lines.count('QA_PASS') != 1 or 'QA_FAIL' in lines or 'VERSION_CODENAME=' + args.dist not in lines:

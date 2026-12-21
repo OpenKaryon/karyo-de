@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 from dataclasses import replace
-import json
-import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -10,7 +8,7 @@ from unittest.mock import Mock,patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from karyo_profiles.credentials import LocalAccount
-from karyo_profiles.graphical import GraphicalSession,GraphicalRetained
+from karyo_profiles.graphical import GraphicalSession,GraphicalRetained,GraphicalPending
 from karyo_profiles.logind import LoginOwner,Session
 from karyo_profiles.networks import NetworkSpec
 from karyo_profiles.services import ServiceError
@@ -189,6 +187,41 @@ class GraphicalTest(unittest.TestCase):
         self.assertEqual(self.kernel.events,["terminate:c1"])
         self.assertEqual(self.kernel.closed,[123])
         self.assertTrue(self.lease.closed)
+
+    def test_disappearing_scope_waits_for_logind_before_releasing_handles(self):
+        self.start()
+        self.kernel.scope = False
+        with self.assertRaises(GraphicalRetained):
+            self.lease.close()
+        self.kernel.alive = False
+        with self.assertRaises(GraphicalPending):
+            self.lease.close()
+        self.assertFalse(self.kernel.events)
+        self.assertFalse(self.kernel.closed)
+        self.kernel.owners[:] = [MANAGER]
+        self.lease.close()
+        self.assertEqual(self.kernel.closed, [123])
+        self.assertFalse(self.kernel.events)
+
+    def test_scope_disappears_during_logind_termination(self):
+        self.start()
+        self.kernel.alive = False
+        self.kernel.owners[0] = replace(LOGIN, state="closing")
+        self.kernel.abandoned = True
+        run = self.kernel.run
+
+        def command(*args, **kwargs):
+            result = run(*args, **kwargs)
+            if args[0] == "terminate-session":
+                self.kernel.scope = False
+            elif "session-c1.scope" in args and not self.kernel.scope:
+                self.kernel.owners[:] = [MANAGER]
+            return result
+
+        self.lease.command = self.lease.sessions.command = SimpleNamespace(run=command)
+        self.lease.close()
+        self.assertEqual(self.kernel.events, ["terminate:c1"])
+        self.assertEqual(self.kernel.closed, [123])
 
     def test_dead_leader_with_own_live_scope_still_uses_logind_teardown(self):
         self.start();self.kernel.alive=False

@@ -42,6 +42,10 @@ def file_receipt(files):
 
 def unit_receipt(files,role,unit):
     unit.verify()
+    return _verified_receipt(files, role, unit)
+
+
+def _verified_receipt(files, role, unit):
     namespace=os.stat("/proc/"+str(unit.identity.pid)+"/ns/net")
     expected=files.network.identity if role in ("resolver", "dns-forwarder") else None
     if role=="bus":
@@ -120,11 +124,49 @@ class JournalDNS:
         self.journal,self.network=journal,network
         self.files,self.services=files,services
         self.token=network.token
+        self.transports = {}
+        role = getattr(files.plan, 'transport', '')
+        self.key = role + '_dns' if role in ('inner', 'outer') else 'dns'
+
+    def start_transports(self):
+        if self.files.plan.service_view != 'chain-applications' or self.transports:
+            raise JournalRetained('Expected unused protected transport services')
+        from .dns import DNSSeed
+        for role in ('outer', 'inner'):
+            self.transports[role] = JournalDNS.start(
+                self.journal, self.network, DNSSeed(None, ()), accounts=self.files.accounts,
+                service_view='chain-' + role)
+
+    def verify_transports(self):
+        record = self.journal.record(self.token)
+        if set(self.transports) != {'outer', 'inner'} or not {'outer_dns', 'inner_dns'} <= record.keys():
+            raise JournalRetained('Incomplete transport resolver inventory')
+        for role, observer in self.transports.items():
+            value = record[role + '_dns']
+            if (observer.network is not self.network or observer.key != role + '_dns'
+                    or value['pending'] is not None or value['files'] != file_receipt(observer.files)):
+                raise JournalRetained('Lost the captured transport resolver')
+            observer.services.verify()
+            for name in ('bus', 'resolver'):
+                if value[name] != _verified_receipt(observer.files, name, getattr(observer.services, name)):
+                    raise JournalRetained('Transport DNS process changed')
+
+    def _close_transports(self):
+        for role in ('inner', 'outer'):
+            if role + '_dns' not in self.journal.record(self.token):
+                continue
+            if not self.network.network.retired:
+                raise JournalRetained('Retire the gateway before releasing transport resolvers')
+            if role not in self.transports:
+                self.transports[role] = JournalDNS.restore_observers(
+                    self.journal, self.network, accounts=self.files.accounts, transport=role)
+            self.transports[role].close()
+            self.transports.pop(role).release_handles()
 
     def update(self,**values):
         before=self.journal.record(self.token)
-        dns=dict(before["dns"],**values)
-        self.journal.change(before,dict(before,dns=dns))
+        dns=dict(before[self.key],**values)
+        self.journal.change(before,dict(before, **{self.key: dns}))
 
     def before_start(self,role):
         self.update(pending=role+"-start")
@@ -134,7 +176,7 @@ class JournalDNS:
         self.update(pending=None,**{role:unit_receipt(self.files,role,unit)})
 
     def before_stop(self,role):
-        dns=self.journal.record(self.token)["dns"]
+        dns=self.journal.record(self.token)[self.key]
         if dns[role]!=unit_receipt(self.files,role,getattr(self.services,role)):
             raise JournalRetained("The captured DNS service changed before shutdown")
         self.update(pending=role+"-stop")
@@ -146,10 +188,19 @@ class JournalDNS:
     def start(cls,journal,network,physical_seed,*,accounts=None,service_view="resolver"):
         accounts=LocalAccounts() if accounts is None else accounts
         before=journal.record(network.token)
-        if ("dns" in before or before["pending"] is not None or before["network"]!=receipt(network.network)
+        role = service_view.removeprefix('chain-') if service_view in ('chain-outer', 'chain-inner') else None
+        key = 'dns' if role is None else role + '_dns'
+        if (key in before or before["pending"] is not None or before["network"]!=receipt(network.network)
                 or asdict(accounts.by_uid(network.network.spec.uid))!=before["account"]):
             raise JournalRetained("DNS startup requires its captured current network and account")
-        target = network.applications(before) if 'vpn_chain' in before else network.network
+        if role is not None:
+            from .vpn_chain_uplink import TransportNetwork
+            if 'vpn_chain' not in before or 'dns' not in before or 'session' in before:
+                raise JournalRetained('Transport DNS requires a prepared application network')
+            network.applications(before)
+            target = TransportNetwork(network.network, role)
+        else:
+            target = network.applications(before) if 'vpn_chain' in before else network.network
         files=ResolverFiles(target,physical_seed,accounts,service_view=service_view)
         dns={"seed":asdict(physical_seed),"gid":files.plan.gid,"service_uid":files.plan.service_uid,
              "pending":"files-create","files":None,"bus":None,"resolver":None}
@@ -157,7 +208,7 @@ class JournalDNS:
         # asdict preserves tuples; journal publication canonicalizes JSON lists.
         import json
         dns=json.loads(json.dumps(dns))
-        journal.change(before,dict(before,dns=dns))
+        journal.change(before,dict(before, **{key: dns}))
         services=ResolverServices(files);scope=cls(journal,network,files,services)
         try:
             files.create();scope.update(pending=None,files=file_receipt(files))
@@ -168,14 +219,21 @@ class JournalDNS:
             raise
 
     @classmethod
-    def restore_observers(cls,journal,network,*,accounts=None):
-        record=journal.record(network.token);dns=record["dns"]
-        applications = record['vpn_chain']['proof']['domains']['apps'] if 'vpn_chain' in record else None
+    def restore_observers(cls,journal,network,*,accounts=None,transport=None):
+        if transport not in (None, 'inner', 'outer'):
+            raise ValueError('Unknown DNS role')
+        record = journal.record(network.token)
+        dns = record['dns' if transport is None else transport + '_dns']
+        applications = record['vpn_chain']['proof']['domains'][transport or 'apps'] if 'vpn_chain' in record else None
         validate_dns(dns,network.network.spec,record["account"]["gid"],
-                     routing='refresh' in record.get('forwarding',{}), applications=applications)
+                     routing='refresh' in record.get('forwarding',{}), applications=applications, transport=transport)
         if dns["pending"] in {"files-create","bus-start","resolver-start"}:
             raise JournalRetained("An unacknowledged DNS creation requires review")
-        target = network.applications(record, recovery=True) if applications is not None else network.network
+        if transport:
+            from .vpn_chain_uplink import TransportNetwork
+            target = TransportNetwork(network.network, transport, draining=True)
+        else:
+            target = network.applications(record, recovery=True) if applications is not None else network.network
         files=restore_files(target,dns,LocalAccounts() if accounts is None else accounts)
         services=ResolverServices(files);scope=cls(journal,network,files,services)
         try:
@@ -204,9 +262,14 @@ class JournalDNS:
     def close(self):
         if {"session", "main_login", "provider", "network_service", "host_bus", "host_network_policy", "chain_dns"} & self.journal.record(self.token).keys():
             raise JournalRetained("The profile session and provider must close before private DNS")
-        from .dns_refresh import cancel_refresh
-        cancel_refresh(self)
-        dns=self.journal.record(self.token)["dns"]
+        if self.key == 'dns':
+            from .dns_refresh import cancel_refresh
+            cancel_refresh(self)
+            if 'outer_dns' in self.journal.record(self.token):
+                self._close_transports()
+        elif not self.network.network.retired:
+            raise JournalRetained('Transport DNS still belongs to a live gateway')
+        dns=self.journal.record(self.token)[self.key]
         if dns["pending"] in {"files-create","bus-start","resolver-start"}:
             raise JournalRetained("An unacknowledged DNS creation requires review")
         for role in ("resolver","bus"):
@@ -219,11 +282,13 @@ class JournalDNS:
             self.update(pending="files-remove")
             self.files.close()
         before=self.journal.record(self.token)
-        updated=dict(before);updated.pop("dns")
+        updated=dict(before);updated.pop(self.key)
         self.journal.change(before,updated)
 
     def release_handles(self):
         # Detaching observers is never permission to destroy native resources.
+        for scope in self.transports.values():
+            scope.release_handles()
         for unit in (self.services.resolver,self.services.bus):
             if unit.pidfd is not None:unit.process.close(unit.pidfd);unit.pidfd=None
         if self.files.fd is not None:os.close(self.files.fd);self.files.fd=None

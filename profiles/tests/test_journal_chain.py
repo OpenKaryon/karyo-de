@@ -97,6 +97,39 @@ class JournalChainTest(JournalFixture, unittest.TestCase):
         with self.assertRaises(JournalRetained):
             restore_network(None, current)
 
+    def test_transport_inventories_are_disjoint_and_retire_inside_out(self):
+        from test_journal_dns import configuration, proof
+
+        def view(role, index):
+            key = 'applications' if role == 'apps' else role
+            return dict(configuration(), view='chain-' + key, gid=WORK.gid, pending=None,
+                        seed={'physical': None, 'servers': [], 'search': []},
+                        files={'directory': [index, 3], 'files': {'bus.conf': [index, 4], 'resolved.conf': [index, 5]}},
+                        bus=dict(proof(), pid=index, runtime=[[index, 6]]),
+                        resolver=dict(proof(), pid=index + 1, namespace=PROOF['domains'][role],
+                                      runtime=[[index, 7], [index, 8]]))
+
+        current = self.stage()
+        apps, outer, inner = view('apps', 100), view('outer', 200), view('inner', 300)
+        active = dict(current, dns=apps, outer_dns=outer, inner_dns=inner)
+        self.journal.change(current, active)
+        self.reopen()
+        data = self.journal.snapshot()
+        self.assertEqual(data['schema'], 28)
+        with self.assertRaises(ValueError):
+            self.journal.validate(dict(data, schema=27))
+        for changed in (dict(inner, view='chain-outer'), dict(inner, bus=apps['bus']),
+                        dict(inner, resolver=outer['resolver']), dict(inner, files=apps['files']),
+                        dict(inner, bus=dict(inner['bus'], runtime=outer['bus']['runtime']))):
+            with self.assertRaises(ValueError):
+                self.journal.change(active, dict(active, inner_dns=changed))
+        for key in ('outer_dns', 'dns'):
+            with self.assertRaises(ValueError):
+                self.journal.change(active, {k: v for k, v in active.items() if k != key})
+        parent = dict(current, dns=apps, outer_dns=outer)
+        self.journal.change(active, parent)
+        self.journal.change(parent, dict(current, dns=apps))
+
     def test_application_services_follow_only_the_captured_consumer(self):
         from test_journal_dns import configuration, proof
 

@@ -74,9 +74,66 @@ else:
             'Unexpected response from the private peer zone')
 
 
+def transport_views(network):
+    from karyo_profiles.vpn_chain_uplink import TransportNetwork
+
+    result = []
+    for role in ('outer', 'inner'):
+        target = TransportNetwork(network.owner, role)
+        files = ResolverFiles(target, DNSSeed(None, ()), service_view='chain-' + role).create()
+        services = ResolverServices(files).start()
+        services.verify()
+        plan = files.plan
+        require(Path('/proc', str(services.resolver.identity.pid), 'ns/net').samefile(target.path),
+                'Unexpected transport resolver network')
+        ordinary = ['setpriv', '--reuid=1003', '--regid=1003', '--clear-groups']
+        check = subprocess.run([*ordinary, 'test', '-x', plan.runtime_paths[0]], timeout=5)
+        require(check.returncode == 1, 'Application could traverse the transport resolver directory')
+        ping = subprocess.run([*ordinary, 'busctl', '--address=' + plan.bus_address, '--timeout=2s',
+                               'call', 'org.freedesktop.DBus', '/org/freedesktop/DBus',
+                               'org.freedesktop.DBus.Peer', 'Ping'], stderr=subprocess.DEVNULL, timeout=6)
+        require(ping.returncode != 0, 'Application was admitted to a transport bus')
+        result.append(services)
+    return result
+
+
+def compare_dns(transports, applications):
+    scopes = [*transports, applications]
+    for key in (lambda s: s.files.plan.runtime_name, lambda s: s.files.plan.bus_address,
+                lambda s: s.files.plan.config, lambda s: s.files.network.identity,
+                lambda s: s.resolver.identity.pid, lambda s: s.bus.identity.pid):
+        require(len({key(scope) for scope in scopes}) == 3, 'Unexpected shared DNS resource')
+
+    def servers(scope):
+        reply = subprocess.check_output(['busctl', '--address=' + scope.files.plan.bus_address,
+                '--json=short', '--timeout=2s', 'get-property', 'org.freedesktop.resolve1',
+                '/org/freedesktop/resolve1', 'org.freedesktop.resolve1.Manager', 'DNS'], timeout=5)
+        return json.loads(reply)['data']
+
+    require(not any(servers(s) for s in transports), 'Transport inherited DNS')
+    before = servers(applications)
+    require(before, 'Expected application forwarder')
+    for index, scope in enumerate(transports):
+        device = 'eth0' if index == 0 else 'outer'
+        rows = subprocess.check_output(['ip', '-n', scope.files.network.name, '-j', 'link', 'show', device])
+        iface = str(json.loads(rows)[0]['ifindex'])
+        command = ['busctl', '--address=' + scope.files.plan.bus_address, '--timeout=3s',
+                   'call', 'org.freedesktop.resolve1', '/org/freedesktop/resolve1',
+                   'org.freedesktop.resolve1.Manager']
+        subprocess.run([*command, 'SetLinkDNS', 'ia(iay)', iface, '1', '2', '4', '192', '0', '2', '9'],
+                       check=True, timeout=6)
+        require(servers(scope) and not servers(transports[1 - index]) and servers(applications) == before,
+                'Transport link settings changed another resolver')
+        subprocess.run([*command, 'RevertLink', 'i', iface], check=True, timeout=6)
+        require(not servers(scope), 'Transport DNS did not revert')
+    print('PASS independent transport resolver updates, private buses and application view', flush=True)
+
+
 def exercise(network):
+    transports = transport_views(network)
     files = ResolverFiles(network, DNSSeed(None, ()), service_view='chain-applications').create()
     services = ResolverServices(files).start()
+    compare_dns(transports, services)
     manager = UserManagerScope(files, host_bus=True).prepare()
     proxy = HostBusScope(SimpleNamespace(files=files, services=services)).start()
     proxy.verify()
@@ -97,6 +154,11 @@ def exercise(network):
     print('PASS native user manager inherited the application network and retired', flush=True)
     services.close()
     files.close()
+    for service in reversed(transports):
+        service.verify()
+        service.close()
+        service.files.close()
+    print('PASS both transport views retired after application logout', flush=True)
 
 
 def with_zone(proxy, network, address, *, user_unit=False):
@@ -119,6 +181,8 @@ def service_owner(store, channel, accounts, sessions, policy, nets):
         target = IPv4Address(lease.network.spec.host)
         controller, path = lease.attach(policy, nets, (('udp', target, 45678),), mark=45678)
         dns = JournalDNS.start(journal, lease, DNSSeed(None, ()), service_view='chain-applications')
+        dns.start_transports()
+        dns.verify_transports()
         proxy = JournalHostBus.start(journal, dns)
         proxy.verify()
         view = ChainDNS('workspace.test', IPv4Address('198.51.100.4'),
@@ -180,6 +244,7 @@ def prepared_child(store, channel, accounts, sessions, policy, nets):
         target = IPv4Address(lease.network.spec.host)
         controller, path = lease.attach(policy, nets, (('udp', target, 45678),), mark=45678)
         dns = JournalDNS.start(journal, lease, DNSSeed(None, ()), service_view='chain-applications')
+        dns.start_transports()
         view = ChainDNS('workspace.test', IPv4Address('198.51.100.4'),
                         (('peer.workspace.test', IPv4Address('192.0.2.9')),))
         forwarder = JournalForwarder.start(journal, dns, view)
@@ -219,7 +284,9 @@ def check_prepared_crash(store, token):
     policy = Path('/run/systemd/system/user@1003.service.d/90-karyo-profile.conf')
     with RuntimeJournal() as journal:
         before = journal.snapshot()
-        require(before['schema'] == 27 and policy.is_file(), 'Missing protected session policy')
+        require(before['schema'] == 28 and {'outer_dns', 'inner_dns'} <= journal.record(token).keys(),
+                'Missing protected session transport inventory')
+        require(policy.is_file(), 'Missing protected session policy')
         registry = SessionRegistry(journal, store).restore()
         require(registry.deferred == {token} and not registry.profiles, 'Busy manager was adopted')
         require(before == journal.snapshot() and policy.is_file(), 'Busy manager lost its policy')
@@ -270,7 +337,8 @@ def crash(store, policy, nets, owner=service_owner):
         record = journal.record(token)
         units = [record['dns']['bus'], record['dns']['resolver'], record['host_bus']['unit'],
                  record['chain_dns']['unit']]
-        require(before['schema'] == 26, 'Missing service recovery schema')
+        units.extend(record[key][name] for key in ('outer_dns', 'inner_dns') for name in ('bus', 'resolver'))
+        require(before['schema'] == 28, 'Missing service recovery schema')
         consumer = spawn_consumer(name)
         try:
             require(consumer.stdout.readline().strip() == b'ready', 'No application')
@@ -293,6 +361,7 @@ def crash(store, policy, nets, owner=service_owner):
         require(not journal.snapshot()['profiles'], 'Stale service receipt')
         for unit in units:
             require(not Path('/proc', str(unit['pid'])).exists(), 'Service survived recovery')
+        print('PASS both transport resolvers and buses survived quarantine and retired', flush=True)
         print('PASS owner loss isolated the busy app and recovered its private DNS and proxy', flush=True)
 
 

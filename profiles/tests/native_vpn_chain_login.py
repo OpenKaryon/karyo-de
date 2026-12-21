@@ -83,6 +83,7 @@ def exercise(store, journal, channel=None):
     print('PASS stored group mismatch refused before gateway creation', flush=True)
     controller, path = lease.attach(policy, nets, endpoints, mark=45678)
     dns = JournalDNS.start(journal, lease, DNSSeed(None, ()), service_view='chain-applications')
+    dns.start_transports()
     view = ChainDNS('workspace.test', IPv4Address('198.51.100.4'),
                     (('peer.workspace.test', IPv4Address('192.0.2.9')),))
     forwarder = JournalForwarder.start(journal, dns, view)

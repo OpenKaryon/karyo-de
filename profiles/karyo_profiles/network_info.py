@@ -14,6 +14,10 @@ from .services import host_controller
 from .storage import trusted_directory
 
 
+INSPECTION_SECONDS = 8
+INVENTORY_SECONDS = 3
+
+
 def identity(fd):
     info = os.fstat(fd)
     return info.st_dev, info.st_ino
@@ -40,13 +44,34 @@ def ready(scope):
     record = scope.journal.record(scope.token)
     if 'cold_network' in record:
         raise NetworkError('The private desktop is waiting for a physical uplink')
-    for role in ('dns', 'forwarding', 'session', 'main_login', 'provider'):
+    for role in ('dns', 'forwarding', 'session', 'main_login', 'provider',
+                 'vpn_chain', 'chain_dns', 'outer_dns', 'inner_dns'):
         value = record.get(role, {})
         if value.get('pending') is not None or 'refresh' in value:
             raise NetworkError('A desktop transition is still in progress')
     if record.get('pending') is not None or scope.forwarding is None:
         raise NetworkError('The desktop network has no acknowledged forwarding owner')
     scope.verify_consumers()
+
+
+def application_view(scope):
+    # The physical peer is still the forwarding owner. A protected child
+    # and its resolver have a separate, independently pinned network.
+    from .vpn_chain_uplink import ApplicationNetwork, ChainUplink
+    owner = scope.network.network
+    record = scope.journal.record(scope.token)
+    if 'vpn_chain' not in record and not isinstance(owner, ChainUplink):
+        return owner
+    target = scope.dns.files.network
+    if ('vpn_chain' not in record or not isinstance(owner, ChainUplink)
+            or not isinstance(target, ApplicationNetwork) or target.owner is not owner
+            or target.domain is not owner.domains.get('apps')
+            or owner.roles is None or target.domain.pin is not owner.roles.applications
+            or target.identity != target.domain.pin.identity
+            or list(target.identity) != record['vpn_chain']['proof']['domains']['apps']
+            or list(target.identity) != record['dns']['resolver']['namespace']):
+        raise NetworkError('Lost the captured application network')
+    return target
 
 
 def resolver(scope):
@@ -67,7 +92,7 @@ def resolver(scope):
                 or info.st_gid != files.plan.gid or stat.S_IMODE(info.st_mode) != 0o750):
             raise NetworkError('The private resolver directory identity changed')
         unit = scope.dns.services.resolver.identity
-        return {'directory': captured, 'namespace': list(scope.network.network.identity),
+        return {'directory': captured, 'namespace': list(application_view(scope).identity),
                 'bus': files.plan.bus_address, 'pid': unit.pid, 'start': unit.start,
                 'invocation': unit.invocation}
     finally:
@@ -126,13 +151,13 @@ def describe(peer, registry, store, accounts=None):
         observed = sorted(scopes, key=lambda scope: scope.manager.account.uid)
     if len(observed) > 16:
         raise NetworkError('The physical peer inventory exceeds the desktop limit')
-    deadline = time.monotonic() + 8
+    deadline = time.monotonic() + INSPECTION_SECONDS
     with ExitStack() as pins:
         for scope in observed:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError('Network inspection inventory timed out')
-            with scope.network.network.command.bounded(min(remaining, 3)):
+            with scope.network.network.command.bounded(min(remaining, INVENTORY_SECONDS)):
                 ready(scope)
             pins.enter_context(namespace(descriptor=scope.network.network.fd,
                                          expected=scope.network.network.identity))
@@ -140,7 +165,10 @@ def describe(peer, registry, store, accounts=None):
             current = pins.enter_context(namespace(path='/proc/1/ns/net'))
             private_resolver = None
         else:
-            current = selected.network.network.identity
+            view = application_view(selected)
+            current = view.identity
+            if view is not selected.network.network:
+                pins.enter_context(namespace(descriptor=view.domain.pin.fd, expected=current))
             private_resolver = resolver(selected)
         pins.enter_context(namespace(path='/proc/' + str(peer.identity.pid) + '/ns/net', expected=current))
         result = {'version': 1, 'inspection_only': True,
@@ -160,8 +188,8 @@ def describe(peer, registry, store, accounts=None):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError('Network inspection verification timed out')
-            with scope.network.network.command.bounded(min(remaining, 3)):
+            with scope.network.network.command.bounded(min(remaining, INVENTORY_SECONDS)):
                 ready(scope)
-        if selected is not None and resolver(selected) != private_resolver:
+        if selected is not None and (application_view(selected) is not view or resolver(selected) != private_resolver):
             raise NetworkError('The private resolver changed during inspection')
         return result

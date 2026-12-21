@@ -71,7 +71,7 @@ def validate_network(value):
 
 def validate_record(value):
     base={"token","account","source","pending","network"}
-    if (not isinstance(value,dict) or not base<=set(value) or set(value)-base-{"dns","session","forwarding","provider","entry","main_login","network_service","host_bus","host_network_policy","workers","cold_network","vpn_chain","chain_dns"}
+    if (not isinstance(value,dict) or not base<=set(value) or set(value)-base-{"dns","session","forwarding","provider","entry","main_login","network_service","host_bus","host_network_policy","workers","cold_network","vpn_chain","chain_dns","outer_dns","inner_dns"}
             or "session" in value and "dns" not in value):
         raise ValueError("Invalid host journal profile record")
     account = validate_account(value["account"])
@@ -99,7 +99,7 @@ def validate_record(value):
     applications = None
     if 'vpn_chain' in value:
         if (value['pending'] is not None or value['network'] is None or 'contents' in value['network']
-                or set(value) - base - {'vpn_chain', 'entry', 'forwarding', 'cold_network', 'dns', 'host_bus', 'chain_dns', 'session'}):
+                or set(value) - base - {'vpn_chain', 'entry', 'forwarding', 'cold_network', 'dns', 'host_bus', 'chain_dns', 'session', 'outer_dns', 'inner_dns'}):
             raise ValueError('Gateway domains require an exclusive, acknowledged upstream')
         from .journal_chain import validate_chain
         validate_chain(value['vpn_chain'], value['network'])
@@ -139,6 +139,11 @@ def validate_record(value):
                 raise ValueError("Forwarding and DNS require the same physical seed or captured transition")
         if carrier is not None and carrier['step']==7:
             raise ValueError('Carrier cleanup requires closed DNS consumers')
+    if {'outer_dns', 'inner_dns'} & value.keys():
+        if applications is None:
+            raise ValueError('Transport resolvers require their captured gateway and application resolver')
+        from .journal_dns_record import validate_transports
+        validate_transports(value, NetworkSpec(account.uid, value['token']), account.gid)
     if 'chain_dns' in value:
         if (applications is None or value['dns']['pending'] is not None
                 or value['dns']['resolver'] is None):
@@ -298,7 +303,7 @@ class RuntimeJournal:
 
     def validate(self, data):
         if (not isinstance(data, dict) or set(data) != {"schema", "boot", "lock", "profiles"}
-                or type(data["schema"]) is not int or not 1 <= data["schema"] <= 27 or data["boot"] != self.boot
+                or type(data["schema"]) is not int or not 1 <= data["schema"] <= 28 or data["boot"] != self.boot
                 or data["lock"] != list(self.lock_identity)
                 or not isinstance(data["profiles"], list) or len(data["profiles"]) > 64):
             raise JournalRetained("Unsupported or foreign-boot host journal requires review")
@@ -317,6 +322,8 @@ class RuntimeJournal:
                     if tuple(domain) in children or tuple(domain) in upstream:
                         raise ValueError('A gateway namespace belongs to another workspace')
                     children.add(tuple(domain))
+            if 'outer_dns' in record and data['schema'] < 28:
+                raise ValueError('Transport resolvers require journal schema 28')
             if 'vpn_chain' in record and 'session' in record and data['schema'] < 27:
                 raise ValueError('A chained child session requires journal schema 27')
             if 'chain_dns' in record and data['schema'] < 26:
@@ -447,6 +454,7 @@ class RuntimeJournal:
         if any(record["token"] not in self.known or record["pending"] is not None
                 or record.get('vpn_chain', {}).get('pending') is not None
                 or record.get('chain_dns', {}).get('pending') is not None
+                or any(record.get(key, {}).get('pending') is not None for key in ('outer_dns', 'inner_dns'))
                 or ("dns" in record and record["dns"]["pending"] is not None)
                 or "refresh" in record.get("dns", {})
                 or ("session" in record and record["session"]["pending"] is not None)
@@ -485,6 +493,8 @@ class RuntimeJournal:
         data["profiles"].remove(expected)
         if replacement is not None:
             data["profiles"].append(replacement)
+        if replacement is not None and 'outer_dns' in replacement:
+            data['schema'] = max(data['schema'], 28)
         if replacement is not None and 'vpn_chain' in replacement and 'session' in replacement:
             data['schema'] = max(data['schema'], 27)
         if replacement is not None and 'chain_dns' in replacement:

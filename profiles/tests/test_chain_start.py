@@ -124,6 +124,7 @@ class ChainStartTest(unittest.TestCase):
         start.JournalDNS.start.assert_called_once_with(
             self.registry.journal, self.lease, start.DNSSeed(None, ()),
             accounts=self.switcher.accounts, service_view='chain-applications')
+        self.dns.start_transports.assert_called_once_with()
         start.JournalSession.start.assert_called_once_with(
             self.registry.journal, self.dns, host_bus=True, chain_forwarder=self.forwarder)
         self.controller.renew.assert_not_called()

@@ -236,7 +236,34 @@ def activate(registry, source, neighbor):
         path, _ = child.chain_forwarder.session_path(policy)
         if plan.physical is not None:
             verify(child, path, plan)
+            inspect_login(child, registry)
         return path
+
+
+def inspect_login(child, registry):
+    # Supply the already captured compositor as the caller model. This
+    # exercises real namespace descriptors without a second auth flow.
+    from types import SimpleNamespace
+    from karyo_profiles import network_info
+    account = child.manager.account
+    login = child.graph.identity.login
+    session = (login.id, login.uid, login.name, getattr(login, 'vt', child.graph.vt))
+    peer = SimpleNamespace(verify=lambda: account,
+                           identity=SimpleNamespace(session=session, pid=child.graph.pid))
+    # Software CPU emulation stretches each systemctl invocation. Keep
+    # every native check but budget for both full inventory passes here.
+    saved = network_info.INSPECTION_SECONDS, network_info.INVENTORY_SECONDS
+    try:
+        network_info.INSPECTION_SECONDS, network_info.INVENTORY_SECONDS = 60, 30
+        inspection = network_info.describe(peer, registry, registry.store)
+    finally:
+        network_info.INSPECTION_SECONDS, network_info.INVENTORY_SECONDS = saved
+    expected = list(child.dns.files.network.identity)
+    physical = list(child.network.network.identity)
+    require(expected != physical and inspection['namespace'] == expected
+            and inspection['resolver']['namespace'] == expected
+            and inspection['physical_peers'][0]['namespace'] == physical, 'Unexpected inspected network')
+    print('PASS inspection distinguished the application network from the physical peer', flush=True)
 
 
 def exercise_application(child, network, neighbor):

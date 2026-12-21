@@ -374,6 +374,10 @@ class ResolverServices:
         self.bus = OwnedUnit(network.store, network.spec, "dns-bus", 0, self.command)
         self.resolver = OwnedUnit(network.store, network.spec, "dns-resolver",
             files.plan.service_uid, self.command, network=network.identity)
+        role = getattr(files.plan, 'transport', '')
+        if role in ('inner', 'outer'):
+            for instance in (self.bus, self.resolver):
+                instance.name = 'karyo-' + instance.role + '-' + role + '-' + network.spec.token + '.service'
 
     @property
     def closed(self):
@@ -390,7 +394,7 @@ class ResolverServices:
     def start(self, *, before=None, after=None):
         from .dns import seed_private_dns
         self.files.network.verify()
-        if getattr(self.files.plan, "service_view", None) == "chain-applications":
+        if getattr(self.files.plan, "service_view", None) in ("chain-applications", "chain-inner", "chain-outer"):
             self.files.network.check_admission()
         self.files.network._empty()
         plan = self.files.plan

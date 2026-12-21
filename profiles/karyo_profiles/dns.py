@@ -173,23 +173,35 @@ class ResolverPlan:
             raise NetworkError("Invalid private DNS service or profile group identity")
         if not isinstance(self.config, str) or SAFE_PATH.fullmatch(self.config) is None or ".." in Path(self.config).parts:
             raise NetworkError("Invalid private resolver configuration path")
-        if not isinstance(self.service_view, str) or self.service_view not in {"resolver", "network-manager", "chain-applications"}:
+        if not isinstance(self.service_view, str) or self.service_view not in {"resolver", "network-manager", "chain-applications", "chain-inner", "chain-outer"}:
             raise NetworkError("Unsupported private network service view")
 
-        if self.service_view == "chain-applications" and self.seed != DNSSeed(None, ()):
-            raise NetworkError("Physical DNS is unavailable in the application network")
+        if self.service_view.startswith("chain-") and self.seed != DNSSeed(None, ()):
+            raise NetworkError("A protected network cannot inherit physical DNS")
+
+    @property
+    def transport(self):
+        if self.service_view in ("chain-inner", "chain-outer"):
+            return self.service_view.removeprefix("chain-")
+        return ""
 
     @property
     def namespace_path(self):
+        if self.transport:
+            return "/run/netns/" + self.spec.name + "-" + self.transport
         suffix = "-apps" if self.service_view == "chain-applications" else ""
         return "/run/netns/" + self.spec.name + suffix
 
     @property
     def runtime_name(self):
+        if self.transport:
+            return "karyo/transport-dns/" + self.transport + "-" + self.spec.token
         return "karyo-resolve-" + self.spec.token
 
     @property
     def bus_name(self):
+        if self.transport:
+            return "karyo-resolve-bus-" + self.transport + "-" + self.spec.token
         return "karyo-resolve-bus-" + self.spec.token
 
     @property
@@ -210,23 +222,29 @@ class ResolverPlan:
             # same network. Do not copy a physical link or keep stale replies.
             resolved = ("[Resolve]\nDNS=\nDNS=127.0.0.1\nFallbackDNS=\nDomains=\nDomains=~.\n"
                         "Cache=no\nLLMNR=no\nMulticastDNS=no\nDNSStubListener=yes\n")
+        if self.transport:
+            resolved = ("[Resolve]\nDNS=\nFallbackDNS=\nDomains=\nCache=no\n"
+                        "LLMNR=no\nMulticastDNS=no\nDNSStubListener=yes\n")
+        user = '' if self.transport else f'<allow user="{self.spec.uid}"/>'
         bus = ('<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" '
                '"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">\n'
                f'<busconfig><type>system</type><listen>{self.bus_address}</listen>'
                '<auth>EXTERNAL</auth><policy context="default"><deny user="*"/>'
-               f'<allow user="root"/><allow user="{self.service_uid}"/><allow user="{self.spec.uid}"/>'
+               f'<allow user="root"/><allow user="{self.service_uid}"/>{user}'
                '<deny own="*"/><deny send_destination="*"/><allow receive_sender="*"/></policy>'
                '<policy user="root"><allow send_destination="*"/></policy>'
                f'<policy user="{self.service_uid}">'
-               '<allow own="org.freedesktop.resolve1"/><allow send_destination="*"/></policy>'
-               f'<policy user="{self.spec.uid}">'
-               '<allow send_destination="org.freedesktop.DBus"/>'
-               '<allow send_destination="org.freedesktop.resolve1" send_interface="org.freedesktop.DBus.Properties"/>'
-               '<allow send_destination="org.freedesktop.resolve1" send_interface="org.freedesktop.DBus.Introspectable"/>'
-               '<allow send_destination="org.freedesktop.resolve1" send_interface="org.freedesktop.resolve1.Manager" send_member="GetLink"/>'
-               '<allow send_destination="org.freedesktop.resolve1" send_interface="org.freedesktop.resolve1.Manager" send_member="ResolveHostname"/>'
-               '<allow send_destination="org.freedesktop.resolve1" send_interface="org.freedesktop.resolve1.Manager" send_member="ResolveAddress"/>'
-               '</policy></busconfig>\n')
+               '<allow own="org.freedesktop.resolve1"/><allow send_destination="*"/></policy>')
+        if not self.transport:
+            bus += (f'<policy user="{self.spec.uid}">'
+                    '<allow send_destination="org.freedesktop.DBus"/>'
+                    '<allow send_destination="org.freedesktop.resolve1" send_interface="org.freedesktop.DBus.Properties"/>'
+                    '<allow send_destination="org.freedesktop.resolve1" send_interface="org.freedesktop.DBus.Introspectable"/>'
+                    '<allow send_destination="org.freedesktop.resolve1" send_interface="org.freedesktop.resolve1.Manager" send_member="GetLink"/>'
+                    '<allow send_destination="org.freedesktop.resolve1" send_interface="org.freedesktop.resolve1.Manager" send_member="ResolveHostname"/>'
+                    '<allow send_destination="org.freedesktop.resolve1" send_interface="org.freedesktop.resolve1.Manager" send_member="ResolveAddress"/>'
+                    '</policy>')
+        bus += '</busconfig>\n'
         if self.service_view == "network-manager":
             # Keep the old resolver-only template byte-for-byte restorable.
             # Root owns the unmodified local daemon; only this desktop UID is
@@ -255,6 +273,8 @@ class ResolverPlan:
                 "InaccessiblePaths=-/etc/systemd/resolved.conf.d -/run/systemd/resolved.conf.d -/usr/lib/systemd/resolved.conf.d -/usr/local/lib/systemd/resolved.conf.d")
 
     def client_properties(self):
+        if self.transport:
+            raise NetworkError("Transport resolvers cannot launch workspace clients")
         # These are only DNS/network scope properties. In particular do not
         # restrict the user's capability bounding set or normal password sudo.
         return ("NetworkNamespacePath=" + self.namespace_path,
@@ -264,14 +284,19 @@ class ResolverPlan:
 
 class ResolverFiles:
     def __init__(self, network, seed, accounts=None, *, service_view="resolver"):
-        from .vpn_chain_uplink import ApplicationNetwork, ChainUplink
+        from .vpn_chain_uplink import ApplicationNetwork, ChainUplink, TransportNetwork
+        transport = isinstance(network, TransportNetwork)
+        if (transport != (service_view in ('chain-inner', 'chain-outer'))
+                or transport and service_view != 'chain-' + network.role):
+            raise NetworkError("Resolver view does not match the transport role")
         if isinstance(network, ChainUplink) or isinstance(network, ApplicationNetwork) != (service_view == "chain-applications"):
             raise NetworkError("Resolver view does not match the captured network")
         self.network = network
         self.accounts = LocalAccounts() if accounts is None else accounts
         account = self.accounts.by_uid(network.spec.uid)
+        directory = 'resolver-config-' + network.role if transport else 'resolver-config'
         self.plan = ResolverPlan(network.spec, seed, account.gid, resolver_service_uid(),
-                                 str(network.store.runtime / "resolver-config" / network.spec.token), service_view)
+                                 str(network.store.runtime / directory / network.spec.token), service_view)
         self.fd = None
         self.identity = None
         self.captured = {}
@@ -279,15 +304,17 @@ class ResolverFiles:
 
     def _guard(self):
         self.network.verify()
-        if self.plan.service_view == "chain-applications" and self.network.path != self.plan.namespace_path:
+        if self.plan.service_view.startswith("chain-") and self.network.path != self.plan.namespace_path:
             raise NetworkError("Unexpected application resolver namespace")
         if self.closed:
             raise NetworkError("The private resolver configuration lease is closed")
 
     def create(self):
         self._guard()
-        if self.plan.service_view == "chain-applications":
+        if self.plan.service_view.startswith("chain-"):
             self.network.check_admission()
+        if self.plan.transport:
+            transport_parent(create=True)
         self.network._empty()
         supported_resolver_layout()
         if self.fd is not None:
@@ -313,6 +340,8 @@ class ResolverFiles:
 
     def verify(self, *, complete=True):
         self._guard()
+        if self.plan.transport:
+            transport_parent()
         if self.fd is None or (complete and set(self.captured) != set(self.plan.files())):
             raise NetworkError("The private resolver files were not completely captured")
         current = trusted_directory(self.plan.config)
@@ -360,7 +389,26 @@ class ResolverFiles:
         self.closed = True
 
 
+def transport_parent(*, create=False):
+    # Keep service varlink sockets outside the user-visible /run tree.
+    # systemd binds each leaf only into its own resolver and service units.
+    parent = trusted_directory('/run/karyo', create=create)
+    try:
+        if create:
+            try:
+                os.mkdir('transport-dns', 0o700, dir_fd=parent)
+            except FileExistsError:
+                pass
+        node = os.stat('transport-dns', dir_fd=parent, follow_symlinks=False)
+        if not stat.S_ISDIR(node.st_mode) or node.st_uid != 0 or stat.S_IMODE(node.st_mode) != 0o700:
+            raise NetworkError('The transport DNS parent is not private')
+    finally:
+        os.close(parent)
+
+
 def check_application_admission(files, *, filtered):
+    if getattr(files.plan, "transport", "") in ("outer", "inner"):
+        raise NetworkError("Transport services cannot host application sessions")
     """Check at launch. Ownership verification alone also allows draining."""
     if getattr(files.plan, "service_view", None) == "chain-applications":
         if not filtered:
@@ -376,9 +424,9 @@ def seed_private_dns(files):
     """
     files._guard()
     plan, network = files.plan, files.network
-    if plan.service_view == "chain-applications":
+    if plan.service_view.startswith("chain-"):
         network.check_admission()
-        return  # Only the local forwarder configured in resolved.conf.
+        return  # No physical link seed in any protected domain.
     link = network._inventory(inside=True).get("eth0")
     if link is None or type(link.get("ifindex")) is not int:
         raise NetworkError("The private resolver link is not ready")
