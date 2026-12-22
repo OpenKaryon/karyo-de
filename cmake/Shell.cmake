@@ -15,6 +15,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/ProfileControl.cmake)
 set(shell_dir "${PROJECT_SOURCE_DIR}/shell/src")
 add_library(karyo-shell-core STATIC
     ${shell_dir}/buttons.cpp ${shell_dir}/buttons.h
+    ${shell_dir}/workspacemenu.cpp ${shell_dir}/workspacemenu.h
     ${shell_dir}/taskbarfiledrop.cpp ${shell_dir}/taskbarfiledrop.h
     ${shell_dir}/flyout.cpp ${shell_dir}/flyout.h
     ${shell_dir}/layersurface.cpp ${shell_dir}/layersurface.h
@@ -89,6 +90,22 @@ add_library(karyo-shell-desktop STATIC
     ${shell_dir}/desktopicons.cpp ${shell_dir}/desktopicons.h
     ${shell_dir}/wallpaper.cpp ${shell_dir}/wallpaper.h)
 target_link_libraries(karyo-shell-desktop PUBLIC karyo-shell-core)
+if(BUILD_TESTING)
+    add_executable(karyo-workspace-menu-test tests/workspacemenutest.cpp)
+    target_link_libraries(karyo-workspace-menu-test PRIVATE karyo-shell-core Qt6::Test)
+    add_test(NAME workspace-menu-actions COMMAND karyo-workspace-menu-test)
+    set_tests_properties(workspace-menu-actions PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(karyo-workspace-popup-native tests/workspacepopupnative.cpp)
+    target_link_libraries(karyo-workspace-popup-native PRIVATE karyo-shell-core Qt6::Test)
+    option(KARYO_TEST_WORKSPACE_POPUP_NATIVE "Test workspace popup pixels under private labwc (requires grim/wlrctl)" OFF)
+    if(KARYO_TEST_WORKSPACE_POPUP_NATIVE)
+        add_test(NAME workspace-popup-wayland COMMAND ${Python3_EXECUTABLE}
+            ${PROJECT_SOURCE_DIR}/tests/native_workspace_popup.py $<TARGET_FILE:karyo-workspace-popup-native>
+            ${CMAKE_CURRENT_BINARY_DIR}/workspace-popup-proof)
+        set_tests_properties(workspace-popup-wayland PROPERTIES TIMEOUT 60)
+    endif()
+endif()
 
 add_library(karyo-appearance-publisher STATIC
     ${shell_dir}/appearancepublisher.cpp ${shell_dir}/appearancepublisher.h)

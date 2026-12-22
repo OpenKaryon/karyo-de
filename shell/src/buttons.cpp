@@ -44,6 +44,14 @@ void ShellButton::setHint(const QString &title, const QString &subtitle)
     setAccessibleName(title);
 }
 
+void ShellButton::resetPointerState()
+{
+    setDown(false);
+    setAttribute(Qt::WA_UnderMouse, false);
+    Ui::ToolTip::hideFor(this);
+    update();
+}
+
 void ShellButton::paintBackground(QPainter &painter, qreal radius)
 {
     const Ui::Theme &t = Ui::Theme::current();

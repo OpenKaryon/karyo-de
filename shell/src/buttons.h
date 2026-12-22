@@ -20,6 +20,7 @@ public:
     bool isHighlighted() const { return m_highlighted; }
     // Tooltip shown above the button in the Karyo style.
     void setHint(const QString &title, const QString &subtitle = {});
+    void resetPointerState();
 
 protected:
     void paintBackground(QPainter &painter, qreal radius);

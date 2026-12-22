@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "integrations.h"
 #include "taskbar.h"
+#include "workspacemenu.h"
 #include "taskbarfiledrop.h"
 #include <QRegularExpression>
 #include <QInputDialog>
@@ -80,10 +81,10 @@ QSettings shellSettings()
 }
 
 // The desktops button wears an app tile, like the apps next to it.
-AppStyle desktopsStyle()
+AppStyle desktopsStyle(bool inner = false)
 {
     AppStyle style;
-    style.glyph = QStringLiteral("layers");
+    style.glyph = inner ? QStringLiteral("layout-grid") : QStringLiteral("layers");
     style.tile = Ui::sage(200);
     style.ink = Ui::sage(800);
     return style;
@@ -115,7 +116,7 @@ Taskbar::Taskbar(QScreen *screen, ToplevelManager *toplevels, TrayHost *tray,
     , m_badges(badges)
     , m_start(new StartButton(this))
     , m_desktops(new DockButton(desktopsStyle(), this))
-    , m_innerDesktops(new DockButton(desktopsStyle(), this))
+    , m_innerDesktops(new DockButton(desktopsStyle(true), this))
     , m_chevron(new GlyphButton(QStringLiteral("chevron-up"), 16, QSize(32, 40), 6, this))
     , m_language(new LanguageButton(this))
     , m_quick(new QuickButton(this))
@@ -529,7 +530,9 @@ void Taskbar::activateSlot(Slot &slot)
 
 void Taskbar::showSlotMenu(Slot &slot, const QPoint &globalPos)
 {
+    slot.button->resetPointerState();
     auto *menu = new QMenu(this);
+    connect(menu, &QMenu::aboutToHide, slot.button, &ShellButton::resetPointerState);
     menu->setAttribute(Qt::WA_DeleteOnClose);
     Ui::styleMenu(menu);
     DockButton *button = slot.button;
@@ -585,7 +588,22 @@ void Taskbar::showDesktopsMenu()
         m_desktopMenu->close();
         return;
     }
-    auto *menu = new QMenu(this);
+    auto *menu = new WorkspaceMenu(this);
+    connect(menu, &WorkspaceMenu::renameRequested, this, [this](const QJsonObject &desktop) {
+        if (m_profiles->changing())
+            return;
+        bool accepted = false;
+        const QString label = QInputDialog::getText(this, tr("Rename workspace"),
+            tr("Display name (the home folder is kept)"), QLineEdit::Normal,
+            desktop.value(QStringLiteral("label")).toString(), &accepted).trimmed();
+        if (!accepted || label.isEmpty() || m_profiles->changing())
+            return;
+        auto *job = m_profiles->rename(desktop.value(QStringLiteral("user")).toString(), label);
+        connect(job, &ProfileCommand::finished, this, [this, job](ProfileCommand::Result result) {
+            if (result != ProfileCommand::Success)
+                QMessageBox::warning(this, tr("Could not rename workspace"), job->message());
+        });
+    });
     m_desktopMenu = menu;
     menu->setAttribute(Qt::WA_DeleteOnClose);
     Ui::styleMenu(menu);
@@ -612,6 +630,7 @@ void Taskbar::showDesktopsMenu()
                 if (!desktop.value(QStringLiteral("running")).toBool())
                     text += QStringLiteral(" · ") + tr("not started");
                 auto *action = new QAction(text, menu);
+                action->setData(desktop);
                 action->setCheckable(true);
                 action->setChecked(desktop.value(QStringLiteral("current")).toBool());
                 action->setEnabled(!m_profiles->changing());
@@ -627,22 +646,6 @@ void Taskbar::showDesktopsMenu()
                     });
                 });
                 menu->insertAction(separator, action);
-                auto *rename = new QAction(tr("Rename %1…").arg(desktop.value(QStringLiteral("label")).toString()), menu);
-                rename->setEnabled(!m_profiles->changing());
-                connect(rename, &QAction::triggered, this, [this, user, desktop] {
-                    bool accepted = false;
-                    const QString label = QInputDialog::getText(this, tr("Rename workspace"),
-                        tr("Display name (the home folder is kept)"), QLineEdit::Normal,
-                        desktop.value(QStringLiteral("label")).toString(), &accepted).trimmed();
-                    if (!accepted || label.isEmpty())
-                        return;
-                    auto *renaming = m_profiles->rename(user, label);
-                    connect(renaming, &ProfileCommand::finished, this, [this, renaming](ProfileCommand::Result result) {
-                        if (result != ProfileCommand::Success)
-                            QMessageBox::warning(this, tr("Could not rename workspace"), renaming->message());
-                    });
-                });
-                menu->insertAction(separator, rename);
             }
         }
         place();

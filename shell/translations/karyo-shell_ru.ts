@@ -1296,7 +1296,6 @@
     <message><source>Home folder name (/home/…)</source><translation>Имя домашней папки (/home/…)</translation></message>
     <message><source>Automatic, or choose a name</source><translation>Автоматически или укажите имя</translation></message>
     <message><source>Use the owner password</source><translation>Использовать пароль владельца</translation></message>
-    <message><source>Rename %1…</source><translation>Переименовать %1…</translation></message>
     <message><source>Rename workspace</source><translation>Переименовать воркспейс</translation></message>
     <message><source>Display name (the home folder is kept)</source><translation>Отображаемое имя (папка остаётся прежней)</translation></message>
     <message><source>Could not rename workspace</source><translation>Не удалось переименовать воркспейс</translation></message>
@@ -1482,5 +1481,12 @@
     <message><source>Return %1 to window</source><translation>Вернуть %1 в окно</translation></message>
     <message><source>Could not return to window</source><translation>Не удалось вернуть в окно</translation></message>
     <message><source>The connection is no longer available or is changing desktops. Try its local controls.</source><translation>Подключение больше недоступно или переключает стол. Воспользуйтесь его локальной панелью.</translation></message>
+</context>
+<context>
+    <name>WorkspaceMenu</name>
+    <message>
+        <source>Rename</source>
+        <translation>Переименовать</translation>
+    </message>
 </context>
 </TS>

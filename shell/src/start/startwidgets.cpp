@@ -533,6 +533,9 @@ void PinnedGrid::leaveEvent(QEvent *)
 
 void PinnedGrid::contextMenuEvent(QContextMenuEvent *event)
 {
+    m_hover = -1;
+    m_pressed = -1;
+    update();
     const int index = cellAt(event->pos());
     if (index >= 0)
         Q_EMIT contextMenuRequested(m_apps.at(index), event->globalPos());
@@ -725,6 +728,8 @@ void AppList::leaveEvent(QEvent *)
 
 void AppList::contextMenuEvent(QContextMenuEvent *event)
 {
+    m_hover = -1;
+    update();
     const int row = rowAt(event->pos());
     if (row >= 0)
         Q_EMIT contextMenuRequested(m_apps.at(row), event->globalPos());
