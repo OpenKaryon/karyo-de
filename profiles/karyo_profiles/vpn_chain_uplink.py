@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import os
 import time
 
+from .chain_edits import ExitEdits
 from .networks import NetworkError, NetworkRetained, ProfileNetwork, pin_namespace
 from .vpn_chain_kernel import InnerWatch, NetworkPin
 from .vpn_chain_topology import ChainNetworks, _links, _native
@@ -104,7 +105,8 @@ class ChainUplink(ProfileNetwork):
                 self._claim(role)
             upstream = NetworkPin(self.fd, self.identity)
             self.roles = ChainNetworks(upstream, *(self.domains[role].pin for role in ('outer', 'inner', 'apps')))
-            self.controller, initial = self.roles.start(policy, nets, endpoints, uid=uid, mark=mark)
+            edits = ExitEdits(self.store, self.spec.uid)
+            self.controller, initial = self.roles.start(policy, nets, endpoints, uid=uid, mark=mark, edits=edits)
             links = _links(upstream)
             peers = [('outer', self.roles.outer, nets.physical[2])]
             if nets.direct is not None:

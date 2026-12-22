@@ -11,10 +11,14 @@ from threading import Lock
 import time
 from uuid import uuid4
 
+from .chain_edits import ExitEdits
 from .vpn_chain import ExitAssignment, OuterState, PathGeneration, Transport
 from .vpn_chain_guard import CarrierGate, LEASE_SECONDS
 from .vpn_chain_service import ServiceGate
 from .vpn_chain_recovery import RecoveryGate
+
+
+_UNCERTAIN_EDIT = object()
 
 
 def _now():
@@ -49,11 +53,14 @@ class ChainController:
         self._dns_required = False
         self._dns_probe = self._dns_revision = None
 
-    def install(self):
+    def install(self, *, edits=None):
         """Install both empty tables before enabling links or starting processes."""
         with self._lock:
             if self._ready or self._retained:
                 raise RuntimeError('Gateway pair already used')
+            if edits is not None and not isinstance(edits, ExitEdits):
+                raise ValueError('Expected workspace exit edit storage')
+            self._edits = edits
             self._retained = True
             self._write_service(self._service.install())
             self._write_carrier(self._carrier.install() + self._recovery.install())
@@ -114,20 +121,37 @@ class ChainController:
         cannot acknowledge withdrawal. Leave the hold in place on an unknown
         remote outcome, including a lost reply. No automatic expiry.
         """
+        return self._claim_edit(path, recover=False)
+
+    def recover_exit_edit(self, path):
+        """Reclaim a pending operation after restart. Reconcile before finishing."""
+        return self._claim_edit(path, recover=True)
+
+    def _claim_edit(self, path, *, recover):
         with self._lock:
             self._require_active()
-            if self._carrier.path is not path or self._exit_edit is not None:
+            if recover and self._edits is None:
+                raise ValueError('Missing persistent edit storage')
+            retry = recover and self._exit_edit is _UNCERTAIN_EDIT
+            if self._carrier.path is not path or (self._exit_edit is not None and not retry):
                 raise ValueError('Stale path or an exit edit already in progress')
             self._withdraw_exit()
-            self._exit_edit = object()
+            # Even an uncertain write must leave this controller blocked.
+            if self._edits is None:
+                self._exit_edit = object()
+            else:
+                self._exit_edit = _UNCERTAIN_EDIT
+                self._exit_edit = self._edits.claim(path.policy, recover=recover)
             return self._exit_edit
 
     def finish_exit_edit(self, edit):
         """After reconciliation, allow fresh discovery. Never restore a grant."""
         with self._lock:
             self._require_active()
-            if edit is None or edit is not self._exit_edit:
+            if edit is None or edit is _UNCERTAIN_EDIT or edit is not self._exit_edit:
                 raise ValueError('Missing or obsolete exit edit')
+            if self._edits is not None:
+                self._edits.finish(self._carrier.path.policy, edit)
             self._exit_edit = None
 
     def begin_exit_change(self, path):
@@ -143,6 +167,8 @@ class ChainController:
             if path != self._carrier.path or self._state is OuterState.ATTACHED:
                 raise ValueError('Missing a verified path for this exit assignment')
             self._withdraw_exit()
+            if self._edits is not None:
+                self._edits.require_clear()
             self._pending_exit = object()
             return self._pending_exit
 
@@ -166,6 +192,15 @@ class ChainController:
                 raise ValueError('The exit cannot be a workspace link')
             self._assignment = assignment
             return assignment
+
+    def withdraw_assignment(self, assignment):
+        """Revoke only the caller's publication, even during an in-flight sample."""
+        with self._lock:
+            if self._closed or assignment is None or self._assignment is not assignment:
+                return False
+            self._require_active()
+            self._withdraw_exit()
+            return True
 
     def application_dns(self, path=None, probe=None):
         """Require a live private resolver for this and all subsequent paths.
@@ -267,7 +302,7 @@ class ChainController:
         """
         return self._renew(path, observe, None)
 
-    def renew_exit(self, path, assignment, observe):
+    def renew_exit(self, path, assignment, observe, *, continue_before=None):
         """Sample a current exclusive assignment without extending service access.
 
         A managed session needs its own live DNS probe. Only the trusted
@@ -275,9 +310,9 @@ class ChainController:
         """
         if assignment is None or not callable(observe):
             raise ValueError('Missing exit authorization or observation')
-        return self._renew(path, observe, assignment)
+        return self._renew(path, observe, assignment, continue_before)
 
-    def _renew(self, path, observe, expected):
+    def _renew(self, path, observe, expected, continue_before=None):
         with self._lock:
             self._require_active()
             if path != self._carrier.path:
@@ -317,7 +352,13 @@ class ChainController:
                 return False
             self._ticket = None
             try:
-                if _now() >= deadline:
+                now = _now()
+                if continue_before is not None and not now < continue_before:
+                    # A sleeping observer or slow resolver cannot bridge a
+                    # missed renewal. Require a new discovery instead.
+                    self._withdraw_exit()
+                    return False
+                if now >= deadline:
                     raise TimeoutError('Expired gateway observation')
                 if not path.permits_internet(self._state, binding):
                     self._assignment = binding = None

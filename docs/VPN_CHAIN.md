@@ -199,10 +199,34 @@ at the authority and wait until the client has applied it. Only then call
 closed. On a timeout or unknown result keep the hold until reconciliation.
 Do not release it unconditionally in a cleanup handler.
 
-The local hold covers one controller lifetime. The writer must also keep
-new logins, restarted owners and other clients from acquiring an obsolete
-assignment. The desktop cannot stop an independent server administrator
-from changing policy. Without this coordination leave egress closed.
+For installed workspace networks, preparation also writes a private entry
+under `chain-edits.d/<uid>/pending.json` in the profile configuration directory.
+The owner synchronizes both file and directory before returning the handle.
+Each UID has its own directory lock.
+The file records the profile UID, service IDs, exit group, operation and
+current holder. It contains no membership, credentials or authorization.
+The loss preference may change between logins. A change to the group or
+services requires separate reconciliation. A damaged or unexpected entry
+blocks discovery. Preserve this directory across upgrades and recovery.
+
+An unfinished operation survives controller death, logout and cleanup of
+the runtime journal. A new login can use local applications and reconnect
+the service. It cannot begin discovery while this UID has a pending entry.
+After the previous owner is gone, the trusted writer can reclaim it with
+`edit = recover_exit_edit(path)`. This rotates the holder and preserves
+`edit.operation` for correlation with the writer's own records. Check the
+server outcome and applied client assignment before finishing. Neither
+reclaiming nor finishing grants access. An uncertain failure to prepare
+never authorizes a remote write. If the operation cannot be recovered,
+keep applications offline pending administrator review.
+
+The marker covers a single local workspace UID. It cannot stop a server
+administrator from changing policy or cover other devices and new UIDs.
+The exclusive writer still needs to coordinate all affected clients,
+including ones without an active network at the time of the edit. Keep
+egress closed if the writer cannot guarantee that coordination. The
+diskless two-process recovery test simulates the writer's reconciliation
+after killing the first owner. It does not contact a policy server.
 
 ### Discovering an assignment
 
@@ -229,6 +253,31 @@ from changing policy. Without this coordination leave egress closed.
    old observations cannot restore a revoked assignment, even when the
    group, interface and peers are unchanged. Keep both tickets and
    assignments in the owner process only.
+
+### Continuous observation of a managed exit
+
+After the trusted owner starts discovery it may pass the ticket to
+`ExitWatch.start(controller, path, ticket, group=..., members=...,
+tunnel_index=..., observe=...)` from `chain_exit_watch`. This replaces
+steps 2 and 3. The owner must already control the full assignment and
+prevent changes outside it. No client call, saved setting or previous
+observer can supply this authority.
+
+The callback receives the exact assignment and returns a fresh
+`ExitBinding` or `None`. Use bounded reads of the service and its kernel
+state. It runs synchronously once and then in a dedicated thread, outside
+the controller lock. Keep observations independent of the host event loop
+and bind every read to the same captured service. An observed member can
+change within the assigned set. A changed path, withdrawn assignment or
+missing DNS view ends observation. A missed deadline, including time asleep,
+requires fresh discovery. An exception while reading the provider withdraws
+application access and is reported to the owner.
+
+Call `watch.close()` before releasing any resources used by the observer.
+It withdraws the matching assignment before waiting for a slow read.
+Closing an old watch cannot cancel a newer assignment. Treat failed
+shutdown as pending cleanup. A watch never rediscovers or selects an exit.
+An installation without a trusted assignment owner cannot start a watch.
 
 The managed carrier uses `refresh_links(path)` for the two service links.
 It never refreshes an application permit, cancels discovery or invalidates

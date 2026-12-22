@@ -115,7 +115,7 @@ class ChainNetworks:
     def _inventory(self):
         return {pin: _links(pin) for pin in (self.upstream, self.outer, self.inner, self.applications)}
 
-    def start(self, policy, nets, endpoints, *, uid=None, mark=None):
+    def start(self, policy, nets, endpoints, *, uid=None, mark=None, edits=None):
         """Install both empty gates. No route or recovery permission is renewed here."""
         if not isinstance(policy, ChainPolicy) or not isinstance(nets, ChainSubnets):
             raise ValueError('Missing workspace network policy')
@@ -154,7 +154,7 @@ class ChainNetworks:
         recovery = RecoveryGate(physical, nets.physical[2], endpoints, uid=uid, mark=mark)
         owner = kernel_controller(service, carrier, recovery,
                                   applications=self.applications, inner=self.inner, outer=self.outer)
-        owner.install()
+        owner.install(edits=edits)
         try:
             after = self._inventory()
             if (any(set(inventory[p]) != set(after[p]) for p in local)

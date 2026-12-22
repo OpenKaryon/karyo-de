@@ -5,10 +5,15 @@ import os
 from ipaddress import IPv4Address, IPv4Network
 import subprocess
 import sys
+import tempfile
+from threading import Event, Thread
 import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from karyo_profiles.chain_edits import ExitEdits
+from karyo_profiles.chain_exit_watch import ExitWatch
+from karyo_profiles.storage import ConfigStore
 from karyo_profiles.vpn_chain import ChainPolicy, ExitBinding, OuterState, PathGeneration, Transport
 from karyo_profiles.chain_transport import ManagedTransport, TransportLease, active_tun
 from karyo_profiles.vpn_chain_controller import ChainController
@@ -108,6 +113,9 @@ class KernelBindingTest(unittest.TestCase):
 
 class ControllerTest(unittest.TestCase):
     def setUp(self):
+        self.start_controller()
+
+    def start_controller(self, edits=None):
         self.events = []
         self.policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-group', 'direct-inner-only')
         self.path = PathGeneration(self.policy, Transport.BLOCKED, 'a' * 32)
@@ -119,7 +127,7 @@ class ControllerTest(unittest.TestCase):
         self.owner = ChainController(service, carrier, self.writer('service'), self.writer('carrier'),
                                      recovery=self.recovery)
         self.fail_once = None
-        self.assertEqual(self.owner.install(), self.path)
+        self.assertEqual(self.owner.install(edits=edits), self.path)
         self.events.clear()
 
     def writer(self, hop):
@@ -597,6 +605,215 @@ class ControllerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.publish(path)
         self.owner.finish_exit_edit(second)
+
+    def watch(self, path, observe):
+        ticket = self.owner.begin_exit_change(path)
+        watch = ExitWatch.start(self.owner, path, ticket, group=self.policy.exit_group,
+                                members=frozenset(('first', 'second')), tunnel_index=9, observe=observe)
+        self.addCleanup(watch.close)
+        return watch
+
+    @staticmethod
+    def answer(assignment, peer='first'):
+        return ExitBinding(assignment.path, assignment.group, peer, True, True, True, True,
+                           assignment.tunnel_index, assignment)
+
+    def test_watch_does_not_refresh_transport_or_cancel_a_new_exit(self):
+        path = self.change(self.path, OuterState.UP)
+        self.owner.application_dns(path, lambda: True)
+        self.events.clear()
+        watch = self.watch(path, self.answer)
+        self.assertTrue(any(b'add element inet karyo_chain permit_' in data for _, data in self.events))
+        self.assertTrue(all(name == 'service' and b'transport_' not in data for name, data in self.events))
+        fresh = self.watch(path, lambda row: self.answer(row, 'second'))
+        self.events.clear()
+        watch.close()
+        self.assertFalse(self.events)
+        self.assertFalse(self.owner.renew_exit(path, watch.assignment, self.fail))
+        fresh.close()
+        self.assertEqual(self.events[-1], ('service', (
+            'flush set inet karyo_chain permit_' + path.generation + '\n').encode()))
+
+    def test_continuous_watch_accepts_another_member_then_revokes_on_loss(self):
+        path = self.change(self.path, OuterState.UP)
+        self.owner.application_dns(path, lambda: True)
+        peers = iter(('first', 'second', None))
+        withdrawn = Event()
+        write = self.owner._write_service
+
+        def observe(row):
+            peer = next(peers)
+            return self.answer(row, peer) if peer else None
+
+        def track(batch):
+            write(batch)
+            if b'add element' not in batch:
+                withdrawn.set()
+
+        watch = self.watch(path, observe)
+        self.events.clear()
+        with patch.object(self.owner, '_write_service', track):
+            self.assertTrue(withdrawn.wait(4))
+            watch.close()
+        self.assertEqual(len(self.events), 2)
+        self.assertIn(b'add element inet karyo_chain permit_', self.events[0][1])
+        self.assertNotIn(b'add element', self.events[1][1])
+        self.assertFalse(self.owner.renew_exit(path, watch.assignment, self.fail))
+        self.assertTrue(self.owner.refresh_links(path))
+
+    def test_watch_retires_before_joining_a_slow_read(self):
+        path = self.change(self.path, OuterState.UP)
+        self.owner.application_dns(path, lambda: True)
+        first, reading, release = Event(), Event(), Event()
+
+        def sample(row):
+            if first.is_set():
+                reading.set()
+                if not release.wait(5):
+                    raise RuntimeError('No observer release')
+            first.set()
+            return self.answer(row)
+
+        watch = self.watch(path, sample)
+        self.assertTrue(reading.wait(3))
+        self.events.clear()
+        withdrawn = Event()
+        original = self.owner.withdraw_assignment
+
+        def revoke(assignment):
+            if original(assignment):
+                withdrawn.set()
+
+        with patch.object(self.owner, 'withdraw_assignment', revoke):
+            closer = Thread(target=watch.close)
+            closer.start()
+            try:
+                self.assertTrue(withdrawn.wait(2))
+                self.assertTrue(closer.is_alive())
+                self.assertFalse(self.owner.renew_exit(path, watch.assignment, self.fail))
+            finally:
+                release.set()
+                closer.join(3)
+            self.assertFalse(closer.is_alive())
+        self.assertEqual(self.events, [('service', (
+            'flush set inet karyo_chain permit_' + path.generation + '\n').encode())])
+
+    def test_missed_renewal_during_dns_check_requires_new_discovery(self):
+        path = self.change(self.path, OuterState.UP)
+        clock = [10.0]
+
+        def dns():
+            clock[0] += 1
+            return True
+
+        self.owner.application_dns(path, dns)
+        binding = self.publish(path)
+        with patch('karyo_profiles.vpn_chain_controller._now', side_effect=lambda: clock[0]):
+            self.assertFalse(self.owner.renew_exit(path, binding.assignment, lambda: binding, continue_before=11))
+        self.assertFalse(self.owner.renew_exit(path, binding.assignment, self.fail))
+        self.assertTrue(self.owner.refresh_links(path))
+
+    def test_initial_watch_rejection_does_not_retire_service(self):
+        path = self.change(self.path, OuterState.UP)
+        self.owner.application_dns(path, lambda: True)
+
+        def unavailable(row):
+            raise OSError('Observation failed')
+
+        for observer in (unavailable, lambda row: None, lambda row: self.answer(row, 'other')):
+            with self.assertRaises(RuntimeError):
+                self.watch(path, observer)
+            self.assertTrue(self.owner.refresh_links(path))
+        self.watch(path, self.answer).close()
+
+    def edit_store(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(dir='/root')))
+        return ConfigStore(root / 'etc', root / 'legacy', root / 'run')
+
+    @unittest.skipUnless(os.geteuid() == 0, 'Requires private profile storage')
+    def test_restart_requires_reconciliation_even_with_a_new_path_and_resolver(self):
+        store = self.edit_store()
+        self.start_controller(ExitEdits(store, 1003))
+        path = self.change(self.path, OuterState.UP)
+        self.owner.application_dns(path, lambda: True)
+        previous = self.publish(path)
+        self.assertTrue(self.grants(path, previous))
+        edit = self.owner.prepare_exit_edit(path)
+        self.owner.retire()
+        with ExitEdits(store, 1003)._locked():
+            other = ExitEdits(store, 1004)
+            other.require_clear()
+            other.finish(self.policy, other.claim(self.policy, recover=False))
+            with self.assertRaises(BlockingIOError):
+                ExitEdits(store, 1003).claim(self.policy, recover=True)
+
+        # No controller object or volatile state is shared by the next login.
+        self.start_controller(ExitEdits(store, 1003))
+        path = self.change(self.path, OuterState.UP)
+        self.owner.application_dns(path, lambda: True)
+        self.assertFalse(self.owner.renew_exit(path, previous.assignment, self.fail))
+        with self.assertRaises(ValueError):
+            self.publish(path)
+        with self.assertRaises(ValueError):
+            self.owner.prepare_exit_edit(path)
+        recovered = self.owner.recover_exit_edit(path)
+        self.assertEqual(edit.operation, recovered.operation)
+        self.assertNotEqual(edit.holder, recovered.holder)
+        with self.assertRaises(ValueError):
+            self.owner.finish_exit_edit(edit)
+        with self.assertRaises(ValueError):
+            ExitEdits(store, 1003).finish(self.policy, edit)
+        with self.assertRaises(ValueError):
+            self.publish(path)
+        self.events.clear()
+        self.owner.finish_exit_edit(recovered)
+        self.assertFalse(self.events)
+        self.assertFalse(self.grants(path, previous))
+        self.assertTrue(self.grants(path, self.publish(path)))
+        ExitEdits(store, 1003).require_clear()
+
+    @unittest.skipUnless(os.geteuid() == 0, 'Requires private profile storage')
+    def test_failed_edit_sync_never_acknowledges_or_reopens(self):
+        edits = ExitEdits(self.edit_store(), 1003)
+        self.start_controller(edits)
+        path = self.change(self.path, OuterState.UP)
+        self.assertTrue(self.grants(path, self.publish(path)))
+        from karyo_profiles.storage import atomic_write
+
+        def uncertain(*args, **kwargs):
+            atomic_write(*args, **kwargs)
+            raise OSError('Unknown durability')
+
+        with patch('karyo_profiles.chain_edits.atomic_write', uncertain), self.assertRaises(OSError):
+            self.owner.prepare_exit_edit(path)
+        with self.assertRaises(ValueError):
+            self.publish(path)
+        recovered = self.owner.recover_exit_edit(path)
+        with patch('karyo_profiles.chain_edits.os.unlink', side_effect=OSError), self.assertRaises(OSError):
+            self.owner.finish_exit_edit(recovered)
+        with self.assertRaises(ValueError):
+            self.publish(path)
+        self.owner.finish_exit_edit(recovered)
+        self.assertTrue(self.grants(path, self.publish(path)))
+
+    @unittest.skipUnless(os.geteuid() == 0, 'Requires private profile storage')
+    def test_uncertain_edit_cannot_move_to_another_group_or_disappear_with_bad_metadata(self):
+        edits = ExitEdits(self.edit_store(), 1003)
+        edit = edits.claim(self.policy, recover=False)
+        marker = edits.directory / edits.name
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+        with self.assertRaises(ValueError):
+            edits.claim(replace(self.policy, exit_group='other'), recover=True)
+        recovered = edits.claim(replace(self.policy, outer_loss='block'), recover=True)
+        self.assertEqual(edit.operation, recovered.operation)
+        marker.write_bytes(b'{}')
+        with self.assertRaises(ValueError):
+            edits.claim(self.policy, recover=True)
+        with self.assertRaises(ValueError):
+            edits.require_clear()
+        with self.assertRaises(ValueError):
+            edits.finish(self.policy, recovered)
+        self.assertEqual(marker.read_bytes(), b'{}')
 
     def test_exit_edit_rejects_late_discovery_and_inflight_observation(self):
         path = self.change(self.path, OuterState.UP)

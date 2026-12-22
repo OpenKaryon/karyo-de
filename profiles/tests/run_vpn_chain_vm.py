@@ -259,6 +259,8 @@ def main():
                         or 'PASS inspection distinguished the application network from the physical peer' not in lines
                         or 'PASS original host routes and firewall inventory' not in lines):
         raise SystemExit('Missing guest physical forwarding observation')
+    if not services and 'PASS pending exit edit survived owner death and journal recovery' not in lines:
+        raise SystemExit('Missing persistent exit edit observation')
     if not services and 'PASS closed TCP recovery socket released its gateway port' not in lines:
         raise SystemExit('Missing orphaned TCP transport cleanup observation')
     if result.returncode or lines.count('QA_PASS') != 1 or 'QA_FAIL' in lines or 'VERSION_CODENAME=' + args.dist not in lines:

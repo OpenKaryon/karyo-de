@@ -35,7 +35,7 @@ ACCOUNTS = SimpleNamespace(by_uid={MAIN.uid: MAIN, CHILD.uid: CHILD}.__getitem__
 SESSIONS = SimpleNamespace(get=lambda name: SOURCE, owners=lambda uid: ())
 
 
-def _controller(store, channel, port, interrupt):
+def _controller(store, channel, port, interrupt, prior):
     with RuntimeJournal() as journal, store.locked():
         from karyo_profiles.model import DesktopSettings
         policy = ChainPolicy('org.example.Outer', 'org.example.Inner', 'qa-exit', 'direct-inner-only')
@@ -46,18 +46,35 @@ def _controller(store, channel, port, interrupt):
         owner, path = lease.attach(policy, nets, (('udp', IPv4Address(target), port),), mark=45678)
         owner.renew(path)
         if interrupt:
+            # This process has a fresh runtime journal and namespace. A
+            # pending remote mutation still excludes even fresh discovery.
+            try:
+                owner.begin_exit_change(path)
+            except ValueError:
+                pass
+            else:
+                raise RuntimeError('Restart forgot the pending exit edit')
+            edit = owner.recover_exit_edit(path)
+            if edit.operation != prior:
+                raise RuntimeError('Restart did not recover the same operation')
+            # Simulate the exclusive writer completing reconciliation.
+            owner.finish_exit_edit(edit)
+            owner.begin_exit_change(path)
+            print('PASS pending exit edit survived owner death and journal recovery', flush=True)
             lease.network.retire()
             record = journal.record(lease.token)
             journal.change(record, dict(record, vpn_chain=dict(record['vpn_chain'], pending='remove')))
             lease.network._ip('netns', 'delete', lease.network.domains['apps'].name)
-        channel.sendall(lease.token.encode('ascii'))
+        else:
+            edit = owner.prepare_exit_edit(path)
+        channel.sendall((lease.token + edit.operation).encode('ascii'))
         while True:
             if not interrupt:
                 owner.renew(path)
             time.sleep(.5)
 
 
-def _scenario(lab, store, interrupt):
+def _scenario(lab, store, interrupt, prior):
     with socket.socket(type=socket.SOCK_DGRAM) as receiver:
         receiver.bind(('0.0.0.0', 0))
         receiver.settimeout(.75)
@@ -66,15 +83,16 @@ def _scenario(lab, store, interrupt):
         if child == 0:
             control.close()
             try:
-                _controller(store, ready, receiver.getsockname()[1], interrupt)
+                _controller(store, ready, receiver.getsockname()[1], interrupt, prior)
             except BaseException:
                 traceback.print_exc()
             os._exit(1)
         ready.close()
         try:
             control.settimeout(45)
-            token = control.recv(64).decode('ascii')
-            lab.check(len(token) == 32, 'No acknowledged workspace')
+            receipt = control.recv(65).decode('ascii')
+            lab.check(len(receipt) == 64, 'No acknowledged workspace edit')
+            token, operation = receipt[:32], receipt[32:]
             name = 'karyo-' + token
             if not interrupt:
                 with lab.namespace(name + '-outer'), socket.socket(type=socket.SOCK_DGRAM) as sender:
@@ -149,18 +167,20 @@ def _scenario(lab, store, interrupt):
         with RuntimeJournal() as journal:
             recover_profiles(journal, store, accounts=ACCOUNTS, sessions=SESSIONS)
             lab.check(not journal.snapshot()['profiles'], 'Stale receipt after recovery')
+        return operation
 
 
 def exercise(lab):
     lab.check('karyo_chain_test=disposable' in Path('/proc/cmdline').read_text().split()
               and os.geteuid() == 0 and not lab.run('ip', 'netns', 'list'), 'Only use the offline lab')
-    store = ConfigStore(configuration=Path('/run/qa-config'))
+    store = ConfigStore(configuration=Path('/etc/qa-config'))
     store.configuration.mkdir()
     (store.configuration / 'desktops.conf').write_text('primary secondary\n')
     with store.locked():
         neighbor = create_network(store, 1002)
+    prior = None
     for partial in (False, True):
-        _scenario(lab, store, partial)
+        prior = _scenario(lab, store, partial, prior)
         with store.locked():
             neighbor.verify()
         lab.check(len(lab.run('ip', 'netns', 'list').splitlines()) == 1, 'Unexpected domain after recovery')
