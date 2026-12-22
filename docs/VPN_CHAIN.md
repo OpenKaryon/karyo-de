@@ -1,8 +1,9 @@
 # Two-stage workspace VPN policy
 
 The opt-in network mode is under development. The host can load a
-registered launch inventory for a protected child. Distribution provisioning
-and application egress through a verified exit still require integration.
+registered launch inventory for a protected child. New account provisioning
+accepts a separate private launch seed. Application egress still requires
+an authority that can enforce the selected exit group.
 Ordinary workspaces retain their single VPN mode.
 
 ## Persisted workspace settings
@@ -20,8 +21,25 @@ The guarded allocator requires a stored policy and checks the exact
 policy again before creating downstream interfaces. Changing settings
 does not retrofit a running session. An existing session cannot be
 selected as a protected target by its login name alone. Do not provision
-a protected workspace on an installed system until the supervisor can
-also bring up both provider contexts.
+a production workspace until the assignment owner can guarantee exclusive
+egress throughout a route change.
+
+For a new child, the root composition process supplies a validated
+`ChainPolicy`, a `ChainSeed` parsed from its private installation input
+and the workstation role to `AccountProvisioner.add` as `vpn_chain`,
+`chain_seed` and `workstation`. The seed includes both declaration digests,
+four reserved links, DNS inventory and recovery endpoints. It never
+supplies a UID, an executable, a live interface or an authorization.
+The desktop verifies the packages before allocation and binds the real
+local account under the configuration lock. The initial loss policy also
+sets the next-login choice. Both settings and inventory must be readable
+and consistent before activation.
+
+A failed activation can roll back only while the account is known to be
+locked and the published inventory still matches. An existing inventory,
+uncertain publication or changed file requires administrator review.
+Subsequent initialization uses `verify_installed` under the lock without
+restoring the initial loss choice.
 
 ## Loss policy in Settings
 
@@ -66,8 +84,8 @@ workspaces and ordinary VPNs have no selector. Adding a preference to an
 old file alone fails inventory validation. Upgrade the account helpers,
 shell, lock and Settings together before enabling the field. An earlier
 lock rejects unknown settings and stops startup. Rebuild graphical QA
-guests when changing the shared account parser. The distribution still needs
-to provision the two registered packages and the private inventory.
+guests when changing the shared account parser. Provide both registered
+packages before processing the external launch inputs.
 
 ## First entry
 
@@ -820,8 +838,8 @@ The refresh thread uses the current generation only. Its owner deadline
 includes suspended time. A late poll after 30 seconds cannot extend an
 expired owner deadline. The kernel retains the shorter per-permit timeout
 if the owner process disappears. Explicit shutdown joins the refresh
-thread before retiring its descriptors. Distribution tooling must still
-provision the launch inventory from trusted package and recipe inputs.
+thread before retiring its descriptors. Distribution provisioning requires
+the separate private launch inventory and trusted package declarations.
 
 ## Network inspection
 

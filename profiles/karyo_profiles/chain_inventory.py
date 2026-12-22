@@ -71,11 +71,15 @@ def _read(store, account):
         os.close(fd)
 
 
-def _packages(plan, settings):
-    service = load_inner(plan.policy.inner, expected=plan.inner_digest)
-    if service.workstation_only and not settings.workstation:
+def check_declarations(policy, workstation, inner_digest, outer_digest):
+    service = load_inner(policy.inner, expected=inner_digest)
+    if service.workstation_only and not workstation:
         raise ProviderUnavailable()
-    OuterPackage.load(plan.policy.outer, plan.outer_digest)
+    OuterPackage.load(policy.outer, outer_digest)
+
+
+def _packages(plan, settings):
+    check_declarations(plan.policy, settings.workstation, plan.inner_digest, plan.outer_digest)
 
 
 def install(store, plan, *, direct_link=None):

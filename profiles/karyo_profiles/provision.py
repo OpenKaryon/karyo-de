@@ -171,7 +171,8 @@ class AccountProvisioner:
         raise ValueError("The desktop name, group, metadata or home directory is already in use")
 
     def add(self, caller_uid, caption, *, name="", protection="none", password=None,
-            home_encryption="none", on_leave="keep", application_role="", vpn_chain=None):
+            home_encryption="none", on_leave="keep", application_role="", vpn_chain=None,
+            chain_seed=None, workstation=False):
         if os.geteuid() != 0:
             raise PermissionError("Only the privileged desktop helper creates users")
         caption = label(caption)
@@ -179,7 +180,15 @@ class AccountProvisioner:
             raise ValueError("Desktop login must be text")
         settings = DesktopSettings(password=protection, home_encryption=home_encryption,
                                    on_leave=on_leave, application_role=application_role,
-                                   vpn="chain" if vpn_chain is not None else "none", vpn_chain=vpn_chain)
+                                   vpn="chain" if vpn_chain is not None else "none", vpn_chain=vpn_chain,
+                                   workstation=workstation)
+        if chain_seed is not None:
+            from dataclasses import replace
+            from .chain_provision import ChainSeed, require_available, verify_installed
+            if type(chain_seed) is not ChainSeed or vpn_chain is None:
+                raise ValueError("A launch seed requires a protected workspace")
+            settings = replace(settings, next_outer_loss=vpn_chain.outer_loss)
+            chain_seed.check_packages(vpn_chain, workstation)
         if settings.password == "separate":
             if (not isinstance(password, str) or not 1 <= len(password.encode("utf-8")) <= 1024
                     or any(c in password for c in "\0\r\n")):
@@ -195,6 +204,10 @@ class AccountProvisioner:
             owner = self.backend.accounts.account(before.owner(caller.name))
             child = self.choose_name(caption, name, before)
             after = before.with_child(caller.name, child)
+            inventory = None
+            publishing = False
+            if chain_seed is not None:
+                require_available(self.store, child)
             # Read/validate everything possible before creating a locked account.
             owner_hash = self.backend.accounts.password_hash(owner.name)
             groups = self.backend.inherited_groups(owner)
@@ -220,6 +233,12 @@ class AccountProvisioner:
                     self.prepare_home(pending.account)
                 self.store.save_settings(child, settings)
                 self.store.save_ownership(after)
+                if chain_seed is not None:
+                    inventory = chain_seed.bind(self.store, pending.account, settings)
+                    publishing = True
+                    inventory.publish(self.store)
+                    publishing = False
+                    verify_installed(self.store, pending.account, settings, chain_seed)
                 # No fallible publication follows this activation. Future session
                 # startup must hold the same store lock while reading eligibility.
                 self.backend.activate(pending, settings, password, owner_hash)
@@ -238,6 +257,12 @@ class AccountProvisioner:
                         raise RuntimeError("An encrypted home requires captured administrator recovery")
                     if not self.backend.can_rollback(pending):
                         raise RuntimeError("New account may already be usable or changed")
+                    if publishing:
+                        # A failed directory sync can leave an installed file.
+                        # Retain this locked account for explicit recovery.
+                        raise RuntimeError("Unconfirmed launch inventory publication")
+                    if inventory is not None:
+                        inventory.rollback(self.store)
                     current = self.store.ownership()
                     if current == after:
                         self.store.save_ownership(before)

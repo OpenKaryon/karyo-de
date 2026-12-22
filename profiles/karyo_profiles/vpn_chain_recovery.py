@@ -21,6 +21,10 @@ def validate_transport(source, endpoints, uid, mark):
         raise ValueError('Invalid transport UID')
     if mark is not None and (type(mark) is not int or not 1 <= mark < 2**32):
         raise ValueError('Invalid kernel transport mark')
+    validate_endpoints(source, endpoints)
+
+
+def validate_endpoints(source, endpoints):
     if type(endpoints) is not tuple or not 1 <= len(endpoints) <= 128:
         raise ValueError('Missing or excessive recovery destinations')
     for endpoint in endpoints:
