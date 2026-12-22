@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import sys
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -50,6 +50,31 @@ class CarrierReportsTest(unittest.TestCase):
         self.report.assert_not_called()
         error.assert_called_once()
         reply.assert_not_called()
+
+    def test_sender_lost_between_uid_and_pid_retires_the_worker(self):
+        from dbus.exceptions import DBusException
+        from karyo_profiles.worker_collection import WorkerCollection
+        from karyo_profiles.worker_origin import WorkerOrigin
+
+        origin = WorkerOrigin.__new__(WorkerOrigin)
+        origin.bus, origin.sender = Mock(), ':1.2'
+        origin.pidfd, origin.cgroup_fd = 20, 21
+        origin.identity = SimpleNamespace(uid=1001, pid=42, cgroup_node=(1, 2))
+        query = origin.bus.get_object.return_value.get_dbus_method.return_value
+        context = Mock()
+        context.verify.side_effect = lambda require_active: origin.verify()
+        workers = WorkerCollection(SimpleNamespace(journal=Mock()))
+        workers.live[self.instance] = SimpleNamespace(context=context, unit=SimpleNamespace(pidfd=None))
+        workers.record = Mock(return_value={'phase': None})
+        workers.retire = Mock()
+        node = SimpleNamespace(st_dev=1, st_ino=2)
+        for error in ('NameHasNoOwner', 'NoReply'):
+            with self.subTest(error=error), patch('select.select', return_value=([], [], [])), \
+                    patch('os.fstat', return_value=node):
+                workers.retire.reset_mock()
+                query.side_effect = [1001, DBusException('lost sender', name='org.freedesktop.DBus.Error.' + error)]
+                workers.poll()
+                workers.retire.assert_called_once_with(self.instance)
 
     def test_stop_supersedes_an_undispatched_loss(self):
         reply, error = self.send('interrupted')

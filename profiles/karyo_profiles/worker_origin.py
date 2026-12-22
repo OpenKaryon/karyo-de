@@ -13,9 +13,16 @@ def node(path):
 
 
 def daemon_call(bus, method, sender):
-    daemon = bus.get_object('org.freedesktop.DBus', '/org/freedesktop/DBus',
-                            introspect=False)
-    return daemon.get_dbus_method(method, 'org.freedesktop.DBus')(sender, timeout=2)
+    # A name may disappear between the UID and PID queries, before
+    # NameOwnerChanged reaches the owner. Treat an unverifiable sender
+    # like a lost pidfd so the normal worker retirement path runs.
+    from dbus.exceptions import DBusException
+    try:
+        daemon = bus.get_object('org.freedesktop.DBus', '/org/freedesktop/DBus',
+                                introspect=False)
+        return daemon.get_dbus_method(method, 'org.freedesktop.DBus')(sender, timeout=2)
+    except DBusException as exc:
+        raise PermissionError('Could not verify the activation sender') from exc
 
 
 @dataclass(frozen=True)
