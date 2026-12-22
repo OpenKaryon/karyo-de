@@ -560,6 +560,77 @@ class ControllerTest(unittest.TestCase):
         proof = self.publish(path)
         self.assertFalse(self.grants(path, replace(proof, assignment=replace(proof.assignment))))
 
+    def test_exit_edit_blocks_discovery_across_carrier_and_dns_replacement(self):
+        path = self.change(self.path, OuterState.UP)
+        self.owner.application_dns(path, lambda: True)
+        previous = self.publish(path)
+        self.assertTrue(self.grants(path, previous))
+        self.events.clear()
+        edit = self.owner.prepare_exit_edit(path)
+        self.assertEqual(self.events, [('service', (
+            'flush set inet karyo_chain permit_' + path.generation + '\n').encode())])
+        self.assertFalse(self.owner.renew_exit(path, previous.assignment, self.fail))
+        with self.assertRaises(ValueError):
+            self.owner.prepare_exit_edit(path)
+        self.assertTrue(self.owner.refresh_links(path))
+        self.assertFalse(self.grants(path, previous))
+        for state in (OuterState.LOST, OuterState.UP):
+            path = self.change(path, state)
+            self.owner.application_dns(path, lambda: True)
+            self.assertTrue(self.owner.refresh_links(path))
+            with self.assertRaises(ValueError):
+                self.publish(path)
+        for key in (None, object()):
+            with self.assertRaises(ValueError):
+                self.owner.finish_exit_edit(key)
+        with self.assertRaises(ValueError):
+            self.publish(path)
+        self.events.clear()
+        self.owner.finish_exit_edit(edit)
+        self.assertFalse(self.events)
+        self.assertFalse(self.grants(path, previous))
+        current = self.publish(path)
+        self.assertTrue(self.grants(path, current))
+        second = self.owner.prepare_exit_edit(path)
+        with self.assertRaises(ValueError):
+            self.owner.finish_exit_edit(edit)
+        with self.assertRaises(ValueError):
+            self.publish(path)
+        self.owner.finish_exit_edit(second)
+
+    def test_exit_edit_rejects_late_discovery_and_inflight_observation(self):
+        path = self.change(self.path, OuterState.UP)
+        pending = self.owner.begin_exit_change(path)
+        edit = self.owner.prepare_exit_edit(path)
+        args = dict(group='qa-group', members=frozenset(('test-member',)), tunnel_index=9)
+        for held in (True, False):
+            if not held:
+                self.owner.finish_exit_edit(edit)
+            with self.assertRaises(ValueError):
+                self.owner.publish_exits(path, pending, **args)
+        self.owner.application_dns(path, lambda: True)
+        binding = self.publish(path)
+
+        def sample():
+            edit = self.owner.prepare_exit_edit(path)
+            self.owner.finish_exit_edit(edit)
+            self.events.clear()
+            return binding
+
+        self.assertFalse(self.owner.renew_exit(path, binding.assignment, sample))
+        self.assertFalse(self.events)
+
+    def test_no_exit_edit_ack_on_wrong_lifetime_or_failed_withdrawal(self):
+        path = self.change(self.path, OuterState.UP)
+        with self.assertRaises(ValueError):
+            self.owner.prepare_exit_edit(self.path)
+        self.assertTrue(self.grants(path, self.publish(path)))
+        self.fail_once = 'service'
+        with self.assertRaises(OSError):
+            self.owner.prepare_exit_edit(path)
+        with self.assertRaises(RuntimeError):
+            self.publish(path)
+
     def test_assignment_replacement_closes_even_on_same_path_group_and_device(self):
         path = self.change(self.path, OuterState.UP)
         old = self.publish(path)

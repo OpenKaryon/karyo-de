@@ -183,9 +183,33 @@ on the same tunnel without advance notice, leave application access closed.
 Polling the current selection can detect this after traffic has already
 passed.
 
-1. Call `begin_exit_change(path)` before editing the assignment or starting
-   asynchronous discovery. Wait for the application permit to be flushed.
-   This leaves the service transport and local DNS observer in place.
+### Editing server policy
+
+Before submitting an edit, the exclusive writer must stop new assignments
+across affected logins. For each active controller call
+`edit = prepare_exit_edit(path)`. A returned handle confirms that the
+local application permit has been flushed and new discovery is suspended.
+Abort the edit if any withdrawal failed. Keep the handle in its owner.
+Do not pass it to the service, serialize it or reuse it with a new owner.
+
+The service may reconnect while the edit is pending. Replacing the
+transport or DNS does not release the hold. Confirm the final assignment
+at the authority and wait until the client has applied it. Only then call
+`finish_exit_edit(edit)`. This allows new discovery and leaves applications
+closed. On a timeout or unknown result keep the hold until reconciliation.
+Do not release it unconditionally in a cleanup handler.
+
+The local hold covers one controller lifetime. The writer must also keep
+new logins, restarted owners and other clients from acquiring an obsolete
+assignment. The desktop cannot stop an independent server administrator
+from changing policy. Without this coordination leave egress closed.
+
+### Discovering an assignment
+
+1. Call `begin_exit_change(path)` before asynchronous discovery of a stable
+   assignment. This withdraws the application permit while preserving
+   service transport and the local DNS observer. Another discovery can
+   supersede this ticket. It cannot reserve an interval for a policy edit.
    Discard the returned ticket for a withdrawal without a replacement.
 2. While the gate is closed, validate the exclusive routing policy, exact
    group, complete set of allowed peer identities and captured inner tunnel

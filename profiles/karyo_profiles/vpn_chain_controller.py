@@ -44,6 +44,8 @@ class ChainController:
         self._ready = self._closed = False
         self._retained = False
         self._assignment = self._pending_exit = None
+        # An administrative edit spans transport and resolver generations.
+        self._exit_edit = None
         self._dns_required = False
         self._dns_probe = self._dns_revision = None
 
@@ -105,14 +107,39 @@ class ChainController:
             self._close_both()
             raise
 
+    def prepare_exit_edit(self, path):
+        """Close the application gate and suspend discovery before a policy edit.
+
+        Only the trusted writer may keep this local handle. A failed write
+        cannot acknowledge withdrawal. Leave the hold in place on an unknown
+        remote outcome, including a lost reply. No automatic expiry.
+        """
+        with self._lock:
+            self._require_active()
+            if self._carrier.path is not path or self._exit_edit is not None:
+                raise ValueError('Stale path or an exit edit already in progress')
+            self._withdraw_exit()
+            self._exit_edit = object()
+            return self._exit_edit
+
+    def finish_exit_edit(self, edit):
+        """After reconciliation, allow fresh discovery. Never restore a grant."""
+        with self._lock:
+            self._require_active()
+            if edit is None or edit is not self._exit_edit:
+                raise ValueError('Missing or obsolete exit edit')
+            self._exit_edit = None
+
     def begin_exit_change(self, path):
-        """Close before any membership edit or asynchronous discovery.
+        """Close before asynchronous discovery of a stable assignment.
 
         Keep both the returned ticket and the eventual assignment inside the
         trusted owner. A withdrawal can simply discard the new ticket.
         """
         with self._lock:
             self._require_active()
+            if self._exit_edit is not None:
+                raise ValueError('An exit edit is in progress')
             if path != self._carrier.path or self._state is OuterState.ATTACHED:
                 raise ValueError('Missing a verified path for this exit assignment')
             self._withdraw_exit()
@@ -128,7 +155,8 @@ class ChainController:
         """
         with self._lock:
             self._require_active()
-            if path != self._carrier.path or ticket is None or ticket is not self._pending_exit:
+            if (self._exit_edit is not None or path != self._carrier.path
+                    or ticket is None or ticket is not self._pending_exit):
                 raise ValueError('Missing or obsolete exit publication')
             self._pending_exit = self._ticket = None
             assignment = ExitAssignment(path, group, members, tunnel_index)
