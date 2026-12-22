@@ -171,6 +171,11 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(karyo-desktop-icons-test tests/desktopiconstest.cpp)
+    target_link_libraries(karyo-desktop-icons-test PRIVATE karyo-shell-desktop Qt6::Test)
+    add_test(NAME desktop-live-shortcuts COMMAND karyo-desktop-icons-test)
+    set_tests_properties(desktop-live-shortcuts PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(karyo-launcher-badges-test tests/launcherbadgestest.cpp)
     target_link_libraries(karyo-launcher-badges-test PRIVATE karyo-shell-core Qt6::Test)
     add_test(NAME launcher-unread-indicator COMMAND dbus-run-session -- $<TARGET_FILE:karyo-launcher-badges-test>)

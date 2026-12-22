@@ -17,6 +17,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QDrag>
+#include <QFile>
 #include <QIcon>
 #include <QLineEdit>
 #include <QMenu>
@@ -69,10 +70,21 @@ void openPath(const QString &path)
 
 } // namespace
 
+QString DesktopIcons::liveDirectory(const QByteArray &commandLine, const QFileInfo &medium)
+{
+    if (!commandLine.simplified().split(' ').contains("boot=live") || !medium.isFile() || !medium.isReadable())
+        return {};
+    return QStringLiteral("/usr/share/karyo/live-desktop");
+}
+
 DesktopIcons::DesktopIcons(QWidget *parent)
     : QWidget(parent)
     , m_dir(QStandardPaths::writableLocation(QStandardPaths::DesktopLocation))
 {
+    QFile commandLine(QStringLiteral("/proc/cmdline"));
+    if (commandLine.open(QIODevice::ReadOnly))
+        m_liveDir = liveDirectory(commandLine.readAll(),
+                                  QFileInfo(QStringLiteral("/run/live/medium/live/filesystem.squashfs")));
     setAcceptDrops(true);
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
@@ -107,16 +119,26 @@ void DesktopIcons::reload()
 
     const qreal dpr = devicePixelRatioF();
     const QFontMetrics metrics(labelFont());
+    // Read the distribution's launchers without copying them into a user's home.
+    if (!m_liveDir.isEmpty()) {
+        const QDir live(m_liveDir);
+        infos = live.entryInfoList({QStringLiteral("*.desktop")}, QDir::Files | QDir::NoSymLinks,
+                                   QDir::Name) + infos;
+    }
     m_items.clear();
     QSet<QString> present;
     for (const QFileInfo &info : std::as_const(infos)) {
         Item item;
         item.info = info;
+        item.live = !m_liveDir.isEmpty() && info.absolutePath() == m_liveDir;
         QString name = info.fileName();
-        // Launchers run only when executable, as in other desktops: a .desktop
-        // file that was just downloaded opens as text.
-        if (info.isFile() && info.isExecutable() && info.suffix() == QLatin1String("desktop")) {
+        // Only the system live directory can supply non-executable launchers.
+        // A newly downloaded desktop file still opens as text.
+        if (info.isFile() && (item.live || info.isExecutable()) && info.suffix() == QLatin1String("desktop")) {
             if (const auto entry = DesktopEntry::load(info.absoluteFilePath(), name)) {
+                if (item.live && (entry->noDisplay || (!entry->tryExec.isEmpty()
+                    && QStandardPaths::findExecutable(entry->tryExec).isEmpty())))
+                    continue;
                 item.launcher = true;
                 name = entry->name;
                 const QIcon icon = QFileInfo(entry->icon).isAbsolute() ? QIcon(entry->icon) : QIcon::fromTheme(entry->icon);
@@ -124,6 +146,8 @@ void DesktopIcons::reload()
                     item.image = icon.pixmap(QSize(48, 48), dpr);
             }
         }
+        if (item.live && !item.launcher)
+            continue;
         if (item.image.isNull()) {
             const FileType type = FileType::of(info);
             item.tile = type.tile;
@@ -245,11 +269,11 @@ void DesktopIcons::setSelection(const QSet<QString> &paths)
     m_selected = paths;
 }
 
-QStringList DesktopIcons::selectedPaths() const
+QStringList DesktopIcons::selectedPaths(bool filesOnly) const
 {
     QStringList paths;
     for (const Item &item : m_items) {
-        if (m_selected.contains(item.info.absoluteFilePath()))
+        if ((!filesOnly || !item.live) && m_selected.contains(item.info.absoluteFilePath()))
             paths.append(item.info.absoluteFilePath());
     }
     return paths;
@@ -397,7 +421,8 @@ void DesktopIcons::open(const Item &item)
         if (const auto entry = DesktopEntry::load(path, item.info.fileName()); entry && entry->launch())
             return;
     }
-    openPath(path);
+    if (!item.live)
+        openPath(path);
 }
 
 void DesktopIcons::showMenu(const QPoint &globalPos, int index)
@@ -420,6 +445,10 @@ void DesktopIcons::showMenu(const QPoint &globalPos, int index)
             for (const Item &item : items)
                 open(item);
         });
+        if (std::any_of(items.cbegin(), items.cend(), [](const Item &item) { return item.live; })) {
+            menu->popup(globalPos);
+            return;
+        }
         menu->addSeparator();
         menu->addAction(tr("Cut"), this, [this] { copySelection(true); })->setShortcut(QKeySequence::Cut);
         menu->addAction(tr("Copy"), this, [this] { copySelection(false); })->setShortcut(QKeySequence::Copy);
@@ -443,7 +472,7 @@ void DesktopIcons::showMenu(const QPoint &globalPos, int index)
 
 void DesktopIcons::startRename(int index)
 {
-    if (index < 0 || index >= m_items.size())
+    if (index < 0 || index >= m_items.size() || m_items.at(index).live)
         return;
     if (m_editor)
         finishRename(true);
@@ -503,7 +532,7 @@ void DesktopIcons::finishRename(bool commit)
 void DesktopIcons::trashSelection()
 {
     QStringList failed;
-    for (const QString &path : selectedPaths()) {
+    for (const QString &path : selectedPaths(true)) {
         QFile file(path);
         if (!file.moveToTrash())
             failed.append(QFileInfo(path).fileName());
@@ -525,7 +554,7 @@ void DesktopIcons::newFolder()
 
 void DesktopIcons::copySelection(bool cut)
 {
-    const QStringList paths = selectedPaths();
+    const QStringList paths = selectedPaths(true);
     if (!paths.isEmpty())
         FileClipboard::set(paths, cut);
 }
@@ -543,8 +572,8 @@ void DesktopIcons::paste()
 
 void DesktopIcons::startDrag(int index)
 {
-    const QStringList paths = selectedPaths();
-    if (paths.isEmpty() || index < 0 || index >= m_items.size())
+    const QStringList paths = selectedPaths(true);
+    if (paths.isEmpty() || index < 0 || index >= m_items.size() || m_items.at(index).live)
         return;
     auto *mime = new QMimeData;
     QList<QUrl> urls;
@@ -576,6 +605,8 @@ bool DesktopIcons::dropTarget(const QPoint &pos, const QMimeData *mime, bool own
         return false;
     if (const int index = itemAt(pos); index >= 0) {
         const Item &item = m_items.at(index);
+        if (item.live)
+            return false;
         if ((item.info.isDir() || item.launcher) && !paths.contains(item.info.absoluteFilePath())) {
             *target = index;
             return true;

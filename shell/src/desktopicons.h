@@ -36,13 +36,16 @@ protected:
     void dropEvent(QDropEvent *event) override;
 
 private:
+    friend class DesktopIconsTest;
+    static QString liveDirectory(const QByteArray &commandLine, const QFileInfo &medium);
     struct Item
     {
         QFileInfo info;
         QString label;   // elided to fit two lines
         QPixmap image;   // the type glyph, or a launcher's app icon
         QColor tile;
-        bool launcher = false; // an executable .desktop file
+        bool launcher = false;
+        bool live = false; // immutable system shortcut outside the desktop folder
     };
 
     // Rereads the folder; the watcher calls it through m_reload.
@@ -54,7 +57,7 @@ private:
     void paintTile(QPainter &p, const QRectF &tile, const Item &item) const;
     void updateItem(int index);
     void setSelection(const QSet<QString> &paths);
-    QStringList selectedPaths() const;
+    QStringList selectedPaths(bool filesOnly = false) const;
 
     void open(const Item &item);
     void showMenu(const QPoint &globalPos, int index);
@@ -73,6 +76,7 @@ private:
     void warn(const QString &text);
 
     QString m_dir;
+    QString m_liveDir;
     QFileSystemWatcher m_watcher;
     QTimer m_reload;
     QList<Item> m_items;
