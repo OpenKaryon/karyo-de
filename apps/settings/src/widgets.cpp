@@ -40,6 +40,12 @@ ToggleSwitch::ToggleSwitch(QWidget *parent)
     setCursor(Qt::PointingHandCursor);
 }
 
+void ToggleSwitch::checkStateSet()
+{
+    if (signalsBlocked() && m_silentUpdate)
+        m_silentUpdate(isChecked());
+}
+
 void ToggleSwitch::paintEvent(QPaintEvent *)
 {
     const Ui::Theme &t = Ui::Theme::current();
@@ -221,8 +227,12 @@ ToggleSwitch *SettingRow::addToggle(bool on)
 {
     auto *toggle = new ToggleSwitch(this);
     toggle->setChecked(on);
-    setValue(on ? tr("On") : tr("Off"));
-    connect(toggle, &QAbstractButton::toggled, this, [this](bool checked) { setValue(checked ? tr("On") : tr("Off")); });
+    const auto showState = [this](bool checked) { setValue(checked ? tr("On") : tr("Off")); };
+    showState(on);
+    // Pages block signals when they load the system's state; the label must
+    // follow that as well as clicks.
+    toggle->setSilentUpdate(showState);
+    connect(toggle, &QAbstractButton::toggled, this, showState);
     m_right->addWidget(toggle, 0, Qt::AlignVCenter);
     return toggle;
 }

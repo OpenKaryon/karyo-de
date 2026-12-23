@@ -12,6 +12,7 @@
 #include <QWidget>
 
 #include <functional>
+#include <utility>
 
 class QComboBox;
 class QHBoxLayout;
@@ -24,9 +25,15 @@ class ToggleSwitch : public QAbstractButton
 public:
     explicit ToggleSwitch(QWidget *parent = nullptr);
     QSize sizeHint() const override { return {46, 26}; }
+    // Keep the label current during silent refreshes. Ordinary changes emit toggled().
+    void setSilentUpdate(std::function<void(bool)> update) { m_silentUpdate = std::move(update); }
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+    void checkStateSet() override;
+
+private:
+    std::function<void(bool)> m_silentUpdate;
 };
 
 // Pills in an outlined pill: "Pinned | Categories | Search".
