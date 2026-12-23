@@ -92,17 +92,38 @@ public:
             const QString name = device->name().isEmpty() ? kind : device->name();
             column()->addWidget(new SettingRow(glyph, name, kind, this));
         }
-        QTimer::singleShot(0, this, [this] { refresh(); });
+        // The window may already have started the first read by then.
+        QTimer::singleShot(0, this, [this] { read(false); });
     }
 
-    void refresh() override { read(false); }
+    void refresh() override
+    {
+        // The state may have changed since the pending call was answered.
+        if (m_busy)
+            m_refreshPending = true;
+        else
+            read(false);
+    }
 
 private:
+    void clearState()
+    {
+        const QSignalBlocker block(m_toggle);
+        m_toggle->setChecked(false);
+        m_bluetooth->setValue(tr("Off"));
+        while (QLayoutItem *item = m_devices->takeAt(0))
+        {
+            delete item->widget();
+            delete item;
+        }
+    }
+
     void read(bool preserveError)
     {
         if (m_busy)
             return;
         m_busy = true;
+        m_refreshPending = false;
         m_adapter.clear();
         m_toggle->setEnabled(false);
         m_deviceControls->setEnabled(false);
@@ -113,10 +134,16 @@ private:
             QStringLiteral("org.freedesktop.DBus.ObjectManager"), QStringLiteral("GetManagedObjects"));
         auto *watcher = new QDBusPendingCallWatcher(bus.asyncCall(call, 5000), this);
         connect(watcher, &QDBusPendingCallWatcher::finished, this,
-            [this](QDBusPendingCallWatcher *w)
+            [this, preserveError](QDBusPendingCallWatcher *w)
             {
                 w->deleteLater();
                 m_busy = false;
+                if (m_refreshPending)
+                {
+                    read(preserveError);
+                    return;
+                }
+                clearState();
                 QDBusPendingReply<ObjectMap> reply = *w;
                 if (reply.isError())
                 {
@@ -125,11 +152,6 @@ private:
                     return;
                 }
                 m_deviceControls->setEnabled(true);
-                while (QLayoutItem *item = m_devices->takeAt(0))
-                {
-                    delete item->widget();
-                    delete item;
-                }
                 const ObjectMap objects = reply.value();
                 for (auto it = objects.cbegin(); it != objects.cend(); ++it)
                 {
@@ -194,6 +216,7 @@ private:
             });
     }
     bool m_busy = false;
+    bool m_refreshPending = false;
     QLabel *m_error;
     QWidget *m_deviceControls;
     SettingRow *m_bluetooth;

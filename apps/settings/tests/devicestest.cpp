@@ -18,22 +18,35 @@ class FakeBluez : public QDBusVirtualObject
     Q_OBJECT
 public:
     bool adapter = true, powered = true, connected = false, denied = false;
-    int changes = 0;
+    bool device = true, failReads = false, holdReads = false;
+    int changes = 0, reads = 0;
+    QList<QDBusMessage> held;
     QString introspect(const QString &) const override { return { }; }
     bool handleMessage(const QDBusMessage &call, const QDBusConnection &bus) override
     {
         using namespace Karyo::Bluetooth;
         if (call.member() == "GetManagedObjects")
         {
+            ++reads;
+            if (failReads)
+            {
+                bus.send(call.createErrorReply("org.bluez.Error.Failed", "Readback failed by QA"));
+                return true;
+            }
             ObjectMap objects;
             if (adapter)
                 objects.insert(QDBusObjectPath("/org/bluez/hci0"),
                     InterfaceMap {
                         { "org.bluez.Adapter1", { { "Powered", powered }, { "Alias", "QA Adapter" } } } });
-            objects.insert(QDBusObjectPath("/org/bluez/hci0/dev_01"),
-                InterfaceMap { { "org.bluez.Device1",
-                    { { "Paired", true }, { "Connected", connected }, { "Alias", "QA Headset" } } } });
-            bus.send(call.createReply({ QVariant::fromValue(objects) }));
+            if (device)
+                objects.insert(QDBusObjectPath("/org/bluez/hci0/dev_01"),
+                    InterfaceMap { { "org.bluez.Device1",
+                        { { "Paired", true }, { "Connected", connected }, { "Alias", "QA Headset" } } } });
+            const QDBusMessage reply = call.createReply({ QVariant::fromValue(objects) });
+            if (holdReads)
+                held.append(reply);
+            else
+                bus.send(reply);
             return true;
         }
         if (call.member() == "Set" || call.member() == "Connect" || call.member() == "Disconnect")
@@ -63,6 +76,13 @@ class DevicesTest : public QObject
 {
     Q_OBJECT
     FakeBluez m_bluez;
+    static bool shows(const QWidget *widget, const QString &text)
+    {
+        for (const auto *label : widget->findChildren<QLabel *>())
+            if (label->text() == text)
+                return true;
+        return false;
+    }
 private Q_SLOTS:
     void initTestCase()
     {
@@ -79,6 +99,11 @@ private Q_SLOTS:
         m_bluez.connected = false;
         m_bluez.denied = false;
         m_bluez.changes = 0;
+        m_bluez.device = true;
+        m_bluez.failReads = false;
+        m_bluez.holdReads = false;
+        m_bluez.reads = 0;
+        m_bluez.held.clear();
     }
     void poweredStateDenialAndReadback()
     {
@@ -129,6 +154,70 @@ private Q_SLOTS:
         for (auto *label : page->findChildren<QLabel *>())
             noAdapter |= label->text().contains("No Bluetooth adapter");
         QVERIFY(noAdapter);
+    }
+    void adapterDisappearanceAndArrival()
+    {
+        std::unique_ptr<SettingsPage> page(createDevicesPage(nullptr));
+        page->refresh(); // The window does this when it opens the page.
+        auto *power = page->findChild<ToggleSwitch *>("bluetoothPower");
+        QTRY_VERIFY(power->isEnabled());
+        QCOMPARE(m_bluez.reads, 1);
+        QVERIFY(power->isChecked());
+        QVERIFY(shows(power->parentWidget(), "On"));
+        QVERIFY(shows(page.get(), "QA Headset"));
+        m_bluez.adapter = false;
+        m_bluez.device = false;
+        page->refresh();
+        QTRY_VERIFY(shows(page.get(), "No Bluetooth adapter found"));
+        QVERIFY(!power->isEnabled());
+        QVERIFY(!power->isChecked());
+        QVERIFY(shows(power->parentWidget(), "Off"));
+        QVERIFY(!shows(page.get(), "QA Headset"));
+        m_bluez.adapter = true;
+        m_bluez.device = true;
+        page->refresh();
+        QTRY_VERIFY(power->isEnabled());
+        QVERIFY(power->isChecked());
+        QVERIFY(shows(power->parentWidget(), "On"));
+        QVERIFY(shows(page.get(), "QA Headset"));
+        QCOMPARE(m_bluez.changes, 0);
+    }
+    void failedConnectReadbackClearsState()
+    {
+        std::unique_ptr<SettingsPage> page(createDevicesPage(nullptr));
+        auto *power = page->findChild<ToggleSwitch *>("bluetoothPower");
+        auto *status = page->findChild<QLabel *>("bluetoothStatus");
+        QTRY_VERIFY(power->isEnabled());
+        m_bluez.failReads = true;
+        page->findChild<QPushButton *>()->click();
+        QTRY_VERIFY(status->text().contains("Readback failed by QA"));
+        QVERIFY(m_bluez.connected);
+        QVERIFY(!power->isEnabled());
+        QVERIFY(!power->isChecked());
+        QVERIFY(shows(power->parentWidget(), "Off"));
+        QVERIFY(!shows(page.get(), "QA Headset"));
+        m_bluez.failReads = false;
+        page->refresh();
+        QTRY_VERIFY(power->isEnabled());
+        QVERIFY(power->isChecked());
+        QVERIFY(status->text().isEmpty());
+        QCOMPARE(page->findChild<QPushButton *>()->text(), QString("Disconnect"));
+        QCOMPARE(m_bluez.changes, 1);
+    }
+    void refreshDuringDelayedReadIsNotLost()
+    {
+        m_bluez.holdReads = true;
+        std::unique_ptr<SettingsPage> page(createDevicesPage(nullptr));
+        auto *power = page->findChild<ToggleSwitch *>("bluetoothPower");
+        QTRY_COMPARE(m_bluez.held.size(), qsizetype(1));
+        m_bluez.connected = true; // The held reply still says otherwise.
+        page->refresh();
+        page->refresh();
+        m_bluez.holdReads = false;
+        QVERIFY(QDBusConnection("qa-bluez").send(m_bluez.held.takeFirst()));
+        QTRY_VERIFY(power->isEnabled());
+        QCOMPARE(page->findChild<QPushButton *>()->text(), QString("Disconnect"));
+        QCOMPARE(m_bluez.reads, 2);
     }
     void missingServiceRemainsReadable()
     {
