@@ -41,6 +41,36 @@ GENERAL.CONNECTION:Office\:East
             "GENERAL.DEVICE:lo\nGENERAL.TYPE:loopback\nGENERAL.STATE:100 (connected)\n")
                 .valid());
     }
+    void literalBackslashesSurviveMultilineOutput()
+    {
+        const auto output = QString::fromUtf8(R"NM(GENERAL.DEVICE:test0
+GENERAL.TYPE:ethernet
+GENERAL.STATE:100 (connected)
+GENERAL.CONNECTION:Lab\West: Desk
+GENERAL.HWADDR:02:00:00:00:00:01
+IP4.GATEWAY:
+IP6.ADDRESS[1]:2001:db8::2/64
+
+GENERAL.DEVICE:test1
+GENERAL.TYPE:wifi
+GENERAL.STATE:100 (connected)
+GENERAL.CONNECTION:Guest\Room
+)NM");
+        const auto first = NetworkDetails::fromNmcli(output, "test0");
+        QCOMPARE(first.name, QString("Lab\\West: Desk"));
+        QCOMPARE(first.mac, QString("02:00:00:00:00:01"));
+        QCOMPARE(first.ipv6, QString("2001:db8::2/64"));
+        QVERIFY(first.gateway.isEmpty());
+        const auto second = NetworkDetails::fromNmcli(output, "test1");
+        QCOMPARE(second.name, QString("Guest\\Room"));
+        QVERIFY(second.mac.isEmpty());
+        QVERIFY(second.ipv6.isEmpty());
+    }
+    void tabularEscapesAreDecoded()
+    {
+        const QStringList expected { "Lab\\West:Desk", "End\\", "", "test0" };
+        QCOMPARE(NetworkDetails::splitTerse("Lab\\\\West\\:Desk:End\\\\::test0"), expected);
+    }
     void routeMetricAndResolverParsing()
     {
         const auto route = NetworkDetails::primaryRoute(

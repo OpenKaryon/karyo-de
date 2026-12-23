@@ -15,7 +15,10 @@ QStringList splitTerse(const QString &line)
     QString field;
     for (qsizetype i = 0; i < line.size(); ++i)
     {
-        if (line.at(i) == QLatin1Char('\\') && i + 1 < line.size())
+        // nmcli escapes only these two characters, and only in tabular output.
+        // Any other backslash is literal text from "device show".
+        if (line.at(i) == QLatin1Char('\\') && i + 1 < line.size()
+            && (line.at(i + 1) == QLatin1Char(':') || line.at(i + 1) == QLatin1Char('\\')))
             field += line.at(++i);
         else if (line.at(i) == QLatin1Char(':'))
         {
