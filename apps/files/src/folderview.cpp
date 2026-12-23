@@ -13,6 +13,7 @@
 #include <QDir>
 #include <QFileSystemModel>
 #include <QHeaderView>
+#include <QKeyEvent>
 #include <QListView>
 #include <QLineEdit>
 #include <QMimeData>
@@ -412,6 +413,11 @@ FolderView::FolderView(QWidget *parent)
     auto relay = [this] { Q_EMIT selectionChanged(); };
     connect(m_details->selectionModel(), &QItemSelectionModel::selectionChanged, this, relay);
     connect(m_icons->selectionModel(), &QItemSelectionModel::selectionChanged, this, relay);
+    connect(m_model, &QFileSystemModel::fileRenamed, this,
+            [this](const QString &dir, const QString &, const QString &name) {
+        if (selectedPaths().contains(QDir(dir).filePath(name)))
+            Q_EMIT selectedPathRenamed();
+    });
     connect(m_model, &QFileSystemModel::directoryLoaded, this, [this](const QString &dir) {
         m_loadedFolders.insert(dir);
         if (dir != m_path)
@@ -461,6 +467,12 @@ void FolderView::requestKeyboardMenu(QAbstractItemView *view)
 
 bool FolderView::eventFilter(QObject *watched, QEvent *event)
 {
+    // The views' own F2 handling edits the current row even when it is not selected.
+    if (event->type() == QEvent::KeyPress && watched == currentView()
+        && static_cast<QKeyEvent *>(event)->key() == Qt::Key_F2) {
+        renameSelected();
+        return true;
+    }
     if (event->type() == QEvent::ContextMenu
         && static_cast<QContextMenuEvent *>(event)->reason() == QContextMenuEvent::Keyboard) {
         for (QAbstractItemView *view : {static_cast<QAbstractItemView *>(m_details),
@@ -635,9 +647,22 @@ void FolderView::selectPaths(const QStringList &paths, bool edit)
 void FolderView::renameSelected()
 {
     QAbstractItemView *view = currentView();
-    const QModelIndex current = view->currentIndex();
-    if (current.isValid())
-        view->edit(current.sibling(current.row(), NameColumn));
+    QItemSelectionModel *selection = view->selectionModel();
+    const QModelIndex current = view->currentIndex().siblingAtColumn(NameColumn);
+    if (selection->isSelected(current)) {
+        view->edit(current);
+        return;
+    }
+    // The current row can differ from the selection, e.g. after Ctrl+click.
+    // Icons select only the name column, so selectedRows() would miss them.
+    const QModelIndexList selected = selection->selectedIndexes();
+    for (const QModelIndex &index : selected) {
+        if (index.column() != NameColumn)
+            continue;
+        selection->setCurrentIndex(index, QItemSelectionModel::NoUpdate);
+        view->edit(index);
+        return;
+    }
 }
 
 void FolderView::selectAll() { currentView()->selectAll(); }

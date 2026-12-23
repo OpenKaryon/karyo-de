@@ -53,6 +53,8 @@ public:
 Q_SIGNALS:
     void pathChanged(const QString &path);
     void selectionChanged();
+    // A selected item was renamed in place; the selection itself is unchanged.
+    void selectedPathRenamed();
     void itemClicked();
     void refreshRequested();
     void fileActivated(const QString &path);

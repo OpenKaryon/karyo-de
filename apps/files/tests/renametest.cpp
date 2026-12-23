@@ -6,7 +6,10 @@
 #include <QDir>
 #include <QFile>
 #include <QLineEdit>
+#include <QListView>
+#include <QPointer>
 #include <QTemporaryDir>
+#include <QTreeView>
 #include <QtTest>
 
 class RenameTest : public QObject
@@ -61,6 +64,55 @@ private Q_SLOTS:
         QTest::keyClicks(editor, "cancelled"); QTest::keyClick(editor, Qt::Key_Escape);
         QVERIFY(QFileInfo::exists(contents.fileName()));
         QVERIFY(!QFileInfo::exists(directory.filePath(QStringLiteral("cancelled.gz"))));
+    }
+
+    void renameFollowsSelection_data() { rename_data(); }
+
+    void renameFollowsSelection()
+    {
+        QFETCH(bool, icons);
+        QTemporaryDir directory;
+        const QString a = directory.filePath(QStringLiteral("a.txt"));
+        const QString b = directory.filePath(QStringLiteral("b.txt"));
+        const QString renamed = directory.filePath(QStringLiteral("renamed.txt"));
+        for (const QString &path : {a, b}) {
+            QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+        }
+        FolderView folder;
+        folder.resize(900, 450);
+        if (icons) folder.setMode(FolderView::Mode::Icons);
+        folder.show(); folder.setPath(directory.path());
+        QTRY_COMPARE(folder.itemCount(), 2);
+        auto *view = icons ? static_cast<QAbstractItemView *>(folder.findChild<QListView *>())
+                           : folder.findChild<QTreeView *>();
+        QVERIFY(view);
+        folder.selectPath(b);
+        QTRY_COMPARE(folder.selectedPaths(), QStringList{b});
+        const QPersistentModelIndex indexB = view->currentIndex();
+        folder.selectPath(a);
+        QTRY_COMPARE(folder.selectedPaths(), QStringList{a});
+        view->selectionModel()->setCurrentIndex(indexB, QItemSelectionModel::NoUpdate);
+
+        QStringList refreshed;
+        connect(&folder, &FolderView::selectedPathRenamed, &folder, [&] { refreshed = folder.selectedPaths(); });
+        QTest::keyClick(view, Qt::Key_F2);
+        QPointer<QLineEdit> editor = folder.findChild<QLineEdit *>(QStringLiteral("fileRenameEditor"));
+        QTRY_VERIFY(editor && editor->isVisible());
+        QCOMPARE(editor->text(), QStringLiteral("a.txt"));
+        QTRY_COMPARE(editor->selectedText(), QStringLiteral("a"));
+        QTest::keyClicks(editor, "renamed");
+        QTest::keyClick(editor, Qt::Key_Return);
+        QTRY_VERIFY(QFileInfo::exists(renamed));
+        QVERIFY(!QFileInfo::exists(a));
+        QVERIFY(QFileInfo::exists(b));
+        QCOMPARE(refreshed, QStringList{renamed});
+
+        QTRY_VERIFY(!editor);
+        view->selectionModel()->clearSelection();
+        view->selectionModel()->setCurrentIndex(indexB, QItemSelectionModel::NoUpdate);
+        QTest::keyClick(view, Qt::Key_F2);
+        folder.renameSelected();
+        QVERIFY(!folder.findChild<QLineEdit *>(QStringLiteral("fileRenameEditor")));
     }
 
     void folderAndDotfileSelection()

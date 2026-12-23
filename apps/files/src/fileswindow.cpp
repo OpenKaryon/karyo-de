@@ -390,6 +390,10 @@ void FilesWindow::openTab(const QString &path, const QString &select)
                 setDetailsVisible(true);
         }
     });
+    connect(view, &FolderView::selectedPathRenamed, this, [this, view] {
+        if (view == current())
+            m_details->showInfos(view->selectedInfos(), view->path());
+    });
     connect(view, &FolderView::itemClicked, this, [this, view] {
         if (view == current())
             setDetailsVisible(true);

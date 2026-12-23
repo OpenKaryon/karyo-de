@@ -24,8 +24,12 @@
 #include <QThread>
 #include <QVBoxLayout>
 
+#include <array>
 #include <filesystem>
 #include <optional>
+
+#include <fcntl.h>
+#include <sys/stat.h>
 
 namespace Ui = Karyo::Ui;
 
@@ -87,6 +91,28 @@ QLabel *mutedLabel(const QString &text, qreal size)
 
 constexpr qint64 AutoChecksumLimit = 512LL * 1024 * 1024;
 
+// Device, inode and creation time: inode numbers alone may be reused as soon
+// as a directory is deleted. Content changes do not affect the identity.
+using PathIdentity = std::array<quint64, 5>;
+
+std::optional<PathIdentity> pathIdentity(const char *path)
+{
+    struct statx info = {};
+    if (::statx(AT_FDCWD, path, 0, STATX_INO | STATX_BTIME, &info) != 0)
+        return std::nullopt;
+    PathIdentity identity{info.stx_dev_major, info.stx_dev_minor, info.stx_ino, 0, 0};
+    if (info.stx_mask & STATX_BTIME) {
+        identity[3] = quint64(info.stx_btime.tv_sec);
+        identity[4] = info.stx_btime.tv_nsec;
+    }
+    return identity;
+}
+
+std::optional<PathIdentity> pathIdentity(const QString &path)
+{
+    return pathIdentity(QFile::encodeName(path).constData());
+}
+
 } // namespace
 
 struct DetailsPane::FolderStats {
@@ -96,6 +122,7 @@ struct DetailsPane::FolderStats {
     int directItems = 0;
     bool complete = true;
     bool cancelled = false;
+    std::optional<PathIdentity> identity = std::nullopt;
 };
 
 class DetailsPane::FolderSizeCache
@@ -103,8 +130,10 @@ class DetailsPane::FolderSizeCache
 public:
     std::optional<FolderStats> find(const QString &path)
     {
+        const auto identity = pathIdentity(path);
         QMutexLocker lock(&m_mutex);
-        if (const auto *entry = m_entries.object(path); entry && !entry->expires.hasExpired())
+        if (const auto *entry = m_entries.object(path);
+            entry && !entry->expires.hasExpired() && entry->stats.identity == identity)
             return entry->stats;
         return std::nullopt;
     }
@@ -112,6 +141,7 @@ public:
     FolderStats scan(const std::filesystem::path &path)
     {
         namespace fs = std::filesystem;
+        const auto identity = pathIdentity(path.c_str());
         std::error_code error;
         fs::directory_iterator it(path, error);
         FolderStats stats;
@@ -143,7 +173,11 @@ public:
 
         stats.cancelled = QThread::currentThread()->isInterruptionRequested();
         stats.complete &= !error && !stats.cancelled;
-        if (stats.complete) {
+        // The path was renamed or replaced meanwhile: the totals may mix two folders.
+        if (!stats.cancelled && pathIdentity(path.c_str()) != identity)
+            return FolderStats{0, 0, 0, 0, false, false};
+        stats.identity = identity;
+        if (stats.complete && identity) {
             QMutexLocker lock(&m_mutex);
             m_entries.insert(QFile::decodeName(path.c_str()), new Entry{stats, QDeadlineTimer(60'000)});
         }
@@ -368,7 +402,7 @@ void DetailsPane::updateFolderSize()
     connect(worker, &QThread::finished, this, [this, path, result, cache] {
         m_folderWorker = nullptr;
         if (m_sizeValue && isVisible() && m_path == path && m_folderSizes == cache
-            && !result->cancelled)
+            && !result->cancelled && pathIdentity(path) == result->identity)
             showFolderSize(*result);
         else
             updateFolderSize();
@@ -394,6 +428,7 @@ void DetailsPane::computeChecksum(const QString &path, QLabel *target)
     QPointer<DetailsPane> self(this);
     const quint64 generation = m_generation;
     QThread *thread = QThread::create([path, label, generation, self] {
+        const auto identity = pathIdentity(path);
         QFile file(path);
         QString result;
         if (file.open(QIODevice::ReadOnly)) {
@@ -402,10 +437,15 @@ void DetailsPane::computeChecksum(const QString &path, QLabel *target)
             result = QString::fromLatin1(hash.result().toHex());
         }
         // The pane may be gone by the time a large file is hashed.
-        QMetaObject::invokeMethod(qApp, [self, label, result, generation] {
+        QMetaObject::invokeMethod(qApp, [self, label, path, result, generation, identity] {
             if (!self || !label || generation != self->m_generation)
                 return;
-            if (result.isEmpty()) {
+            const auto current = pathIdentity(path);
+            if (current && current != identity) {
+                self->computeChecksum(path, label);
+                return;
+            }
+            if (result.isEmpty() || current != identity) {
                 label->setText(DetailsPane::tr("Not readable"));
                 return;
             }
