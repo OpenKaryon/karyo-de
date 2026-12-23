@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "config.h"
 
+#include <QByteArrayList>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMap>
 #include <QSaveFile>
 #include <QRegularExpression>
 #include <QVector>
@@ -43,8 +45,12 @@ std::optional<QString> assignmentKey(const QString &line)
 // assignments are single-quoted; legacy plain/double-quoted values still work.
 std::optional<QString> literalValue(QString text)
 {
+    const bool leadingSpace = !text.isEmpty() && text.at(0).isSpace();
     text = text.trimmed();
-    QString result; QChar quote; bool escaped = false;
+    QString result = QStringLiteral(""); // Non-null: an empty assignment is not an absent one.
+    if (leadingSpace && text.startsWith(QLatin1Char('#')))
+        return result;
+    QChar quote; bool escaped = false;
     for (qsizetype i = 0; i < text.size(); ++i) {
         const QChar c = text.at(i);
         if (escaped) {
@@ -98,19 +104,27 @@ QString sessionValue(const QString &key)
     return result;
 }
 
-bool setSessionValue(const QString &key, const QString &value, QString *error)
+// Saves all values in one transaction. A null value removes its key; a non-null
+// empty value is stored as an explicit empty assignment.
+bool setSessionValues(const QMap<QString, QString> &values, QString *error)
 {
     const auto fail = [error](const QString &message) { if (error) *error = message; return false; };
     if (error) error->clear();
     static const QRegularExpression validKey(QRegularExpression::anchoredPattern(QStringLiteral("[A-Za-z_][A-Za-z0-9_]*")));
-    if (!validKey.match(key).hasMatch() || value.contains(QChar::Null)
-        || value.contains(QLatin1Char('\n')) || value.contains(QLatin1Char('\r')))
-        return fail(QStringLiteral("Invalid session setting."));
-    QStringList lines;
+    for (auto it = values.cbegin(); it != values.cend(); ++it) {
+        if (!validKey.match(it.key()).hasMatch() || it.value().contains(QChar::Null)
+            || it.value().contains(QLatin1Char('\n')) || it.value().contains(QLatin1Char('\r')))
+            return fail(QStringLiteral("Invalid session setting."));
+    }
+    if (values.isEmpty())
+        return true;
+    // Keep unrelated lines as bytes: they need not be valid UTF-8.
+    QByteArrayList lines;
     QFile input(readPath());
     if (input.open(QIODevice::ReadOnly)) {
-        for (const QString &line : QString::fromUtf8(input.readAll()).split(QLatin1Char('\n'))) {
-            if (assignmentKey(line) != std::optional<QString>(key))
+        for (const QByteArray &line : input.readAll().split('\n')) {
+            const auto key = assignmentKey(QString::fromUtf8(line));
+            if (!key || !values.contains(*key))
                 lines.append(line);
         }
         if (input.error() != QFileDevice::NoError)
@@ -118,13 +132,15 @@ bool setSessionValue(const QString &key, const QString &value, QString *error)
     } else if (input.exists()) {
         return fail(input.errorString());
     } else {
-        lines.append(QStringLiteral("# Read by karyo-session at sign-in; written by Settings."));
+        lines.append(QByteArrayLiteral("# Read by karyo-session at sign-in; written by Settings."));
     }
     while (!lines.isEmpty() && lines.last().isEmpty()) lines.removeLast();
-    if (!value.isEmpty()) {
-        QString escaped = value;
+    for (auto it = values.cbegin(); it != values.cend(); ++it) {
+        if (it.value().isNull())
+            continue;
+        QString escaped = it.value();
         escaped.replace(QLatin1Char('\''), QStringLiteral("'\"'\"'"));
-        lines.append(key + QStringLiteral("='") + escaped + QLatin1Char('\''));
+        lines.append((it.key() + QStringLiteral("='") + escaped + QLatin1Char('\'')).toUtf8());
     }
     const QString path = sessionFile();
     if (!QDir().mkpath(QFileInfo(path).absolutePath()))
@@ -132,10 +148,16 @@ bool setSessionValue(const QString &key, const QString &value, QString *error)
     QSaveFile output(path);
     if (!output.open(QIODevice::WriteOnly))
         return fail(output.errorString());
-    const QByteArray bytes = lines.join(QLatin1Char('\n')).toUtf8() + '\n';
+    const QByteArray bytes = lines.join('\n') + '\n';
     if (output.write(bytes) != bytes.size() || !output.commit())
         return fail(output.errorString());
     return true;
+}
+
+bool setSessionValue(const QString &key, const QString &value, QString *error)
+{
+    // Any empty value, null or not, removes the key here.
+    return setSessionValues({{key, value.isEmpty() ? QString() : value}}, error);
 }
 
 QString userLogin()

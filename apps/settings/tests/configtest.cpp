@@ -2,6 +2,7 @@
 #include "config.h"
 #include <QDir>
 #include <QFile>
+#include <QMap>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -73,6 +74,65 @@ private Q_SLOTS:
         QVERIFY(QFile::remove(profile)); QVERIFY(QDir().mkdir(profile));
         QVERIFY(!Config::setSessionValue("LANG", "new", &error)); QVERIFY(!error.isEmpty());
         QVERIFY(QFileInfo(profile).isDir());
+    }
+    void batchMigratesLegacyAndRepeatsIdentically() {
+        const auto legacy = path("openkaryon/session.env"), profile = path("karyo/session.env");
+        const QByteArray original("# custom comment\nXKB_DEFAULT_LAYOUT=us\nCUSTOM='  keep me  '\nXKB_DEFAULT_OPTIONS=compose:ralt\n");
+        put(legacy, original);
+        const QMap<QString, QString> values{{"XKB_DEFAULT_LAYOUT", "us,ru"}, {"XKB_DEFAULT_OPTIONS", "grp:caps_toggle"}};
+        const QByteArray expected("# custom comment\nCUSTOM='  keep me  '\n"
+                                  "XKB_DEFAULT_LAYOUT='us,ru'\nXKB_DEFAULT_OPTIONS='grp:caps_toggle'\n");
+        QString error;
+        for (int i = 0; i < 2; ++i) {
+            QVERIFY2(Config::setSessionValues(values, &error), qPrintable(error));
+            QCOMPARE(read(profile), expected);
+        }
+        QCOMPARE(read(legacy), original);
+        QCOMPARE(Config::sessionValue("CUSTOM"), QString("  keep me  "));
+    }
+    void batchDistinguishesRemovalFromExplicitEmpty() {
+        const auto profile = path("karyo/session.env");
+        put(profile, "LANG=old\nXKB_DEFAULT_OPTIONS=compose:ralt\n");
+        QVERIFY(Config::setSessionValues({{"LANG", QString()}, {"XKB_DEFAULT_OPTIONS", QString("")}}, nullptr));
+        QCOMPARE(read(profile), QByteArray("XKB_DEFAULT_OPTIONS=''\n"));
+        QVERIFY(Config::sessionValue("LANG").isNull());
+        const QString empty = Config::sessionValue("XKB_DEFAULT_OPTIONS");
+        QVERIFY(empty.isEmpty() && !empty.isNull());
+        // The single-value call keeps treating any empty value as removal.
+        QVERIFY(Config::setSessionValue("XKB_DEFAULT_OPTIONS", QString("")));
+        QVERIFY(Config::sessionValue("XKB_DEFAULT_OPTIONS").isNull());
+    }
+    void explicitEmptyAssignmentsReadAsNonNull() {
+        put(path("karyo/session.env"), "A=\nB=\"\"\nC= # comment\nD='' # comment\nE=old\nE=\nF=#literal\n");
+        for (const QString key : {"A", "B", "C", "D", "E"}) {
+            const QString value = Config::sessionValue(key);
+            QVERIFY2(value.isEmpty() && !value.isNull(), qPrintable(key));
+        }
+        QCOMPARE(Config::sessionValue("F"), QString("#literal"));
+        QVERIFY(Config::sessionValue("ABSENT").isNull());
+    }
+    void failedBatchChangesNothing() {
+        const auto legacy = path("openkaryon/session.env");
+        const QByteArray original("XKB_DEFAULT_LAYOUT=us\nXKB_DEFAULT_OPTIONS=compose:ralt\n");
+        put(legacy, original); QString error;
+        QVERIFY(!Config::setSessionValues({{"XKB_DEFAULT_LAYOUT", "ru"}, {"XKB_DEFAULT_OPTIONS", "new\ninjected"}}, &error));
+        QVERIFY(!error.isEmpty());
+        QVERIFY(!Config::setSessionValues({{"XKB_DEFAULT_LAYOUT", "ru"}, {"invalid key", "value"}}, &error));
+        QVERIFY(!QFileInfo::exists(path("karyo")));
+        put(path("karyo"), "not a directory"); // The save itself now fails.
+        QVERIFY(!Config::setSessionValues({{"XKB_DEFAULT_LAYOUT", "ru"}, {"XKB_DEFAULT_OPTIONS", "grp:caps_toggle"}}, &error));
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(read(legacy), original);
+        QCOMPARE(Config::sessionValue("XKB_DEFAULT_LAYOUT"), QString("us"));
+        QCOMPARE(Config::sessionValue("XKB_DEFAULT_OPTIONS"), QString("compose:ralt"));
+    }
+    void unrelatedBytesSurviveWrites() {
+        const auto profile = path("karyo/session.env");
+        const QByteArray unrelated("# caf\xe9 in Latin-1\n\n  # indented\nCUSTOM='  \xd0\xbf\xd1\x80  '  # note\n");
+        put(profile, unrelated + "LANG=old\n");
+        QVERIFY(Config::setSessionValue("LANG", "ru_RU.UTF-8"));
+        QCOMPARE(read(profile), unrelated + "LANG='ru_RU.UTF-8'\n");
+        QCOMPARE(Config::sessionValue("CUSTOM"), QString::fromUtf8("  \xd0\xbf\xd1\x80  "));
     }
     void lookAndShellSettingsKeepCompatiblePaths() {
         QVERIFY(Config::desktop().fileName().endsWith("/openkaryon/desktop.conf"));
