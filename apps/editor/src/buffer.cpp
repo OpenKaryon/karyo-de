@@ -21,10 +21,10 @@ constexpr qint64 TypingMs = 1500;
 constexpr int MaxSteps = 5000;
 constexpr qint64 MaxFileBytes = 64 * 1024 * 1024;
 
+// Qt separates blocks with U+2029. U+2028 is a character of the text itself.
 QString plain(QString text)
 {
     text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
-    text.replace(QChar::LineSeparator, QLatin1Char('\n'));
     return text;
 }
 
@@ -114,8 +114,9 @@ void Buffer::onContentsChange(int position, int removed, int added)
     m_shadow.replace(position, removedChars, inserted);
     if (m_shadow.size() != length) {
         // Out of step with the document: start over rather than keep a
-        // history that no longer fits the text.
-        m_shadow = plain(m_document->toPlainText());
+        // history that no longer fits the text. toPlainText() would replace
+        // no-break spaces and line separators.
+        m_shadow = plain(m_document->toRawText());
         m_steps.clear();
         m_index = 0;
         m_savedIndex = -1;
@@ -456,7 +457,12 @@ bool Buffer::readCache(const QString &dir, const QString &path, QString *error)
     const bool unsaved = textFile.open(QIODevice::ReadOnly);
     if (unsaved) {
         m_path = path.isEmpty() ? QString() : QFileInfo(path).absoluteFilePath();
-        replaceAll(QString::fromUtf8(textFile.readAll()), false);
+        // The cache has no BOM of its own: a leading U+FEFF is text, and
+        // dropping it would also lose the history and the file's format.
+        QStringDecoder utf8(QStringDecoder::Utf8, QStringConverter::Flag::ConvertInitialBom
+                                                  | QStringConverter::Flag::Stateless);
+        const QString text = utf8.decode(textFile.readAll());
+        replaceAll(text, false);
         m_savedIndex = -1;
         readStamp();
     } else if (!path.isEmpty()) {

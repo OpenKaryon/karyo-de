@@ -267,6 +267,67 @@ int main(int argc, char **argv)
         check(restored.save(path, &error) && readFile(path) == "caf\xc3\xa9\r\nxy", "edit saved in the format on disk");
     }
 
+    {
+        // U+2028 and no-break spaces are text, not line endings or spaces.
+        const QString path = temp.filePath("separators.txt");
+        const QString cache = temp.filePath("separators-cache");
+        for (const QByteArray &bytes : {QByteArray("one\xe2\x80\xa8two\xc2\xa0three\nlast\n"),
+                                        QByteArray("one\xe2\x80\xa8two\xc2\xa0three\r\nlast\r\n")}) {
+            writeFile(path, bytes);
+            const QString text = QString::fromUtf8(bytes).replace("\r\n", "\n");
+            QString error;
+            Buffer buffer("separators");
+            check(buffer.load(path, &error) && buffer.text() == text, "separators loaded");
+
+            QTextCursor cursor(buffer.document());
+            cursor.setPosition(2);
+            cursor.setPosition(5, QTextCursor::KeepAnchor);
+            cursor.removeSelectedText();
+            check(buffer.text() == QString(text).remove(2, 3), "line separator removed");
+            check(buffer.undo() >= 0 && buffer.text() == text, "undo restores the line separator");
+
+            type(buffer, "x");
+            check(buffer.writeCache(cache), "write separators cache");
+            Buffer restored("separators");
+            check(restored.readCache(cache, path, &error) && restored.text() == text + QLatin1Char('x'),
+                  "separators recovered");
+            check(restored.save(path, &error) && readFile(path) == bytes + 'x', "separators saved");
+            check(restored.undo() >= 0 && restored.save(path, &error) && readFile(path) == bytes,
+                  "undo after recovery saves the original bytes");
+        }
+    }
+
+    {
+        // A truncated cache is one complete input. Keep the replacement
+        // character at the end so missing bytes are visible after recovery.
+        const QString cache = temp.filePath("truncated-cache");
+        check(QDir().mkpath(cache), "create truncated cache");
+        writeFile(cache + "/text.txt", QByteArray("tail\xe2"));
+        QString error;
+        Buffer restored("truncated");
+        check(restored.readCache(cache, QString(), &error)
+                  && restored.text() == QStringLiteral("tail\ufffd"), "recover truncated UTF-8");
+    }
+
+    {
+        // Pasted text can start with U+FEFF. Recovery keeps it, the history and CRLF.
+        const QString path = temp.filePath("leading-feff.txt");
+        const QString cache = temp.filePath("leading-feff-cache");
+        const QByteArray bytes("a\r\nb\r\n");
+        writeFile(path, bytes);
+        QString error;
+        Buffer buffer("leading-feff");
+        check(buffer.load(path, &error), "load CRLF text");
+        QTextCursor cursor(buffer.document());
+        cursor.insertText(QChar(0xfeff) + QStringLiteral("new "));
+        check(buffer.writeCache(cache), "write leading U+FEFF cache");
+        Buffer restored("leading-feff");
+        check(restored.readCache(cache, path, &error) && restored.text() == buffer.text(), "leading U+FEFF recovered");
+        check(restored.crlf(), "CRLF recovered");
+        check(restored.undo() >= 0 && !restored.isModified(), "history recovered");
+        check(restored.save(path, &error) && readFile(path) == bytes, "recovered CRLF text saved");
+    }
+
     if (argc == 4 && qstrcmp(argv[1], "--crash") == 0) {
         // A session as a crash leaves it: unsaved edits, "clean" false.
         const QString data = QString::fromLocal8Bit(argv[2]);
