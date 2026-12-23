@@ -264,7 +264,8 @@ bool Buffer::load(const QString &path, QString *error)
         return false;
     }
     m_diskDigest = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
-    QStringDecoder utf8(QStringDecoder::Utf8);
+    // This is the entire file. A partial sequence at EOF is invalid.
+    QStringDecoder utf8(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
     QString text = utf8.decode(bytes);
     m_latin1 = utf8.hasError();
     if (m_latin1)
@@ -370,7 +371,19 @@ void Buffer::readStamp()
     m_diskSize = info.exists() ? info.size() : -1;
 }
 
-void Buffer::acceptDiskVersion() { readStamp(); }
+void Buffer::acceptDiskVersion()
+{
+    const bool wasModified = isModified();
+    readStamp();
+    // The saved step no longer matches the disk, so Undo must not reach a
+    // clean state. The digest stays: saving still asks before replacing.
+    const QByteArray disk = diskDigest(m_path);
+    if (disk.isEmpty() || disk != m_diskDigest)
+        m_savedIndex = -1;
+    if (wasModified != isModified())
+        Q_EMIT modifiedChanged(isModified());
+    Q_EMIT dirtied();
+}
 
 bool Buffer::deletedOnDisk() const { return !m_path.isEmpty() && m_diskSize >= 0 && !QFileInfo::exists(m_path); }
 
@@ -486,8 +499,11 @@ bool Buffer::readCache(const QString &dir, const QString &path, QString *error)
             if (in.status() == QDataStream::Ok && index >= 0 && index <= steps.size()) {
                 m_steps = steps;
                 m_index = index;
-                m_crlf = crlf;
-                m_latin1 = latin1;
+                // For text read from disk, load() found the current format.
+                if (unsaved || path.isEmpty()) {
+                    m_crlf = crlf;
+                    m_latin1 = latin1;
+                }
                 if (unsaved) {
                     m_savedIndex = savedIndex;
                     m_diskTime = diskTime;

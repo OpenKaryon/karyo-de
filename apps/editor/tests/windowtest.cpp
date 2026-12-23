@@ -11,6 +11,7 @@
 #include <QComboBox>
 #include <QMessageBox>
 #include <QLockFile>
+#include <QLineEdit>
 #include <QScopeGuard>
 #include <QTimer>
 #include <QDBusConnection>
@@ -26,6 +27,8 @@
 #include <QToolButton>
 #include <QtTest>
 
+#include <functional>
+
 class WindowTest : public QObject
 {
     Q_OBJECT
@@ -40,6 +43,58 @@ class WindowTest : public QObject
     {
         qputenv("XDG_DATA_HOME", root.path().toUtf8());
         return root.filePath("openkaryon/openkaryon-editor");
+    }
+    QByteArray read(const QString &path)
+    {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    }
+    void trigger(const EditorWindow &window, const QKeySequence &keys)
+    {
+        for (auto *action : window.findChildren<QAction *>()) {
+            if (action->shortcut() == keys) {
+                action->trigger();
+                return;
+            }
+        }
+        QFAIL("No action has this shortcut");
+    }
+    // Runs action and clicks a button of the message box it opens. A box
+    // without that button is rejected; false when the button was not found.
+    bool answer(const QString &text, const std::function<void()> &action)
+    {
+        bool clicked = false;
+        QTimer timer;
+        timer.setSingleShot(true);
+        connect(&timer, &QTimer::timeout, this, [&] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box) {
+                if (auto *modal = QApplication::activeModalWidget())
+                    modal->close();
+                return;
+            }
+            for (auto *button : box->buttons()) {
+                if (button->text().remove('&') == text) {
+                    clicked = true;
+                    button->click();
+                    return;
+                }
+            }
+            box->reject();
+        });
+        timer.start(0);
+        action();
+        return clicked;
+    }
+    void clickNotice(const EditorWindow &window, const QString &text)
+    {
+        for (auto *button : window.findChildren<QAbstractButton *>()) {
+            if (button->text() == text) {
+                button->click();
+                return;
+            }
+        }
+        QFAIL("No notice has this button");
     }
 private Q_SLOTS:
     void fileDialogAlsoThemesSidebarPathAndNavigation()
@@ -279,6 +334,222 @@ private Q_SLOTS:
         QVERIFY(prompted);
         QCOMPARE(buffer->isModified(), mode != "replace");
         QVERIFY(window.close());
+    }
+
+    void deletedFileKeepsItsText_data()
+    {
+        QTest::addColumn<bool>("cancelledSave");
+        QTest::newRow("keep") << false;
+        QTest::newRow("cancelled-save") << true;
+    }
+
+    void deletedFileKeepsItsText()
+    {
+        QFETCH(bool, cancelledSave);
+        QTemporaryDir root;
+        dataDir(root);
+        const QString path = root.filePath("note.txt");
+        write(path, "only copy");
+        {
+            EditorWindow window;
+            window.openFiles({path});
+            window.show();
+            auto *buffer = window.findChild<Buffer *>();
+            QVERIFY(buffer);
+            QVERIFY(QFile::remove(path));
+            // Showing the tab again looks at the disk.
+            window.openFiles({path});
+            if (cancelledSave)
+                QVERIFY(answer("Cancel", [&] { clickNotice(window, "Save"); }));
+            else
+                clickNotice(window, "Keep");
+            QVERIFY(buffer->isModified());
+            QVERIFY(!QFile::exists(path));
+            QVERIFY(answer("Cancel", [&] { trigger(window, QKeySequence("Ctrl+W")); }));
+            QCOMPARE(window.findChildren<Buffer *>().size(), 1);
+            QVERIFY(window.close());
+        }
+        EditorWindow next;
+        QVERIFY(next.restoreSession());
+        auto *buffer = next.findChild<Buffer *>();
+        QVERIFY(buffer);
+        QCOMPARE(buffer->path(), path);
+        QCOMPARE(buffer->text(), QString("only copy"));
+        QVERIFY(buffer->isModified());
+        write(path, "recreated");
+        const auto saveAll = [&] { trigger(next, QKeySequence("Ctrl+Alt+S")); };
+        QVERIFY(answer("Cancel", saveAll));
+        QCOMPARE(read(path), QByteArray("recreated"));
+        QCOMPARE(buffer->text(), QString("only copy"));
+        QVERIFY(buffer->isModified());
+        QVERIFY(answer("Replace", saveAll));
+        QCOMPARE(read(path), QByteArray("only copy"));
+        QVERIFY(!buffer->isModified());
+        QVERIFY(next.close());
+    }
+
+    void missingInactiveTabSurvivesClose()
+    {
+        QTemporaryDir root;
+        const auto session = dataDir(root) + "/session.json";
+        const auto path = root.filePath("note.txt");
+        write(path, "only copy");
+        {
+            EditorWindow window;
+            window.openFiles({path});
+            window.newUntitled();
+            window.show();
+            QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(session).isFile(), 3500);
+            QVERIFY(QFile::remove(path));
+            QVERIFY(window.close());
+        }
+        EditorWindow next;
+        QVERIFY(next.restoreSession());
+        for (auto *buffer : next.findChildren<Buffer *>()) {
+            if (buffer->path() == path) {
+                QVERIFY(buffer->isModified());
+                QCOMPARE(buffer->text(), QString("only copy"));
+                return;
+            }
+        }
+        QFAIL("Missing inactive document was discarded");
+    }
+
+    void saveAsRefusesFilesOfOtherTabs_data()
+    {
+        QTest::addColumn<QString>("target");
+        QTest::addColumn<bool>("deleted");
+        QTest::newRow("same-path") << "files/open.txt" << false;
+        QTest::newRow("file-alias") << "alias.txt" << false;
+        QTest::newRow("directory-alias") << "linked/open.txt" << false;
+        QTest::newRow("deleted-file-alias") << "alias.txt" << true;
+    }
+
+    void saveAsRefusesFilesOfOtherTabs()
+    {
+        QFETCH(QString, target);
+        QFETCH(bool, deleted);
+        QTemporaryDir root;
+        dataDir(root);
+        const QString path = root.filePath("files/open.txt");
+        write(path, "open");
+        QVERIFY(QFile::link(path, root.filePath("alias.txt")));
+        QVERIFY(QFile::link(root.filePath("files"), root.filePath("linked")));
+        EditorWindow window;
+        window.openFiles({path});
+        window.newUntitled();
+        window.show();
+        Buffer *draft = nullptr;
+        for (auto *buffer : window.findChildren<Buffer *>()) {
+            if (buffer->path().isEmpty())
+                draft = buffer;
+        }
+        QVERIFY(draft);
+        QTextCursor(draft->document()).insertText("draft");
+        if (deleted)
+            QVERIFY(QFile::remove(path));
+        bool chosen = false, refused = false;
+        QTimer drive;
+        connect(&drive, &QTimer::timeout, &window, [&] {
+            auto *modal = QApplication::activeModalWidget();
+            if (auto *dialog = qobject_cast<QFileDialog *>(modal)) {
+                if (chosen) {
+                    dialog->reject();
+                    return;
+                }
+                auto *name = dialog->findChild<QLineEdit *>("fileNameEdit");
+                if (!name) {
+                    dialog->reject();
+                    return;
+                }
+                chosen = true;
+                // selectFile() can leave the suggested name in a focused editor.
+                name->setText(root.filePath(target));
+                // Queued: the overwrite question must not nest in this slot.
+                QMetaObject::invokeMethod(dialog, "accept", Qt::QueuedConnection);
+            } else if (auto *box = qobject_cast<QMessageBox *>(modal)) {
+                if (auto *yes = box->button(QMessageBox::Yes)) {
+                    yes->click();
+                    return;
+                }
+                refused = box->text().contains("open in another tab");
+                box->reject();
+            }
+        });
+        drive.start(20);
+        trigger(window, QKeySequence("Ctrl+Shift+S"));
+        drive.stop();
+        QVERIFY(chosen);
+        QVERIFY(refused);
+        QVERIFY(draft->path().isEmpty());
+        QVERIFY(draft->isModified());
+        QCOMPARE(QFile::exists(path), !deleted);
+        if (!deleted)
+            QCOMPARE(read(path), QByteArray("open"));
+        QVERIFY(window.close());
+    }
+
+    void cancelledCloseResumesAutosave()
+    {
+        QTemporaryDir root;
+        const QString session = dataDir(root) + "/session.json";
+        QVERIFY(QDir().mkpath(session));
+        EditorWindow window;
+        window.newUntitled();
+        window.show();
+        auto *buffer = window.findChild<Buffer *>();
+        QVERIFY(buffer);
+        QTextCursor(buffer->document()).insertText("draft");
+        bool closed = true;
+        QVERIFY(answer("Cancel", [&] { closed = window.close(); }));
+        QVERIFY(!closed);
+        QVERIFY(QDir().rmdir(session));
+        // No further edit: the timer alone writes the session.
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(session).isFile(), 3500);
+        QVERIFY(window.close());
+    }
+
+    void quitWithoutBackupNeedsSavedDocuments_data()
+    {
+        QTest::addColumn<QString>("state");
+        for (const char *name : {"saved", "modified", "untitled", "deleted"})
+            QTest::newRow(name) << QString::fromLatin1(name);
+    }
+
+    void quitWithoutBackupNeedsSavedDocuments()
+    {
+        QFETCH(QString, state);
+        QTemporaryDir root;
+        const QString session = dataDir(root) + "/session.json";
+        QVERIFY(QDir().mkpath(session));
+        const QString path = root.filePath("note.txt");
+        write(path, "saved");
+        EditorWindow window;
+        window.openFiles({path});
+        window.show();
+        auto *buffer = window.findChild<Buffer *>();
+        QVERIFY(buffer);
+        if (state == "modified")
+            QTextCursor(buffer->document()).insertText("draft");
+        // An empty new tab holds nothing to lose; a typed one does.
+        window.newUntitled();
+        if (state == "untitled") {
+            for (auto *other : window.findChildren<Buffer *>()) {
+                if (other != buffer)
+                    QTextCursor(other->document()).insertText("draft");
+            }
+        }
+        if (state == "deleted")
+            QVERIFY(QFile::remove(path));
+        bool closed = false;
+        const bool offered = answer("Quit without backup", [&] { closed = window.close(); });
+        QCOMPARE(offered, state == "saved");
+        QCOMPARE(closed, state == "saved");
+        QCOMPARE(window.isVisible(), state != "saved");
+        if (!closed) {
+            QVERIFY(QDir().rmdir(session));
+            QVERIFY(window.close());
+        }
     }
 
     void legacyUnsavedTabsSurvivePublicIdentity()

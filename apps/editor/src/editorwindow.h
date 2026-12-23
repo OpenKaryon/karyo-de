@@ -55,6 +55,8 @@ private:
     bool saveAs(EditorPage *page);
     bool saveTo(EditorPage *page, const QString &path);
     void saveAll();
+    // Every text is in its file: nothing is lost without the session.
+    bool allSaved() const;
     void revert(EditorPage *page);
     void checkDisk(EditorPage *page);
     void setLanguage(EditorPage *page, Language language);

@@ -39,6 +39,13 @@ void writeFile(const QString &path, const QByteArray &bytes)
     file.write(bytes);
 }
 
+QByteArray readFile(const QString &path)
+{
+    QFile file(path);
+    file.open(QIODevice::ReadOnly);
+    return file.readAll();
+}
+
 // Types text one character at a time, as keystrokes arrive.
 void type(Buffer &buffer, const QString &text)
 {
@@ -172,6 +179,92 @@ int main(int argc, char **argv)
         check(result.open(QIODevice::ReadOnly) && result.readAll() == "later revision",
               "latest external text preserved");
         check(recovered.isModified(), "conflicted draft remains dirty");
+    }
+
+    {
+        // A UTF-8 sequence cut off by the end of the file means Latin-1.
+        const QString path = temp.filePath("cut-off.txt");
+        for (const QByteArray &bytes : {QByteArray("caf\xe9"), QByteArray("\xe9"), QByteArray("\xef\xbb"),
+                                        QByteArray("text \xf0\x9f\x98"), QByteArray("\xe9t\xe9")}) {
+            writeFile(path, bytes);
+            Buffer buffer("cut-off");
+            QString error;
+            check(buffer.load(path, &error) && buffer.text() == QString::fromLatin1(bytes), "cut-off bytes loaded");
+            check(buffer.encoding() == QLatin1String("ISO-8859-1"), "cut-off sequence is not UTF-8");
+            type(buffer, "x");
+            check(buffer.save(path, &error) && readFile(path) == bytes + 'x', "cut-off bytes saved");
+        }
+        for (const QByteArray &bytes : {QByteArray("caf\xc3\xa9"), QByteArray("\xf0\x9f\x98\x80"), QByteArray("a"),
+                                        QByteArray()}) {
+            for (const QByteArray &bom : {QByteArray(), QByteArray("\xef\xbb\xbf")}) {
+                writeFile(path, bom + bytes);
+                Buffer buffer("complete");
+                QString error;
+                check(buffer.load(path, &error) && buffer.text() == QString::fromUtf8(bytes), "complete UTF-8 loaded");
+                check(buffer.encoding() == QLatin1String("UTF-8"), "complete UTF-8 recognized");
+                check(buffer.save(path, &error) && readFile(path) == bytes, "complete UTF-8 saved");
+            }
+        }
+    }
+
+    {
+        // Keeping the text over a changed file: its old saved step is not on disk.
+        const QString path = temp.filePath("kept.txt");
+        const QString cache = temp.filePath("kept-cache");
+        writeFile(path, "A");
+        QString error;
+        Buffer buffer("kept");
+        check(buffer.load(path, &error), "load kept text");
+        type(buffer, "x");
+        writeFile(path, "external B");
+        check(buffer.changedOnDisk(), "external change noticed");
+        buffer.acceptDiskVersion();
+        check(!buffer.changedOnDisk(), "kept text stops the report");
+        check(buffer.undo() >= 0 && buffer.text() == "A", "undo to the text loaded first");
+        check(buffer.isModified(), "text that differs from the disk is modified");
+        check(buffer.writeCache(cache), "write kept text");
+        Buffer restored("kept");
+        check(restored.readCache(cache, path, &error) && restored.text() == "A" && restored.isModified(),
+              "kept text restored");
+        check(!restored.save(path, &error) && readFile(path) == "external B", "kept text still asks before replacing");
+    }
+
+    {
+        // Only the time changed: the saved step is still on disk.
+        const QString path = temp.filePath("touched.txt");
+        writeFile(path, "A");
+        QString error;
+        Buffer buffer("touched");
+        check(buffer.load(path, &error), "load touched text");
+        type(buffer, "x");
+        {
+            QFile touched(path);
+            check(touched.open(QIODevice::ReadWrite)
+                  && touched.setFileTime(QDateTime::currentDateTime().addSecs(60), QFileDevice::FileModificationTime),
+                  "touch the file");
+        }
+        check(buffer.changedOnDisk(), "touched file noticed");
+        buffer.acceptDiskVersion();
+        check(buffer.isModified() && buffer.undo() >= 0 && !buffer.isModified(), "undo to the text on disk is saved");
+    }
+
+    {
+        // The same text in another format: the format on disk wins over the cache.
+        const QString path = temp.filePath("format.txt");
+        const QString cache = temp.filePath("format-cache");
+        writeFile(path, "caf\xe9\n");
+        QString error;
+        Buffer buffer("format");
+        check(buffer.load(path, &error), "load Latin-1 LF text");
+        type(buffer, "x");
+        check(buffer.save(path, &error) && buffer.writeCache(cache), "write clean Latin-1 cache");
+        writeFile(path, "caf\xc3\xa9\r\nx");
+        Buffer restored("format");
+        check(restored.readCache(cache, path, &error) && !restored.isModified(), "restore converted file");
+        check(restored.crlf() && restored.encoding() == QLatin1String("UTF-8"), "format on disk kept");
+        check(restored.canUndo(), "history of the same text kept");
+        type(restored, "y");
+        check(restored.save(path, &error) && readFile(path) == "caf\xc3\xa9\r\nxy", "edit saved in the format on disk");
     }
 
     if (argc == 4 && qstrcmp(argv[1], "--crash") == 0) {

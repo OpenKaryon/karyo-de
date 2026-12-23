@@ -90,6 +90,18 @@
       <translation>Не удалось сохранить копии вкладок. Освободите место и повторите попытку или сохраните текущую вкладку отдельно.</translation>
     </message>
     <message>
+      <source>All documents are saved. If you quit without a backup, these tabs and their undo history are lost, and an older session may open next time.</source>
+      <translation>Все документы сохранены. Если выйти без резервной копии, эти вкладки и их история отмены пропадут, а при следующем запуске может открыться более старый сеанс.</translation>
+    </message>
+    <message>
+      <source>Quit without backup</source>
+      <translation>Выйти без копии</translation>
+    </message>
+    <message>
+      <source>“%1” is open in another tab. Choose a different name.</source>
+      <translation>«%1» открыт в другой вкладке. Выберите другое имя.</translation>
+    </message>
+    <message>
       <source>Run with Snakemake</source>
       <translation>Запустить в Snakemake</translation>
     </message>

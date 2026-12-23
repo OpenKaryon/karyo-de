@@ -53,7 +53,8 @@ public:
     bool deletedOnDisk() const;
     // A file that does not exist yet ("karyo-editor notes.md"): saving creates it.
     void setNewPath(const QString &path);
-    // Keep this text over the changed file: stop reporting the change.
+    // Keep this text over the changed or deleted file: stop reporting the
+    // change. The text counts as unsaved unless the file still has it.
     void acceptDiskVersion();
 
     bool isModified() const { return m_index != m_savedIndex; }

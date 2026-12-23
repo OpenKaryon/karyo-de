@@ -73,6 +73,16 @@ QString terminalProgram()
     return {};
 }
 
+// The file that saving to path writes, through symlinks, existing or not.
+QString resolvedPath(const QString &path)
+{
+    QFileInfo info(path);
+    for (int depth = 0; depth < 128 && info.isSymLink(); ++depth)
+        info.setFile(info.symLinkTarget());
+    const QString dir = QDir(info.absolutePath()).canonicalPath();
+    return (dir.isEmpty() ? info.absolutePath() : dir) + QLatin1Char('/') + info.fileName();
+}
+
 QString shellQuote(const QString &text)
 {
     QString quoted = text;
@@ -727,7 +737,8 @@ bool EditorWindow::closeTab(int index)
     if (!page)
         return false;
     Buffer *buffer = page->buffer;
-    if (buffer->isModified() && !(buffer->path().isEmpty() && buffer->text().isEmpty())) {
+    if ((buffer->isModified() || buffer->deletedOnDisk())
+        && !(buffer->path().isEmpty() && buffer->text().isEmpty())) {
         QMessageBox box(this);
         box.setWindowTitle(tr("Text Editor"));
         box.setText(tr("Save changes to “%1”?").arg(buffer->title()));
@@ -793,6 +804,15 @@ bool EditorWindow::saveAs(EditorPage *page)
     if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty())
         return false;
     const QString path = dialog.selectedFiles().first();
+    const QString target = resolvedPath(path);
+    for (EditorPage *other : std::as_const(m_pages)) {
+        if (other == page || other->buffer->path().isEmpty() || resolvedPath(other->buffer->path()) != target)
+            continue;
+        QMessageBox::warning(this, tr("Could not save"),
+                             tr("“%1” is open in another tab. Choose a different name.")
+                                 .arg(QFileInfo(path).fileName()));
+        return false;
+    }
     return saveTo(page, path);
 }
 
@@ -837,9 +857,20 @@ void EditorWindow::saveAll()
 {
     const auto pages = m_pages;
     for (EditorPage *page : pages) {
-        if (page->buffer->isModified() && !save(page))
+        if ((page->buffer->isModified() || page->buffer->deletedOnDisk()) && !save(page))
             break;
     }
+}
+
+bool EditorWindow::allSaved() const
+{
+    for (EditorPage *page : m_pages) {
+        const Buffer *buffer = page->buffer;
+        if (buffer->path().isEmpty() ? !buffer->text().isEmpty()
+                                     : buffer->isModified() || buffer->deletedOnDisk())
+            return false;
+    }
+    return true;
 }
 
 void EditorWindow::revert(EditorPage *page)
@@ -860,8 +891,13 @@ void EditorWindow::checkDisk(EditorPage *page)
         return;
     Buffer *buffer = page->buffer;
     if (buffer->deletedOnDisk() && !page->banner->isVisible()) {
+        // Marked unsaved before saving too: that may be cancelled or fail.
         page->banner->showNotice(tr("“%1” was deleted on disk. Saving creates it again.").arg(buffer->title()),
-                                 tr("Save"), [this, page] { save(page); }, tr("Keep"), [] {});
+                                 tr("Save"), [this, page] {
+                                     page->buffer->acceptDiskVersion();
+                                     save(page);
+                                 },
+                                 tr("Keep"), [buffer] { buffer->acceptDiskVersion(); });
         return;
     }
     if (!buffer->changedOnDisk())
@@ -1112,6 +1148,14 @@ void EditorWindow::checkpoint()
 
 bool EditorWindow::writeSession(bool clean)
 {
+    // An inactive tab may have lost its file without showing a notice.
+    // Preserve its last copy even if it already had a clean checkpoint.
+    if (clean) {
+        for (EditorPage *page : std::as_const(m_pages)) {
+            if (page->buffer->deletedOnDisk())
+                page->buffer->acceptDiskVersion();
+        }
+    }
     // Each dirty buffer gets a new directory. The old session must remain
     // readable even if a later buffer or the index itself fails to commit.
     const QString base = dataDir() + QStringLiteral("/buffers/");
@@ -1251,12 +1295,24 @@ void EditorWindow::closeEvent(QCloseEvent *event)
                         tr("Your tabs could not be backed up. Free up disk space and retry, or save the current tab separately."),
                         QMessageBox::Retry | QMessageBox::Cancel, this);
         auto *copy = box.addButton(tr("Save as"), QMessageBox::ActionRole);
+        QPushButton *quit = nullptr;
+        if (allSaved()) {
+            box.setInformativeText(tr("All documents are saved. If you quit without a backup, these tabs and their undo history are lost, and an older session may open next time."));
+            quit = box.addButton(tr("Quit without backup"), QMessageBox::DestructiveRole);
+        }
         box.setDefaultButton(QMessageBox::Cancel);
         box.exec();
         if (box.clickedButton() == box.button(QMessageBox::Retry))
             continue;
+        if (quit && box.clickedButton() == quit) {
+            // A file may have been deleted while the question was open.
+            if (!allSaved())
+                continue;
+            break;
+        }
         if (box.clickedButton() == copy)
             saveAs(current());
+        m_cacheTimer->start();
         return;
     }
     event->accept();
