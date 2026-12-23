@@ -113,6 +113,27 @@ int main(int argc, char **argv)
     const QString plain = wait(ArchiveJob::decompress(gz));
     expect(plain == dir.filePath(QStringLiteral("notes.txt")) && read(plain) == "notes\n", "decompressed");
 
+    // A dotfile keeps its whole name, so the result is still recognized and extracts again.
+    dir.mkpath(QStringLiteral("dotfiles/out"));
+    const QDir dots(dir.filePath(QStringLiteral("dotfiles")));
+    const QString dotfile = QStringLiteral(".настройки проекта");
+    write(dots.filePath(dotfile), "key=value\n");
+    const QString dotZip = wait(ArchiveJob::compress({dots.filePath(dotfile)}, ArchiveJob::Format::Zip));
+    expect(dotZip == dots.filePath(dotfile + QStringLiteral(".zip")), "dotfile zip name");
+    expect(Archives::kindOf(dotZip) == Archives::Kind::Archive, "dotfile zip is an archive");
+    const QString dotTgz = wait(ArchiveJob::compress({dots.filePath(dotfile)}, ArchiveJob::Format::TarGz));
+    expect(dotTgz == dots.filePath(dotfile + QStringLiteral(".tar.gz")), "dotfile tar.gz name");
+    expect(Archives::kindOf(dotTgz) == Archives::Kind::Archive, "dotfile tar.gz is an archive");
+    const QString fromDotTgz = wait(ArchiveJob::extract(dotTgz, dots.filePath(QStringLiteral("out"))));
+    expect(fromDotTgz == dots.filePath(QStringLiteral("out/") + dotfile) && read(fromDotTgz) == "key=value\n",
+           "dotfile comes out again");
+
+    // Other names still lose only their last extension.
+    write(dots.filePath(QStringLiteral("отчёт за май.v1.txt")), "report\n");
+    const QString spaced = wait(ArchiveJob::compress(
+        {dots.filePath(QStringLiteral("отчёт за май.v1.txt"))}, ArchiveJob::Format::Zip));
+    expect(spaced == dots.filePath(QStringLiteral("отчёт за май.v1.zip")), "spaces and Unicode in the name");
+
     // Invalid input finishes asynchronously and never publishes an artifact.
     expect(wait(ArchiveJob::compress({}, ArchiveJob::Format::Zip)).isEmpty(), "empty selection fails");
 

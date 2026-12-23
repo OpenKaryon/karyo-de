@@ -177,7 +177,9 @@ ArchiveJob *ArchiveJob::compress(const QStringList &sources, Format format)
             return stream(program, {QStringLiteral("-c"), QStringLiteral("--"), first.absoluteFilePath()},
                           parent, first.fileName() + QStringLiteral(".gz"));
         }
-        const QString base = first.isDir() ? first.fileName() : first.completeBaseName();
+        QString base = first.isDir() ? first.fileName() : first.completeBaseName();
+        if (base.isEmpty()) // ".bashrc" has no base name; a bare ".zip" is not recognized as an archive.
+            base = first.fileName();
         const QString name = base + (format == Format::Zip ? QStringLiteral(".zip") : QStringLiteral(".tar.gz"));
         QTemporaryDir staging(QDir(parent).filePath(QStringLiteral(".karyo-quick-create-XXXXXX")));
         if (!staging.isValid())
