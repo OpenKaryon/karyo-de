@@ -4,7 +4,15 @@
 #include <QMouseEvent>
 #include <QContextMenuEvent>
 #include <QGuiApplication>
+#include <QScreen>
 #include <QWindow>
+
+QPoint WorkspaceMenu::boundedPosition(const QPoint &position, const QSize &size, const QRect &screen)
+{
+    const int right = qMax(screen.left(), screen.right() - size.width() + 1);
+    const int bottom = qMax(screen.top(), screen.bottom() - size.height() + 1);
+    return {qBound(screen.left(), position.x(), right), qBound(screen.top(), position.y(), bottom)};
+}
 
 void WorkspaceMenu::showRename(QAction *action)
 {
@@ -21,6 +29,12 @@ void WorkspaceMenu::showRename(QAction *action)
         close();
         Q_EMIT renameRequested(workspace);
     });
+    connect(menu, &QMenu::aboutToHide, this, [this, target = QPointer<QAction>(action)] {
+        if (isVisible() && target && actions().contains(target.data()) && target->isEnabled() && target->isVisible())
+            setActiveAction(target);
+    });
+    menu->installEventFilter(this);
+    m_renameMenu = menu;
     menu->ensurePolished();
     menu->adjustSize();
     const QPoint offset(width() + 2, actionGeometry(action).top() - menu->actionGeometry(rename).top());
@@ -37,13 +51,15 @@ void WorkspaceMenu::showRename(QAction *action)
         window->setProperty("_q_waylandPopupAnchor", QVariant::fromValue(Qt::Edges(Qt::TopEdge | Qt::LeftEdge)));
         window->setProperty("_q_waylandPopupGravity", QVariant::fromValue(Qt::Edges(Qt::BottomEdge | Qt::RightEdge)));
     }
-    menu->popup(mapToGlobal(offset));
+    // QMenu picks the screen under the requested point, which may be a neighbour.
+    menu->popup(boundedPosition(mapToGlobal(offset), menu->sizeHint(), screen()->geometry()));
     menu->setActiveAction(rename);
 }
 
 void WorkspaceMenu::mousePressEvent(QMouseEvent *event)
 {
-    if (event->button() == Qt::RightButton) {
+    // QMenu dismisses itself on presses outside its rectangle.
+    if (event->button() == Qt::RightButton && rect().contains(event->position().toPoint())) {
         event->accept();
         return;
     }
@@ -65,4 +81,27 @@ void WorkspaceMenu::contextMenuEvent(QContextMenuEvent *event)
     if (event->reason() == QContextMenuEvent::Keyboard)
         showRename(activeAction());
     event->accept();
+}
+
+void WorkspaceMenu::leaveEvent(QEvent *event)
+{
+    // Keep the parent row while the pointer moves into the rename popup.
+    if (m_renameMenu && m_renameMenu->isVisible())
+        return;
+    QMenu::leaveEvent(event);
+}
+
+bool WorkspaceMenu::eventFilter(QObject *watched, QEvent *event)
+{
+    // The rename menu is not a QAction submenu, so QMenu would dismiss it alone.
+    if (m_renameMenu && watched == m_renameMenu.data() && event->type() == QEvent::MouseButtonPress) {
+        const QPoint point = static_cast<QMouseEvent *>(event)->globalPosition().toPoint();
+        if (!m_renameMenu->geometry().contains(point) && !geometry().contains(point)) {
+            // Wayland requires the topmost popup to be closed first.
+            m_renameMenu->close();
+            close();
+            return true;
+        }
+    }
+    return QMenu::eventFilter(watched, event);
 }
