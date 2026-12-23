@@ -47,6 +47,7 @@ public:
     bool hasContents() const;
 
     void search(const QString &text);
+    QString searchText() const { return m_searchText; }
     int matchCount() const;  // -1 while the reader is still typing
     int currentMatch() const { return m_match; }
     void nextMatch(bool backward);
@@ -85,5 +86,6 @@ private:
     Fit m_fit = Fit::Width;
     int m_sidebarMode = 1;
     int m_match = -1;
+    int m_contentHeight = 0;  // of all pages as laid out, in pixels
     bool m_restorePending = false;
 };

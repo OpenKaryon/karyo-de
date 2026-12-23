@@ -33,6 +33,8 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
+#include <utility>
+
 namespace Ui = Karyo::Ui;
 
 namespace {
@@ -112,6 +114,15 @@ DocumentPage::DocumentPage(QWidget *parent)
         m_thumbScroll->ensureVisible(0, top + 90, 0, 110);
         Q_EMIT pageChanged();
     });
+    // QPdfView keeps its offset in pixels when a new zoom or width resizes the
+    // pages, which lands on another page; stay at the same place instead.
+    QScrollBar *scroll = m_view->verticalScrollBar();
+    connect(scroll, &QScrollBar::rangeChanged, this, [this, scroll] {
+        const int height = scroll->maximum() + m_view->viewport()->height();
+        const int before = std::exchange(m_contentHeight, height);
+        if (before > 0)
+            scroll->setValue(qRound(qreal(scroll->value()) * height / before));
+    });
     connect(m_view, &QPdfView::zoomFactorChanged, this, &DocumentPage::zoomChanged);
     connect(m_thumbnails, &Thumbnails::activated, this, &DocumentPage::goToPage);
     connect(m_contents, &QTreeView::activated, this, [this](const QModelIndex &index) {
@@ -128,7 +139,14 @@ DocumentPage::DocumentPage(QWidget *parent)
     setSidebar(readerSettings().value(QStringLiteral("sidebar"), 1).toInt());
 }
 
-DocumentPage::~DocumentPage() { savePosition(); }
+DocumentPage::~DocumentPage()
+{
+    savePosition();
+    // Closing the document can change the scroll range and page while the
+    // window's controls are already being destroyed.
+    disconnect(m_view->verticalScrollBar(), nullptr, this, nullptr);
+    disconnect(m_view->pageNavigator(), nullptr, this, nullptr);
+}
 
 bool DocumentPage::open(const QString &path)
 {
@@ -192,11 +210,10 @@ void DocumentPage::setFit(Fit fit)
 
 void DocumentPage::zoomTo(qreal factor)
 {
-    const int page = currentPage();
     m_fit = Fit::Custom;
-    m_view->setZoomMode(QPdfView::ZoomMode::Custom);
+    // The factor goes first, so that the old one is never laid out in between.
     m_view->setZoomFactor(qBound(0.1, factor, 8.0));
-    goToPage(page);
+    m_view->setZoomMode(QPdfView::ZoomMode::Custom);
     Q_EMIT zoomChanged();
 }
 
@@ -288,7 +305,8 @@ void DocumentPage::showMatch()
 
 void DocumentPage::savePosition() const
 {
-    if (m_path.isEmpty() || m_document->status() != QPdfDocument::Status::Ready)
+    // A tab that was never shown has not restored its position yet; keep that one.
+    if (m_restorePending || m_path.isEmpty() || m_document->status() != QPdfDocument::Status::Ready)
         return;
     QSettings settings = readerSettings();
     settings.setValue(positionKey(m_path), QStringList{QString::number(currentPage()), QString::number(int(m_fit)),

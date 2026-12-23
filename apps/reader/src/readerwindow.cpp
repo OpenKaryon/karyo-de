@@ -107,6 +107,9 @@ ReaderWindow::ReaderWindow(QWidget *parent)
         if (DocumentPage *page = current()) {
             page->goToPage(m_pageEdit->text().toInt() - 1);
             page->setFocus();
+            // Show where that led: the number may have been out of range.
+            m_pageEdit->setModified(false);
+            updatePage();
         }
     });
     m_pageCount = mutedLabel(QString(), 13, m_toolbar);
@@ -327,10 +330,10 @@ void ReaderWindow::showPage(int index)
     DocumentPage *page = index >= 0 && index < m_pages.size() ? m_pages.at(index) : nullptr;
     m_stack->setCurrentWidget(page ? static_cast<QWidget *>(page) : m_stack->widget(0));
     if (page) {
-        // The search field follows the tab.
+        // The search and page fields follow the tab.
         const QSignalBlocker blocker(m_find->lineEdit());
-        m_find->lineEdit()->clear();
-        page->search(QString());
+        m_find->lineEdit()->setText(page->searchText());
+        m_pageEdit->setModified(false);
         setWindowTitle(page->title() + QStringLiteral(" — ") + tr("PDF Reader"));
     } else {
         setWindowTitle(tr("PDF Reader"));
@@ -411,7 +414,8 @@ void ReaderWindow::updatePage()
         m_pageCount->clear();
         return;
     }
-    if (!m_pageEdit->hasFocus())
+    // Leave a number alone while it is being typed.
+    if (!m_pageEdit->hasFocus() || !m_pageEdit->isModified())
         m_pageEdit->setText(QString::number(page->currentPage() + 1));
     m_pageCount->setText(tr("of %1").arg(page->pageCount()));
 }
@@ -501,8 +505,12 @@ ReaderService::ReaderService(ReaderWindow *window)
 
 void ReaderService::Open(const QStringList &paths)
 {
-    m_window->openFiles(paths);
-    m_window->show();
-    m_window->raise();
-    m_window->activateWindow();
+    // Answer the caller first: a password or error dialog may stay open past
+    // the D-Bus timeout, and the caller would then open a second window.
+    QMetaObject::invokeMethod(m_window, [window = m_window, paths] {
+        window->openFiles(paths);
+        window->show();
+        window->raise();
+        window->activateWindow();
+    }, Qt::QueuedConnection);
 }
