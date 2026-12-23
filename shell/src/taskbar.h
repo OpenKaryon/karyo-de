@@ -31,6 +31,7 @@ class QMenu;
 class QScreen;
 class StartButton;
 class StartMenu;
+class TaskbarFileDrop;
 class Toplevel;
 class ToplevelManager;
 class TrayFlyout;
@@ -73,7 +74,7 @@ private:
     // Alignment, input language and transparency from Settings.
     void readOptions();
     void loadPinned();
-    void savePinned() const;
+    void savePinned();
     void syncWindows();
     void syncAttention();
     void layoutButtons();
@@ -117,7 +118,10 @@ private:
     QuickButton *m_quick;
     ClockButton *m_clock;
     TrayFlyout *m_trayFlyout;
+    QPointer<TaskbarFileDrop> m_fileDrop;
     QList<Slot> m_slots;
+    QStringList m_pinnedIds;   // saved order, including the absent pins
+    QStringList m_absentPins;  // pinned, but without a desktop entry at load
     QPointer<DockButton> m_pressed;
     QPoint m_pressPos;
     int m_grabX = 0;

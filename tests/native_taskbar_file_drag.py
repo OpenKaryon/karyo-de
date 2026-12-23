@@ -19,6 +19,8 @@ os.environ['DBUS_SYSTEM_BUS_ADDRESS'] = 'unix:path=/nonexistent-karyo-drag-test-
 runs = []
 for check in ('validatesFileArgumentsWithoutContentSniffing',
               'opensClosedPinnedApplicationOnlyOnCopyDrop',
+              'revokesAcceptanceWhenRowMovesUnderStationaryCursor',
+              'retainsAbsentPinsAcrossUnrelatedChanges',
               'revealsMinimizedReceiverAndPreservesNativeDrag'):
     run, _ = run_native(sys.argv[1], output, prefix='taskbar-file-drag-',
                         session_bus=True, arguments=(check,))
@@ -29,6 +31,8 @@ record = {'status': 'passed', 'evidence': runs,
     'closed_application_dispatched_on_release_before_dwell': True,
     'closed_application_not_launched_on_hover': True,
     'mixed_copy_move_offer_finishes_as_copy': True,
+    'stationary_drag_revalidated_after_layout': True,
+    'absent_pins_preserved_after_reorder': True,
     'unsupported_mime_and_move_only_rejected': True,
     'original_file_preserved': True, 'panel_move_rejected': True}
 (output / 'result.json').write_text(json.dumps(record, indent=2) + '\n')

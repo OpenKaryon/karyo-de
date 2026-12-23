@@ -138,6 +138,7 @@ Taskbar::Taskbar(QScreen *screen, ToplevelManager *toplevels, TrayHost *tray,
         }
         return std::nullopt;
     });
+    m_fileDrop = fileDrop;
     connect(fileDrop, &TaskbarFileDrop::feedbackChanged, this, [this](QPoint position, bool accepts) {
         for (const auto &slot : m_slots) {
             if (!slot.button) continue;
@@ -302,11 +303,22 @@ void Taskbar::readOptions()
 void Taskbar::loadPinned()
 {
     QSettings settings = shellSettings();
-    const QStringList ids = settings.value(QStringLiteral("Taskbar/pinned"), DefaultPinned).toStringList();
+    const auto key = QStringLiteral("Taskbar/pinned");
+    const bool saved = settings.contains(key);
+    const QStringList ids = settings.value(key, DefaultPinned).toStringList();
     for (const QString &id : ids) {
-        auto entry = DesktopEntry::find(id);
-        if (!entry)
+        if (id.isEmpty() || m_pinnedIds.contains(id))
             continue;
+        auto entry = DesktopEntry::find(id);
+        if (!entry) {
+            // Preserve explicit pins across upgrades. Defaults include optional aliases.
+            if (saved) {
+                m_absentPins.append(id);
+                m_pinnedIds.append(id);
+            }
+            continue;
+        }
+        m_pinnedIds.append(entry->id);
         Slot slot;
         slot.entry = entry;
         slot.pinned = true;
@@ -315,13 +327,25 @@ void Taskbar::loadPinned()
     }
 }
 
-void Taskbar::savePinned() const
+void Taskbar::savePinned()
 {
-    QStringList ids;
-    for (const Slot &slot : m_slots) {
-        if (slot.pinned && slot.entry)
-            ids.append(slot.entry->id);
+    QStringList present;
+    for (const Slot &slot : std::as_const(m_slots)) {
+        if (slot.pinned && slot.entry && !present.contains(slot.entry->id))
+            present.append(slot.entry->id);
     }
+    m_absentPins.removeIf([&](const QString &id) { return present.contains(id); });
+    // Absent pins keep their places; the apps on the taskbar fill the others in order.
+    QStringList ids;
+    qsizetype next = 0;
+    for (const QString &id : std::as_const(m_pinnedIds)) {
+        if (m_absentPins.contains(id))
+            ids.append(id);
+        else if (next < present.size() && present.contains(id))
+            ids.append(present.at(next++));
+    }
+    ids += present.mid(next);
+    m_pinnedIds = ids;
     QSettings settings = shellSettings();
     settings.setValue(QStringLiteral("Taskbar/pinned"), ids);
 }
@@ -334,6 +358,8 @@ bool Taskbar::isAppPinned(const QString &id) const
 
 void Taskbar::setAppPinned(const QString &id, bool pinned)
 {
+    // An intentional unpin also forgets a pin that is absent right now.
+    const bool forgotten = !pinned && m_absentPins.removeAll(id) > 0;
     for (Slot &slot : m_slots) {
         if (slot.entry && slot.entry->id == id) {
             slot.pinned = pinned;
@@ -342,8 +368,11 @@ void Taskbar::setAppPinned(const QString &id, bool pinned)
             return;
         }
     }
-    if (!pinned)
+    if (!pinned) {
+        if (forgotten)
+            savePinned();
         return;
+    }
     // Not on the taskbar yet: pinned after the others.
     auto entry = DesktopEntry::find(id);
     if (!entry)
@@ -884,6 +913,9 @@ void Taskbar::layoutButtons()
         widget->move(right, (height() - widget->height()) / 2);
         right -= Gap;
     }
+    // The row may have moved under a stationary file drag.
+    if (m_fileDrop)
+        m_fileDrop->revalidate();
 }
 
 void Taskbar::resizeEvent(QResizeEvent *event)

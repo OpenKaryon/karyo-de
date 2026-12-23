@@ -78,8 +78,28 @@ TaskbarFileDrop::TaskbarFileDrop(QWidget *panel, EntryAt entryAt)
 void TaskbarFileDrop::clear()
 {
     ++m_revision;
-    m_copyOffered = false;
+    m_copyOffer = nullptr;
+    m_target.reset();
     Q_EMIT feedbackCleared();
+}
+
+void TaskbarFileDrop::revalidate()
+{
+    if (!m_target) return;
+    const auto entry = m_entryAt(m_position);
+    if (entry && entry->id == *m_target) return;
+    auto *native = m_window ? dynamic_cast<QtWaylandClient::QWaylandWindow *>(m_window->handle()) : nullptr;
+    auto *seat = native ? native->display()->currentInputDevice() : nullptr;
+    auto *device = seat ? seat->dataDevice() : nullptr;
+    auto *offer = device ? device->dragOffer() : nullptr;
+    if (m_copyOffer && offer && offer->object() == m_copyOffer) {
+        // Only a null MIME type rejects; an empty string would still accept.
+        offer->set_actions(WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE,
+                           WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE);
+        wl_data_offer_accept(offer->object(), seat->serial(), nullptr);
+        native->display()->flushRequests();
+    }
+    clear();
 }
 
 bool TaskbarFileDrop::eventFilter(QObject *watched, QEvent *event)
@@ -101,7 +121,9 @@ bool TaskbarFileDrop::eventFilter(QObject *watched, QEvent *event)
     const auto args = entry && drop->possibleActions().testFlag(Qt::CopyAction)
         ? arguments(*entry, drop->mimeData()->urls()) : QStringList();
     if (event->type() == QEvent::Drop) {
-        const bool accepted = m_copyOffered && !args.isEmpty();
+        // Only the launcher highlighted by the last hover may receive the files.
+        const bool accepted = m_copyOffer && offer && m_copyOffer == offer->object()
+            && entry && !args.isEmpty() && m_target == entry->id;
         clear();
         if (!accepted) return false;
         drop->setDropAction(Qt::CopyAction);
@@ -120,10 +142,12 @@ bool TaskbarFileDrop::eventFilter(QObject *watched, QEvent *event)
         return true;
     }
     ++m_revision;
-    if (event->type() == QEvent::DragEnter || args.isEmpty()) m_copyOffered = false;
+    if (event->type() == QEvent::DragEnter || args.isEmpty()) m_copyOffer = nullptr;
     const bool eligible = !args.isEmpty() && offer && wl_proxy_get_version(
         reinterpret_cast<wl_proxy *>(offer->object())) >= 3;
-    Q_EMIT feedbackChanged(drop->position().toPoint(), eligible);
+    m_position = drop->position().toPoint();
+    m_target = eligible ? std::make_optional(entry->id) : std::nullopt;
+    Q_EMIT feedbackChanged(m_position, eligible);
     if (!eligible) return false;
     const auto revision = m_revision;
     auto *identity = offer->object();
@@ -141,7 +165,7 @@ bool TaskbarFileDrop::eventFilter(QObject *watched, QEvent *event)
         current->accept(serial, QStringLiteral("text/uri-list"));
         auto *native = dynamic_cast<QtWaylandClient::QWaylandWindow *>(m_window->handle());
         if (native) native->display()->flushRequests();
-        m_copyOffered = true;
+        m_copyOffer = identity;
     });
     return false;
 }
