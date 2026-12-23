@@ -34,7 +34,9 @@
 #include <QThreadPool>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <cmath>
+#include <numeric>
 
 namespace Ui = Karyo::Ui;
 
@@ -163,7 +165,7 @@ PlayerWindow::PlayerWindow(QWidget *parent)
     connect(m_videos, &VideoGrid::activated, this, [this](int index) { playItems(m_videos->items(), index); });
     m_pages->addWidget(libraryPage(tr("Videos"), &m_videosSubtitle, m_videos, &m_videosEmpty));
     m_queueList = new TrackList;
-    connect(m_queueList, &TrackList::activated, this, &PlayerWindow::playIndex);
+    connect(m_queueList, &TrackList::activated, this, &PlayerWindow::playQueued);
     QWidget *queueEmpty = nullptr;
     m_pages->addWidget(libraryPage(tr("Play queue"), &m_queueSubtitle, m_queueList, &queueEmpty));
     queueEmpty->hide();
@@ -242,6 +244,7 @@ PlayerWindow::PlayerWindow(QWidget *parent)
     m_shuffleButton = iconButton(QStringLiteral("shuffle"), tr("Shuffle"));
     connect(m_shuffleButton, &QAbstractButton::clicked, this, [this] {
         m_shuffle = !m_shuffle;
+        resetOrder(m_index);
         m_shuffleButton->setActive(m_shuffle);
         m_shuffleButton->setGlyphColor(m_shuffle ? Ui::Theme::current().accent : QColor());
         playerSettings().setValue(QStringLiteral("shuffle"), m_shuffle);
@@ -475,6 +478,27 @@ void PlayerWindow::openPaths(const QStringList &paths)
 void PlayerWindow::playItems(const QList<MediaItem> &items, int index)
 {
     m_queue = items;
+    resetOrder(index);
+    playIndex(index);
+}
+
+// Queue order, or with shuffle the current item and then the rest at random.
+void PlayerWindow::resetOrder(int current)
+{
+    m_order.resize(m_queue.size());
+    std::iota(m_order.begin(), m_order.end(), 0);
+    if (m_shuffle && current >= 0 && current < m_order.size()) {
+        m_order.swapItemsAt(0, current);
+        std::shuffle(m_order.begin() + 1, m_order.end(), *QRandomGenerator::global());
+    }
+}
+
+// A row picked in the queue. With shuffle it comes right after the current
+// item, so that the items not played yet still follow.
+void PlayerWindow::playQueued(int index)
+{
+    if (m_shuffle && index != m_index && m_order.removeOne(index))
+        m_order.insert(m_order.indexOf(m_index) + 1, index);
     playIndex(index);
 }
 
@@ -507,20 +531,16 @@ void PlayerWindow::next(bool automatic)
         m_player->play();
         return;
     }
-    int index = m_index + 1;
-    if (m_shuffle && m_queue.size() > 1) {
-        do {
-            index = int(QRandomGenerator::global()->bounded(m_queue.size()));
-        } while (index == m_index);
-    } else if (index >= m_queue.size()) {
+    qsizetype position = m_order.indexOf(m_index) + 1;
+    if (position >= m_order.size()) {
         // At the end: around again with Repeat all, otherwise stop there.
         if (automatic && m_repeat == 0) {
             m_player->stop();
             return;
         }
-        index = 0;
+        position = 0;
     }
-    playIndex(index);
+    playIndex(m_order.at(position));
 }
 
 void PlayerWindow::previous()
@@ -532,7 +552,8 @@ void PlayerWindow::previous()
         m_player->setPosition(0);
         return;
     }
-    playIndex(m_index > 0 ? m_index - 1 : int(m_queue.size()) - 1);
+    const qsizetype position = m_order.indexOf(m_index);
+    playIndex(position > 0 ? m_order.at(position - 1) : m_order.last());
 }
 
 void PlayerWindow::togglePlay()
@@ -604,7 +625,13 @@ void PlayerWindow::addToQueue(const MediaItem &item, bool playNext)
         playItems({item}, 0);
         return;
     }
-    m_queue.insert(playNext ? m_index + 1 : m_queue.size(), item);
+    const int index = playNext ? m_index + 1 : int(m_queue.size());
+    m_queue.insert(index, item);
+    for (int &queued : m_order) {
+        if (queued >= index)
+            ++queued;
+    }
+    m_order.insert(playNext ? m_order.indexOf(m_index) + 1 : m_order.size(), index);
     if (m_pages->currentIndex() == Queue)
         showPage(Queue);
 }

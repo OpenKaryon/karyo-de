@@ -46,6 +46,8 @@ private:
     void showPage(int page);
     void playItems(const QList<MediaItem> &items, int index);
     void playIndex(int index);
+    void playQueued(int index);
+    void resetOrder(int current);
     void next(bool automatic);
     void previous();
     void togglePlay();
@@ -94,6 +96,7 @@ private:
 
     QList<MediaItem> m_queue;
     int m_index = -1;
+    QList<int> m_order;  // every queue index once, in playing order
     bool m_shuffle = false;
     int m_repeat = 0;  // 0 off, 1 all, 2 one
     int m_volumePercent = 70;

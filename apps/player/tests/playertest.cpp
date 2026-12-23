@@ -9,9 +9,12 @@
 #include <QDir>
 #include <QFile>
 #include <QMediaPlayer>
+#include <QMenu>
 #include <QLocale>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QSignalSpy>
+#include <QStackedWidget>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
@@ -37,6 +40,46 @@ class PlayerTest : public QObject
         for (int n = 0; n < samples; ++n)
             out << qint16(10000 * std::sin(2 * 3.141592653589793 * 440 * n / rate));
         return path;
+    }
+    QStringList waves(const QString &prefix, int count)
+    {
+        QStringList paths;
+        for (int n = 0; n < count; ++n)
+            paths.append(wave(QStringLiteral("%1 %2.wav").arg(prefix).arg(n)));
+        return paths;
+    }
+    // The transport bar's icon buttons, in the order they are created.
+    enum Transport { Shuffle, Previous, Next };
+    static void click(const PlayerWindow &window, Transport button)
+    {
+        const QWidget *bar = window.findChild<PlayButton *>()->parentWidget();
+        bar->findChildren<Karyo::Ui::IconButton *>(Qt::FindDirectChildrenOnly).at(button)->click();
+    }
+    // The song list on a page: 0 Music, 2 Play queue.
+    static TrackList *trackList(const PlayerWindow &window, int page)
+    {
+        for (const auto *pages : window.findChildren<QStackedWidget *>()) {
+            if (pages->count() == 4)
+                return pages->widget(page)->findChild<TrackList *>();
+        }
+        return nullptr;
+    }
+    // Picks an entry in the context menu of a song in Music.
+    static bool chooseForSong(const PlayerWindow &window, const QString &path, const QString &entry)
+    {
+        TrackList *music = trackList(window, 0);
+        music->setItems({Library::item(path)});
+        Q_EMIT music->contextMenuRequested(0, QPoint());
+        for (QMenu *menu : window.findChildren<QMenu *>()) {
+            for (QAction *action : menu->actions()) {
+                if (action->text() == entry) {
+                    action->trigger();
+                    delete menu;
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 private Q_SLOTS:
     void initTestCase()
@@ -118,6 +161,89 @@ private Q_SLOTS:
         QCOMPARE(player->duration(), 2000);
         player->stop();
         player->setAudioBufferOutput(nullptr);
+    }
+    void sequentialOrder()
+    {
+        const QStringList paths = waves(QStringLiteral("plain"), 3);
+        const QString inserted = wave(QStringLiteral("plain next.wav"));
+        const QString appended = wave(QStringLiteral("plain last.wav"));
+        PlayerWindow window;
+        auto *player = window.findChild<QMediaPlayer *>();
+        QVERIFY(player);
+        player->setAudioOutput(nullptr);
+        window.openPaths(paths);
+        QVERIFY(chooseForSong(window, inserted, QStringLiteral("Play next")));
+        QVERIFY(chooseForSong(window, appended, QStringLiteral("Add to queue")));
+        const QStringList expected{paths.at(0), inserted, paths.at(1), paths.at(2), appended};
+        for (const QString &path : expected) {
+            QCOMPARE(player->source(), QUrl::fromLocalFile(path));
+            Q_EMIT player->mediaStatusChanged(QMediaPlayer::EndOfMedia);
+        }
+        QCOMPARE(player->source(), QUrl::fromLocalFile(appended));
+        click(window, Next);
+        QCOMPARE(player->source(), QUrl::fromLocalFile(paths.at(0)));
+        click(window, Previous);
+        QCOMPARE(player->source(), QUrl::fromLocalFile(appended));
+        player->stop();
+    }
+    void shufflePlaysEachItemOnce()
+    {
+        const QStringList paths = waves(QStringLiteral("shuffled"), 6);
+        PlayerWindow window;
+        auto *player = window.findChild<QMediaPlayer *>();
+        QVERIFY(player);
+        player->setAudioOutput(nullptr);
+        window.openPaths(paths);
+        click(window, Shuffle);
+        const auto restore = qScopeGuard([&window] { click(window, Shuffle); });
+        QList<QUrl> played{player->source()};
+        while (played.size() < paths.size()) {
+            Q_EMIT player->mediaStatusChanged(QMediaPlayer::EndOfMedia);
+            QVERIFY(!played.contains(player->source()));
+            played.append(player->source());
+        }
+        // Repeat is off: the last item ends the queue.
+        Q_EMIT player->mediaStatusChanged(QMediaPlayer::EndOfMedia);
+        QCOMPARE(player->source(), played.last());
+        for (qsizetype n = played.size() - 2; n >= 0; --n) {
+            click(window, Previous);
+            QCOMPARE(player->source(), played.at(n));
+        }
+        player->stop();
+    }
+    void shuffleFollowsQueueChanges()
+    {
+        const QStringList paths = waves(QStringLiteral("edited"), 4);
+        const QString inserted = wave(QStringLiteral("edited next.wav"));
+        const QString appended = wave(QStringLiteral("edited last.wav"));
+        PlayerWindow window;
+        auto *player = window.findChild<QMediaPlayer *>();
+        QVERIFY(player);
+        player->setAudioOutput(nullptr);
+        window.openPaths(paths);
+        click(window, Shuffle);
+        const auto restore = qScopeGuard([&window] { click(window, Shuffle); });
+        QVERIFY(chooseForSong(window, inserted, QStringLiteral("Play next")));
+        QVERIFY(chooseForSong(window, appended, QStringLiteral("Add to queue")));
+        click(window, Next);
+        QCOMPARE(player->source(), QUrl::fromLocalFile(inserted));
+        // The queue is now paths[0], inserted, paths[1..3], appended.
+        Q_EMIT trackList(window, 2)->activated(3);
+        QCOMPARE(player->source(), QUrl::fromLocalFile(paths.at(2)));
+        click(window, Previous);
+        QCOMPARE(player->source(), QUrl::fromLocalFile(inserted));
+        click(window, Next);
+        QCOMPARE(player->source(), QUrl::fromLocalFile(paths.at(2)));
+        QList<QUrl> played{QUrl::fromLocalFile(paths.at(0)), QUrl::fromLocalFile(inserted), player->source()};
+        while (played.size() < 6) {
+            Q_EMIT player->mediaStatusChanged(QMediaPlayer::EndOfMedia);
+            QVERIFY(!played.contains(player->source()));
+            played.append(player->source());
+        }
+        QVERIFY(played.contains(QUrl::fromLocalFile(appended)));
+        Q_EMIT player->mediaStatusChanged(QMediaPlayer::EndOfMedia);
+        QCOMPARE(player->source(), played.last());
+        player->stop();
     }
     void secondProcessRoutesToPlayer()
     {
