@@ -162,7 +162,8 @@ private Q_SLOTS:
             QVERIFY(dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save)->isEnabled());
             checked = true; dialog->reject();
         });
-        window.createArchive(paths); QVERIFY(checked);
+        // A trailing slash, as added by shell completion, names the same folder.
+        window.createArchive(QStringList{paths.first() + '/'} + paths); QVERIFY(checked);
     }
     void guiBrowsesAndFilters_data()
     {

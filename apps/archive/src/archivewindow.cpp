@@ -353,7 +353,11 @@ void ArchiveWindow::createArchive(const QStringList &initialSources)
     auto *addFiles = new QPushButton(tr("Add files")), *addFolder = new QPushButton(tr("Add folder")), *remove = new QPushButton(tr("Remove"));
     actions->addWidget(addFiles); actions->addWidget(addFolder); actions->addWidget(remove); actions->addStretch(); layout->addLayout(actions);
     auto append = [sources](const QStringList &paths) {
-        for (const QString &path : paths) if (sources->findItems(path, Qt::MatchExactly).isEmpty()) sources->addItem(path);
+        for (const QString &source : paths) {
+            // "folder/" and "folder" are one source; the suggested name needs the latter.
+            const QString path = QDir::cleanPath(source);
+            if (sources->findItems(path, Qt::MatchExactly).isEmpty()) sources->addItem(path);
+        }
     };
     connect(addFiles, &QPushButton::clicked, &dialog, [&, append] { append(QFileDialog::getOpenFileNames(&dialog, tr("Add files"))); });
     connect(addFolder, &QPushButton::clicked, &dialog, [&, append] {

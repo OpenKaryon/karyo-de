@@ -10,7 +10,6 @@
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QSet>
-#include <QTemporaryDir>
 #include <memory>
 #include <cerrno>
 #include <limits>
@@ -61,9 +60,18 @@ Result failed(const QString &message, bool cancelled = false)
 {
     Result r; r.cancelled = cancelled;
     if (!cancelled) r.error = message;
-    const QString lower = message.toLower();
+    return r;
+}
+// Only archive reader errors describe encryption. Other messages can quote file
+// names, so a path containing "password" must not look like a password request.
+Result readFailed(const QString &message, bool cancelled = false)
+{
+    Result r = failed(message, cancelled);
+    const QString lower = r.error.toLower();
     r.passwordRequired = lower.contains("passphrase") || lower.contains("password");
     r.passwordRejected = r.passwordRequired && (lower.contains("incorrect") || lower.contains("wrong") || lower.contains("bad password"));
+    r.encryptionUnsupported = lower.contains("encrypt")
+        && (lower.contains("not supported") || lower.contains("unsupported") || lower.contains("unavailable"));
     return r;
 }
 QString error(struct archive *a)
@@ -92,12 +100,30 @@ Reader reader(const QString &path, const QString &password, std::atomic_bool &ca
     }
     return result;
 }
+// Names in legacy encodings are not valid UTF-8. Replacement characters would make
+// different names equal, so that one file overwrites another during extraction.
+// CP437, the ZIP default, maps every byte to a distinct character.
+QString decodeName(const char *raw)
+{
+    const QByteArray bytes(raw);
+    const QString local = QString::fromLocal8Bit(bytes);
+    if (local.toLocal8Bit() == bytes) return local;
+    static const QString high = QStringLiteral(
+        "ÇüéâäàåçêëèïîìÄÅ" "ÉæÆôöòûùÿÖÜ¢£¥₧ƒ" "áíóúñÑªº¿⌐¬½¼¡«»" "░▒▓│┤╡╢╖╕╣║╗╝╜╛┐"
+        "└┴┬├─┼╞╟╚╔╩╦╠═╬╧" "╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀" "αßΓπΣσµτΦΘΩδ∞φε∩" "≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0");
+    QString name;
+    for (const char c : bytes) {
+        const auto byte = static_cast<unsigned char>(c);
+        name += byte < 0x80 ? QChar(ushort(byte)) : high.at(byte - 0x80);
+    }
+    return name;
+}
 QString entryName(archive_entry *entry, struct archive *a, const QString &path)
 {
     if ((archive_format(a) & ARCHIVE_FORMAT_BASE_MASK) == ARCHIVE_FORMAT_RAW)
         return QFileInfo(stem(path)).fileName();
     const char *utf8 = archive_entry_pathname_utf8(entry);
-    return utf8 ? QString::fromUtf8(utf8) : QString::fromLocal8Bit(archive_entry_pathname(entry));
+    return utf8 ? QString::fromUtf8(utf8) : decodeName(archive_entry_pathname(entry));
 }
 bool safePath(const QString &value, QString *clean = nullptr)
 {
@@ -144,7 +170,7 @@ static Result listNative(const QString &path, const QString &password, std::atom
     if (cancel) return failed({}, true);
     QString message;
     auto a = reader(path, password, cancel, message);
-    if (!a) return failed(message, cancel);
+    if (!a) return readFailed(message, cancel);
     Result result;
     archive_entry *entry = nullptr;
     int code;
@@ -165,9 +191,9 @@ static Result listNative(const QString &path, const QString &password, std::atom
         item.size = qMax<qint64>(0, archive_entry_size(entry));
         item.modified = QDateTime::fromSecsSinceEpoch(archive_entry_mtime(entry));
         result.entries.append(item);
-        if (archive_read_data_skip(a.get()) < ARCHIVE_OK) return failed(error(a.get()), cancel);
+        if (archive_read_data_skip(a.get()) < ARCHIVE_OK) return readFailed(error(a.get()), cancel);
     }
-    if (code != ARCHIVE_EOF) return failed(error(a.get()), cancel);
+    if (code != ARCHIVE_EOF) return readFailed(error(a.get()), cancel);
     return result;
 }
 
@@ -177,11 +203,11 @@ static Result extractNative(const QString &path, const QString &parent, const QS
     if (cancel) return failed({}, true);
     const QString base = QFileInfo(parent).canonicalFilePath();
     if (base.isEmpty() || !QFileInfo(base).isDir()) return failed(tr("Choose an existing destination folder."));
-    QTemporaryDir staging(QDir(base).filePath(QStringLiteral(".karyo-extract-XXXXXX")));
+    SevenZip::StagingDir staging(QDir(base).filePath(QStringLiteral(".karyo-extract-XXXXXX")));
     if (!staging.isValid()) return failed(tr("Cannot write to the destination folder."));
     QString message;
     auto a = reader(path, password, cancel, message);
-    if (!a) return failed(message, cancel);
+    if (!a) return readFailed(message, cancel);
     std::unique_ptr<struct archive, decltype(&archive_write_free)> disk(archive_write_disk_new(), archive_write_free);
     archive_write_disk_set_options(disk.get(), ARCHIVE_EXTRACT_TIME | ARCHIVE_EXTRACT_PERM
         | ARCHIVE_EXTRACT_SECURE_SYMLINKS | ARCHIVE_EXTRACT_SECURE_NODOTDOT);
@@ -197,14 +223,14 @@ static Result extractNative(const QString &path, const QString &parent, const QS
         if (original == QLatin1String(".") || original == QLatin1String("./")) continue;
         if (!safePath(original, &name)) return failed(tr("The archive contains an unsafe path: %1").arg(original));
         if (!selectedPath(name, selected)) {
-            if (archive_read_data_skip(a.get()) < ARCHIVE_OK) return failed(error(a.get()), cancel);
+            if (archive_read_data_skip(a.get()) < ARCHIVE_OK) return readFailed(error(a.get()), cancel);
             continue;
         }
         // Some libarchive RAR decoders report opaque decompression errors before
         // recognizing encrypted data. Route known encrypted entries explicitly.
         const int family = archive_format(a.get()) & ARCHIVE_FORMAT_BASE_MASK;
         if (archive_entry_is_encrypted(entry) == 1 && (family == ARCHIVE_FORMAT_RAR || family == ARCHIVE_FORMAT_RAR_V5))
-            return failed(QStringLiteral("RAR encryption is not supported by libarchive."));
+            return readFailed(QStringLiteral("RAR encryption is not supported by libarchive."));
         const auto type = archive_entry_filetype(entry);
         if (type != AE_IFREG && type != AE_IFDIR && type != AE_IFLNK && !archive_entry_hardlink(entry))
             return failed(tr("Unsupported special file in archive: %1").arg(name));
@@ -216,11 +242,17 @@ static Result extractNative(const QString &path, const QString &parent, const QS
         }
         if (const char *link = archive_entry_hardlink(entry)) {
             QString target;
-            if (!safePath(QString::fromLocal8Bit(link), &target))
+            if (!safePath(decodeName(link), &target))
                 return failed(tr("The archive contains an unsafe link: %1").arg(name));
             archive_entry_set_hardlink(entry, QFile::encodeName(QDir(staging.path()).filePath(target)).constData());
         }
-        archive_entry_set_pathname(entry, QFile::encodeName(QDir(staging.path()).filePath(name)).constData());
+        // Different encodings can still resolve to the same staged path. A
+        // directory may already exist because we saw one of its children first.
+        const QString output = QDir(staging.path()).filePath(name);
+        const QFileInfo existing(output);
+        if (existing.isSymLink() || (existing.exists() && (type != AE_IFDIR || !existing.isDir())))
+            return failed(tr("Two source items have the same name: %1").arg(name));
+        archive_entry_set_pathname(entry, QFile::encodeName(output).constData());
         // Do not restore ownership or setuid/setgid/sticky bits from an archive.
         archive_entry_set_perm(entry, archive_entry_perm(entry) & 0777);
         if (archive_write_header(disk.get(), entry) < ARCHIVE_OK) return failed(error(disk.get()));
@@ -235,7 +267,7 @@ static Result extractNative(const QString &path, const QString &parent, const QS
             if (progress) progress(done, 0, name);
         }
         if (code != ARCHIVE_EOF) {
-            auto result = failed(error(a.get()), cancel);
+            auto result = readFailed(error(a.get()), cancel);
             const QString lower = result.error.toLower();
             // Traditional ZIP encryption checks only one header byte. A wrong
             // password can pass it and fail later at decompression or the CRC.
@@ -253,7 +285,7 @@ static Result extractNative(const QString &path, const QString &parent, const QS
         if (archive_write_finish_entry(disk.get()) < ARCHIVE_OK) return failed(error(disk.get()));
         ++count;
     }
-    if (code != ARCHIVE_EOF) return failed(error(a.get()), cancel);
+    if (code != ARCHIVE_EOF) return readFailed(error(a.get()), cancel);
     if (archive_write_close(disk.get()) < ARCHIVE_OK) return failed(error(disk.get()));
     if (cancel) return failed({}, true);
     if (!count) return failed(tr("No files were selected for extraction."));
@@ -291,7 +323,8 @@ Result create(const QStringList &sources, const QString &output, Format format,
     qint64 total = 0;
     for (const QString &source : sources) {
         if (cancel) return failed({}, true);
-        const QFileInfo info(source);
+        // A trailing slash would leave fileName() empty and store absolute names.
+        const QFileInfo info(QDir::cleanPath(source));
         if (!info.exists() && !info.isSymLink()) return failed(tr("A source file no longer exists: %1").arg(source));
         if (roots.contains(info.fileName())) return failed(tr("Two source items have the same name: %1").arg(info.fileName()));
         roots.insert(info.fileName());
@@ -311,7 +344,13 @@ Result create(const QStringList &sources, const QString &output, Format format,
             }
         }
     }
-    for (const auto &file : files) if (QFileInfo(file.path).isFile() && !QFileInfo(file.path).isSymLink()) total += QFileInfo(file.path).size();
+    for (const Source &file : files) {
+        const QFileInfo info(file.path);
+        if (info.isSymLink()) continue;
+        // QDirIterator silently skips the contents of folders it cannot list.
+        if (info.isDir() && !info.isReadable()) return failed(tr("Cannot read source: %1").arg(file.path));
+        if (info.isFile()) total += info.size();
+    }
     if (!password.isEmpty() && format == Format::SevenZip) {
         for (const Source &file : files) {
             const QFileInfo info(file.path);
@@ -349,7 +388,7 @@ Result create(const QStringList &sources, const QString &output, Format format,
             code = archive_write_set_format_option(a.get(), "zip", "encryption", "aes256");
     }
     if (code != ARCHIVE_OK || archive_write_open(a.get(), &state, nullptr, writeOutput, nullptr) != ARCHIVE_OK)
-        return failed(error(a.get()));
+        return failed(error(a.get()), cancel);
     qint64 done = 0;
     QByteArray buffer(65536, Qt::Uninitialized);
     for (const Source &source : files) {
@@ -372,7 +411,7 @@ Result create(const QStringList &sources, const QString &output, Format format,
                 return failed(tr("A symbolic link points outside the archive: %1").arg(source.name));
             archive_entry_set_symlink_utf8(entry.get(), relative.toUtf8().constData());
         }
-        if (archive_write_header(a.get(), entry.get()) < ARCHIVE_OK) return failed(error(a.get()));
+        if (archive_write_header(a.get(), entry.get()) < ARCHIVE_OK) return failed(error(a.get()), cancel);
         if (S_ISREG(st.st_mode)) {
             QFile input(source.path);
             if (!input.open(QIODevice::ReadOnly)) return failed(input.errorString());
@@ -381,12 +420,12 @@ Result create(const QStringList &sources, const QString &output, Format format,
                 if (cancel) return failed({}, true);
                 const qint64 size = input.read(buffer.data(), qMin<qint64>(remaining, buffer.size()));
                 if (size <= 0) return failed(tr("A source file changed or could not be read: %1").arg(source.path));
-                if (archive_write_data(a.get(), buffer.constData(), size) != size) return failed(error(a.get()));
+                if (archive_write_data(a.get(), buffer.constData(), size) != size) return failed(error(a.get()), cancel);
                 remaining -= size; done += size;
                 if (progress) progress(done, total, source.name);
             }
         }
-        if (archive_write_finish_entry(a.get()) < ARCHIVE_OK) return failed(error(a.get()));
+        if (archive_write_finish_entry(a.get()) < ARCHIVE_OK) return failed(error(a.get()), cancel);
     }
     if (archive_write_close(a.get()) < ARCHIVE_OK) return failed(error(a.get()), cancel);
     if (cancel) return failed({}, true);

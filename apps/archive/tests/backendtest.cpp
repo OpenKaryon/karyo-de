@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFile>
 #include <QProcess>
+#include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -133,6 +134,131 @@ private Q_SLOTS:
         QVERIFY(!result.ok()); QCOMPARE(read(output), QByteArray("original"));
         result = create({root.path()}, root.filePath("recursive.zip"), Format::Zip, cancel);
         QVERIFY(!result.ok());
+    }
+    void cancelDuringCompressionIsNotAnError()
+    {
+        QTemporaryDir root; const QString input = root.filePath("random.bin"), output = root.filePath("existing.zip");
+        // One incompressible block: the next output write happens while finishing the entry.
+        QByteArray data(65536, Qt::Uninitialized); QRandomGenerator random(1);
+        for (char &byte : data) byte = char(random.bounded(256));
+        QVERIFY(write(input, data)); QVERIFY(write(output, "original"));
+        std::atomic_bool cancel = false;
+        const auto result = create({input}, output, Format::Zip, cancel,
+            [&cancel](qint64, qint64, const QString &) { cancel = true; });
+        QVERIFY2(result.cancelled, qPrintable(result.error)); QVERIFY(result.error.isEmpty());
+        QCOMPARE(read(output), QByteArray("original"));
+    }
+    void cancelRemovesReadOnlyStaging()
+    {
+        QTemporaryDir root; const QString folder = root.filePath("locked"), archive = root.filePath("locked.tar.gz");
+        QVERIFY(QDir().mkdir(folder)); QVERIFY(write(folder + "/file", "data"));
+        const auto writable = QFile::permissions(folder);
+        QVERIFY(QFile::setPermissions(folder, QFile::ReadOwner | QFile::ExeOwner));
+        std::atomic_bool cancel = false;
+        const auto made = create({folder}, archive, Format::TarGz, cancel);
+        QVERIFY(QFile::setPermissions(folder, writable));
+        QVERIFY2(made.ok(), qPrintable(made.error));
+        const QString out = root.filePath("out"); QVERIFY(QDir().mkdir(out));
+        const auto result = extract(archive, out, {}, {}, cancel,
+            [&cancel](qint64, qint64, const QString &) { cancel = true; });
+        QVERIFY(result.cancelled);
+        QCOMPARE(QDir(out).entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden), QStringList());
+    }
+    void mixedEncodingsDoNotOverwriteFiles()
+    {
+        QTemporaryDir root; const QString archive = root.filePath("mixed.zip");
+        const QString first = root.filePath("A.txt"), second = root.filePath("BB.txt");
+        QVERIFY(write(first, "one")); QVERIFY(write(second, "two"));
+        std::atomic_bool cancel = false;
+        QVERIFY(create({first, second}, archive, Format::Zip, cancel).ok());
+        // The same name encoded once as CP437 and once as UTF-8.
+        QByteArray data = read(archive);
+        data.replace(QByteArray("A.txt"), QByteArray("\x82.txt"));
+        data.replace(QByteArray("BB.txt"), QByteArray("\xc3\xa9.txt"));
+        QVERIFY(write(archive, data));
+        const auto entries = list(archive, {}, cancel);
+        QVERIFY2(entries.ok(), qPrintable(entries.error));
+        QCOMPARE(entries.entries.size(), 2);
+        QCOMPARE(entries.entries.first().path, entries.entries.last().path);
+        const auto result = extract(archive, root.path(), {}, {}, cancel);
+        QVERIFY(!result.ok());
+        QVERIFY(!QFileInfo::exists(root.filePath("mixed")));
+    }
+    void legacyNamesStayDistinct()
+    {
+        QTemporaryDir root; const QString archive = root.filePath("legacy.zip");
+        QVERIFY(write(root.filePath("AAAA.txt"), "first")); QVERIFY(write(root.filePath("BBBB.txt"), "second"));
+        std::atomic_bool cancel = false;
+        QVERIFY(create({root.filePath("AAAA.txt"), root.filePath("BBBB.txt")}, archive, Format::Zip, cancel).ok());
+        // Same-length CP866 names without the UTF-8 flag, as written by older Windows tools.
+        QByteArray data = read(archive);
+        data.replace(QByteArray("AAAA.txt"), QByteArray("\x84\x80\x84\x80.txt"));
+        data.replace(QByteArray("BBBB.txt"), QByteArray("\x8d\x85\x8d\x85.txt"));
+        QVERIFY(write(archive, data));
+        const auto contents = list(archive, {}, cancel);
+        QVERIFY2(contents.ok(), qPrintable(contents.error)); QCOMPARE(contents.entries.size(), 2);
+        const QString first = contents.entries.at(0).path, second = contents.entries.at(1).path;
+        QVERIFY(first != second);
+        auto result = extract(archive, root.path(), {}, {}, cancel);
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        QCOMPARE(read(result.output + '/' + first), QByteArray("first"));
+        QCOMPARE(read(result.output + '/' + second), QByteArray("second"));
+        result = extract(archive, root.path(), {second}, {}, cancel);
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        QCOMPARE(QDir(result.output).entryList(QDir::Files), QStringList{second});
+    }
+    void fileNamesDoNotRequestPassword_data()
+    {
+        QTest::addColumn<QByteArray>("name");
+        QTest::newRow("unsafe-path") << QByteArray("../wrong password.txt");
+        QTest::newRow("disk-error") << QByteArray("password-") + QByteArray(300, 'x');
+    }
+    void fileNamesDoNotRequestPassword()
+    {
+        QFETCH(QByteArray, name); QTemporaryDir root;
+        const QString archive = root.filePath("plain.tar"); unsafeArchive(archive, name);
+        std::atomic_bool cancel = false;
+        const auto result = extract(archive, root.path(), {}, {}, cancel);
+        QVERIFY(!result.ok()); QVERIFY(!result.error.isEmpty());
+        QVERIFY2(!result.passwordRequired && !result.passwordRejected, qPrintable(result.error));
+    }
+    void trailingSlashKeepsFolderName()
+    {
+        QTemporaryDir root; const QString folder = root.filePath("project"), archive = root.filePath("bundle.zip");
+        QVERIFY(QDir().mkdir(folder)); QVERIFY(write(folder + "/file", "data"));
+        std::atomic_bool cancel = false;
+        auto result = create({folder + '/'}, archive, Format::Zip, cancel);
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        result = extract(archive, root.path(), {}, {}, cancel);
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        QCOMPARE(read(result.output + "/project/file"), QByteArray("data"));
+        QVERIFY(!create({folder + '/'}, folder + "/inside.zip", Format::Zip, cancel).ok());
+        QVERIFY(!QFileInfo::exists(folder + "/inside.zip"));
+    }
+    void unreadableFolderFailsCreation()
+    {
+        QTemporaryDir root; const QString hidden = root.filePath("project/hidden"), output = root.filePath("existing.zip");
+        QVERIFY(QDir().mkpath(hidden)); QVERIFY(write(hidden + "/file", "data")); QVERIFY(write(output, "original"));
+        const auto readable = QFile::permissions(hidden);
+        QVERIFY(QFile::setPermissions(hidden, QFile::Permissions()));
+        const bool enforced = !QFileInfo(hidden).isReadable();
+        std::atomic_bool cancel = false;
+        const auto result = create({root.filePath("project")}, output, Format::Zip, cancel);
+        QVERIFY(QFile::setPermissions(hidden, readable));
+        if (!enforced) QSKIP("Folder permissions are not enforced for this user");
+        QVERIFY(!result.ok()); QVERIFY(result.error.contains(hidden));
+        QCOMPARE(read(output), QByteArray("original"));
+    }
+    void protectedCreationKeepsWildcardsLiteral()
+    {
+        QTemporaryDir root; const QString source = root.filePath("what?.txt"), archive = root.filePath("protected.7z");
+        QVERIFY(write(source, "chosen")); QVERIFY(write(root.filePath("whatX.txt"), "not chosen"));
+        std::atomic_bool cancel = false;
+        const auto result = create({source}, archive, Format::SevenZip, cancel, {}, "secret");
+        QVERIFY2(result.ok(), qPrintable(result.error));
+        const auto contents = list(archive, "secret", cancel);
+        QVERIFY2(contents.ok(), qPrintable(contents.error));
+        QCOMPARE(contents.entries.size(), 1); QCOMPARE(contents.entries.first().path, QString("what?.txt"));
     }
     void encryptedZip_data()
     {

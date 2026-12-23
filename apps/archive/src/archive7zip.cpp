@@ -79,16 +79,17 @@ bool wanted(const QString &path, const QStringList &selected)
         if (path == item || path.startsWith(item + QLatin1Char('/'))) return true;
     return false;
 }
+void makeWritable(const QString &folder)
+{
+    QFile::setPermissions(folder, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    const auto children = QDir(folder).entryInfoList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot | QDir::NoSymLinks);
+    for (const QFileInfo &child : children) makeWritable(child.filePath());
+}
 }
 
-bool needed(const Result &result)
-{
-    const QString error = result.error.toLower();
-    return !result.cancelled && !result.ok()
-        && (error.contains(QLatin1String("encrypt")))
-        && (error.contains(QLatin1String("not supported")) || error.contains(QLatin1String("unsupported"))
-            || error.contains(QLatin1String("unavailable")));
-}
+StagingDir::~StagingDir() { if (isValid() && autoRemove()) makeWritable(path()); }
+
+bool needed(const Result &result) { return !result.cancelled && result.encryptionUnsupported; }
 
 Result list(const QString &path, const QString &password, std::atomic_bool &cancel)
 {
@@ -143,7 +144,7 @@ Result extract(const QString &path, const QString &parent, const QStringList &se
         if (wanted(entry.path, selected)) names.append(entry.path);
     }
     if (names.isEmpty()) return failure(tr("No files were selected for extraction."));
-    QTemporaryDir staging(QDir(base).filePath(QStringLiteral(".karyo-extract-XXXXXX")));
+    StagingDir staging(QDir(base).filePath(QStringLiteral(".karyo-extract-XXXXXX")));
     if (!staging.isValid()) return failure(tr("Cannot write to the destination folder."));
     // 7-Zip's own path/link protection stays enabled; preflight every entry,
     // and publish only a checked, link-free staging tree after successful decode.
@@ -195,7 +196,8 @@ Result create(const QStringList &sources, const QString &output, const QString &
     QTemporaryDir staging(QDir(QFileInfo(output).absolutePath()).filePath(QStringLiteral(".karyo-create-XXXXXX")));
     if (!staging.isValid()) return failure(tr("Cannot write to the destination folder."));
     const QString temporary = staging.filePath(QStringLiteral("archive.7z"));
-    QStringList args{QStringLiteral("a"), QStringLiteral("-t7z"), QStringLiteral("-p"),
+    // -spd keeps "*" and "?" in source names literal instead of adding matching siblings.
+    QStringList args{QStringLiteral("a"), QStringLiteral("-t7z"), QStringLiteral("-spd"), QStringLiteral("-p"),
         encryptNames ? QStringLiteral("-mhe=on") : QStringLiteral("-mhe=off"),
         QStringLiteral("-y"), temporary, QStringLiteral("--")};
     if (compressionLevel >= 0) args.insert(1, QStringLiteral("-mx=%1").arg(compressionLevel));

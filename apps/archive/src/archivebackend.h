@@ -22,6 +22,7 @@ struct Result {
     bool cancelled = false;
     bool passwordRequired = false;
     bool passwordRejected = false;
+    bool encryptionUnsupported = false; // libarchive cannot decrypt it; 7-Zip may.
     bool ok() const { return error.isEmpty() && !cancelled; }
 };
 enum class Format { Zip, TarGz, SevenZip };
