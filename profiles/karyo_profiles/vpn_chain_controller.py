@@ -239,14 +239,31 @@ class ChainController:
         forward = self._carrier.update(self._state, path, self._index)
         self._write_carrier(forward + self._recovery.update(self._state))
 
-    def _apply(self, binding, deadline=None):
-        path = self._carrier.path
-        self._refresh_carrier(path)
-        if deadline is not None and _now() >= deadline:
+    def _apply(self, binding, deadline):
+        self._refresh_carrier(self._carrier.path)
+        if _now() >= deadline:
             raise TimeoutError('Expired carrier update')
         self._write_service(self._service.update(self._state, binding))
-        if deadline is not None and _now() >= deadline:
+        if _now() >= deadline:
             raise TimeoutError('Expired service update')
+
+    def _rotate(self, path, state, configure, tunnel_index):
+        """Move the routes under a new generation. The service stays closed."""
+        service, batch = self._service.replace_path(path)
+        self._write_service(batch)
+        self._service = service
+        self._write_carrier(self._carrier.replace_path(path) + self._recovery.close())
+        self._carrier = replace(self._carrier, path=path)
+        mode = path.transport
+        if mode is Transport.THROUGH_OUTER:
+            if self._carrier.update(state, path, tunnel_index) == self._carrier.close():
+                raise ValueError('Invalid outer tunnel')
+        elif mode is Transport.DIRECT_INNER_ONLY and service.direct is None:
+            raise ValueError('Direct service link unavailable')
+        self._state = state
+        self._index = tunnel_index if mode is Transport.THROUGH_OUTER else None
+        configure(path)
+        self._refresh_carrier(path)
 
     def transition(self, previous, state, configure, *, tunnel_index=None, policy=None, permit_before=None):
         """Rotate both generations before the owner changes any routes.
@@ -254,6 +271,10 @@ class ChainController:
         Call configure(new_path) while both links are closed. It must not
         reenter the controller. After configuration only the service can
         bootstrap. The caller must renew using the new generation.
+
+        If the deadline expires before the service permit is issued, return
+        a blocked path that a fresh report can replace. This may require a
+        second configure call. A late permit write ends the lifetime.
         """
         with self._lock:
             self._require_active()
@@ -272,22 +293,20 @@ class ChainController:
                 chosen = current if policy is None else policy
                 if (chosen.outer, chosen.inner) != (current.outer, current.inner):
                     raise ValueError('Changing services requires a fresh network lifetime')
-                mode = chosen.transport(state)
+
+                def expired():
+                    return permit_before is not None and _now() >= permit_before
+
+                mode = Transport.BLOCKED if expired() else chosen.transport(state)
                 path = PathGeneration(chosen, mode, uuid4().hex)
-                service, batch = self._service.replace_path(path)
-                self._write_service(batch)
-                self._service = service
-                self._write_carrier(self._carrier.replace_path(path) + self._recovery.close())
-                self._carrier = replace(self._carrier, path=path)
-                if mode is Transport.THROUGH_OUTER:
-                    if self._carrier.update(state, path, tunnel_index) == self._carrier.close():
-                        raise ValueError('Invalid outer tunnel')
-                elif mode is Transport.DIRECT_INNER_ONLY and service.direct is None:
-                    raise ValueError('Direct service link unavailable')
-                self._state = state
-                self._index = tunnel_index if mode is Transport.THROUGH_OUTER else None
-                configure(path)
-                self._apply(None, permit_before)
+                self._rotate(path, state, configure, tunnel_index)
+                if mode is not Transport.BLOCKED and expired():
+                    # Every write so far is confirmed and none opened the service.
+                    path = PathGeneration(chosen, Transport.BLOCKED, uuid4().hex)
+                    self._rotate(path, state, configure, tunnel_index)
+                self._write_service(self._service.update(state))
+                if path.transport is not Transport.BLOCKED and expired():
+                    raise TimeoutError('Expired service update')
                 return path
             except BaseException:
                 self._close_both()
@@ -353,9 +372,11 @@ class ChainController:
             self._ticket = None
             try:
                 now = _now()
-                if continue_before is not None and not now < continue_before:
+                if (expected is not None and now >= deadline
+                        or continue_before is not None and not now < continue_before):
                     # A sleeping observer or slow resolver cannot bridge a
-                    # missed renewal. Require a new discovery instead.
+                    # missed renewal or authorize a first one. Nothing was
+                    # written for this sample. Require a new discovery instead.
                     self._withdraw_exit()
                     return False
                 if now >= deadline:

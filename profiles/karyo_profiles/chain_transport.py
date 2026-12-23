@@ -40,6 +40,10 @@ def boot_time():
     return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
+class LateDirect(TimeoutError):
+    """The loss was recorded on a blocked path, without direct access."""
+
+
 class TransportLease:
     """The host thread alone checks authority and changes paths.
 
@@ -116,11 +120,16 @@ class TransportLease:
                                                    configure, tunnel_index=index)
             return self.path
 
+    def settled(self, state):
+        """A loss recorded too late for direct access needs a fresh report."""
+        return state is self.reported and self.path.transport is self.path.policy.transport(state)
+
     def report(self, configure, index, state, serial, sent_us):
         """Accept only a fresh observation for the captured tunnel.
 
         The caller holds the store lock. Network credentials and the
         application exit decision are never supplied by this operation.
+        LateDirect leaves this lease usable on its new blocked path.
         """
         with self.lock:
             now = boot_time()
@@ -132,14 +141,16 @@ class TransportLease:
                 raise NetworkError('Stale or unexpected carrier observation')
             self.until = observed + REPORT_LIFETIME
             self.serial, self.sent_us = serial, sent_us
-            if state is self.reported:
+            if self.settled(state):
                 return None
 
             def route(path):
                 configure(path)
-                # Recheck after the slow native route operations, before
-                # applying any service permits to the new generation.
-                if self.stop.is_set() or boot_time() >= observed + REPORT_MAX_AGE:
+                # Direct service permits have a stricter deadline checked by
+                # the controller. A blocked path never receives a permit.
+                stale_outer = (path.transport is Transport.THROUGH_OUTER
+                               and boot_time() >= observed + REPORT_MAX_AGE)
+                if self.stop.is_set() or stale_outer:
                     raise NetworkError('Expired transport transition')
 
             direct = self.path.policy.transport(state) is Transport.DIRECT_INNER_ONLY
@@ -147,6 +158,8 @@ class TransportLease:
                                                    tunnel_index=index if state is OuterState.UP else None,
                                                    permit_before=self.until - WRITE_MARGIN if direct else None)
             self.reported = state
+            if direct and self.path.transport is Transport.BLOCKED:
+                raise LateDirect('Direct transport requires a fresh loss report')
             return self.path
 
     def close(self):
@@ -279,14 +292,19 @@ class ManagedTransport:
             if phase not in ('online', 'interrupted') or self.instance != instance or self.index is None:
                 raise NetworkError('No attached transport')
             state = OuterState.UP if phase == 'online' else OuterState.LOST
-            if state is not self.lease.reported:
+            if not self.lease.settled(state):
                 client.package.verify()
                 item.control.verify_view()
                 self.inner.verify()
                 item.context.verify(require_active=False)
                 if active_tun(_links(self.network.roles.outer), self.name) != self.index:
                     raise NetworkError('The reported tunnel changed')
-            path = self.lease.report(self.configure, self.index, state, serial, sent_us)
+            try:
+                path = self.lease.report(self.configure, self.index, state, serial, sent_us)
+            except LateDirect:
+                # The loss is accepted. The client's next heartbeat can confirm
+                # it in time, so keep the resolver on the blocked generation.
+                path = self.lease.path
             if path is not None:
                 self.forwarder.publish(path)
             if not self.lease.touch():

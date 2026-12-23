@@ -15,7 +15,7 @@ from karyo_profiles.chain_edits import ExitEdits
 from karyo_profiles.chain_exit_watch import ExitWatch
 from karyo_profiles.storage import ConfigStore
 from karyo_profiles.vpn_chain import ChainPolicy, ExitBinding, OuterState, PathGeneration, Transport
-from karyo_profiles.chain_transport import ManagedTransport, TransportLease, active_tun
+from karyo_profiles.chain_transport import LateDirect, ManagedTransport, TransportLease, active_tun
 from karyo_profiles.vpn_chain_controller import ChainController
 from karyo_profiles.vpn_chain_kernel import InnerWatch, NetworkPin, OuterWatch, kernel_controller
 from karyo_profiles.vpn_chain_topology import ChainNetworks, ChainSubnets
@@ -264,6 +264,185 @@ class ControllerTest(unittest.TestCase):
                 lease.report(lambda path: None, 8, OuterState.LOST, 2, 100000000)
         self.assertFalse(any(b'add element inet karyo_chain transport_' in data
                              for kind, data in self.events if kind == 'service'))
+
+    def fake_clock(self):
+        clock = [100.0]
+        for name in ('chain_transport.boot_time', 'vpn_chain_controller._now', 'chain_exit_watch._now'):
+            self.enterContext(patch('karyo_profiles.' + name, side_effect=lambda: clock[0]))
+        return clock
+
+    def online(self, policy=None):
+        """Report online at 100 without a background refresh thread."""
+        self.enterContext(patch.object(TransportLease, '_run'))
+        start = self.change(self.path, OuterState.STARTING, policy=policy)
+        lease = TransportLease(self.owner, start).start()
+        lease.report(lambda path: None, 8, OuterState.UP, 1, 100000000)
+        self.events.clear()
+        return lease
+
+    def opened(self, kind):
+        grant = b'add element inet karyo_chain ' + kind
+        return any(grant in data for hop, data in self.events if hop == 'service')
+
+    def test_late_loss_stays_blocked_until_a_fresh_heartbeat(self):
+        clock = self.fake_clock()
+        lease = self.online()
+        client, item, request = Mock(), Mock(), 'a' * 32
+        client.package.worker.declaration.resources.interfaces = ('tun0',)
+        client.workers.live = {'worker': item}
+        client.workers.record.return_value = {'request': request}
+        carrier = ManagedTransport(client, Mock(policy=self.policy))
+        carrier.network.controller = self.owner
+        carrier.lease, carrier.instance, carrier.index, carrier.request = lease, 'worker', 8, request
+
+        def dns():
+            return True
+
+        carrier.forwarder.publish.side_effect = lambda path: self.owner.application_dns(path, dns)
+
+        def interrupted(serial, sent_us):
+            carrier.report(item.context.origin, 'worker', request, serial, sent_us, 'interrupted')
+
+        with patch('karyo_profiles.chain_transport._links'), \
+                patch('karyo_profiles.chain_transport.active_tun', return_value=8):
+            # 3.5 seconds old: a valid message past its direct access budget.
+            clock[0] = 104.5
+            interrupted(2, 101000000)
+            blocked = lease.path
+            self.assertIs(blocked.transport, Transport.BLOCKED)
+            self.assertFalse(self.opened(b'transport_'))
+            self.assertIs(carrier.lease, lease)
+            self.assertEqual(lease.until, 109)
+            self.owner.check_admission()
+            self.assertIs(self.owner.session_path(self.policy, dns)[0], blocked)
+            with self.assertRaises(ValueError):
+                self.publish(blocked)
+            self.assertTrue(self.owner.refresh_links(blocked))
+            self.assertFalse(self.opened(b'transport_'))
+
+            clock[0] = 105
+            interrupted(3, 105000000)
+            direct = lease.path
+            self.assertIs(direct.transport, Transport.DIRECT_INNER_ONLY)
+            self.assertTrue(self.opened(b'transport_'))
+            self.assertFalse(self.owner.renew(blocked))
+            clock[0] = 106
+            interrupted(4, 106000000)
+            self.assertIs(lease.path, direct)
+        self.assertEqual([call.args[0] for call in carrier.network.roles.route.call_args_list], [blocked, direct])
+        self.assertFalse(self.opened(b'permit_'))
+        self.assertTrue(self.grants(direct, self.publish(direct)))
+
+    def test_slow_direct_routes_fall_back_to_a_recoverable_blocked_path(self):
+        clock = self.fake_clock()
+        lease = self.online()
+        modes = []
+
+        def configure(path):
+            modes.append(path.transport)
+            if path.transport is Transport.DIRECT_INNER_ONLY:
+                clock[0] += 3
+
+        clock[0] = 102
+        with self.assertRaises(LateDirect):
+            lease.report(configure, 8, OuterState.LOST, 2, 102000000)
+        self.assertEqual(modes, [Transport.DIRECT_INNER_ONLY, Transport.BLOCKED])
+        self.assertIs(lease.path.transport, Transport.BLOCKED)
+        self.assertFalse(self.opened(b'transport_'))
+        with self.assertRaises(NetworkError):
+            lease.report(self.fail, 8, OuterState.LOST, 2, 102000000)
+        restored = lease.report(configure, 8, OuterState.UP, 3, 105000000)
+        self.assertIs(restored.transport, Transport.THROUGH_OUTER)
+
+    def test_late_loss_does_not_prolong_an_expired_lease(self):
+        clock = self.fake_clock()
+        lease = self.online()
+        clock[0] = 104.5
+        with self.assertRaises(LateDirect):
+            lease.report(lambda path: None, 8, OuterState.LOST, 2, 101000000)
+        clock[0] = 109
+        with self.assertRaises(NetworkError):
+            lease.report(self.fail, 8, OuterState.LOST, 3, 109000000)
+        self.assertFalse(lease.touch())
+        self.assertFalse(self.opened(b'transport_'))
+
+    def test_slow_block_policy_never_grants_transport_on_repeated_loss(self):
+        clock = self.fake_clock()
+        lease = self.online(replace(self.policy, outer_loss='block'))
+
+        def delayed_close(path):
+            self.assertIs(path.transport, Transport.BLOCKED)
+            clock[0] += 4
+
+        clock[0] = 101
+        path = lease.report(delayed_close, 8, OuterState.LOST, 2, 101000000)
+        self.assertIs(path.transport, Transport.BLOCKED)
+        self.assertIsNone(lease.report(self.fail, 8, OuterState.LOST, 3, 105000000))
+        self.assertTrue(self.owner.refresh_links(path))
+        self.assertFalse(self.opened(b'transport_'))
+        self.assertFalse(self.opened(b'permit_'))
+
+    def test_late_or_failed_transition_writes_still_end_the_lifetime(self):
+        clock = self.fake_clock()
+        lease = self.online()
+        write = self.owner._write_service
+
+        def slow(batch):
+            write(batch)
+            if b'add element inet karyo_chain transport_' in batch:
+                clock[0] += 3
+
+        clock[0] = 101
+        with patch.object(self.owner, '_write_service', slow):
+            with self.assertRaisesRegex(TimeoutError, 'Expired service update'):
+                lease.report(lambda path: None, 8, OuterState.LOST, 2, 101000000)
+        self.assertNotIn(b'add element', self.events[-2][1])
+        with self.assertRaises(RuntimeError):
+            self.owner.check_admission()
+
+        self.start_controller()
+        clock[0] = 100
+        lease = self.online()
+        clock[0] = 104.5
+        self.fail_once = 'carrier'
+        with self.assertRaises(OSError):
+            lease.report(self.fail, 8, OuterState.LOST, 2, 101000000)
+        self.assertFalse(self.opened(b'transport_'))
+        with self.assertRaises(RuntimeError):
+            self.owner.check_admission()
+
+    def test_slow_first_exit_observation_only_requires_new_discovery(self):
+        clock = self.fake_clock()
+        path = self.change(self.path, OuterState.UP)
+        self.owner.application_dns(path, lambda: True)
+        self.events.clear()
+
+        def slow(row):
+            clock[0] += 4
+            return self.answer(row)
+
+        with self.assertRaisesRegex(RuntimeError, 'No verified application exit'):
+            self.watch(path, slow)
+        self.assertFalse(self.opened(b'permit_'))
+        self.assertTrue(self.owner.refresh_links(path))
+        self.watch(path, self.answer).close()
+        self.assertTrue(self.opened(b'permit_'))
+
+    def test_late_exit_permit_write_still_ends_the_lifetime(self):
+        clock = self.fake_clock()
+        path = self.change(self.path, OuterState.UP)
+        self.owner.application_dns(path, lambda: True)
+        proof = self.publish(path)
+        write = self.owner._write_service
+
+        def slow(batch):
+            write(batch)
+            clock[0] += 3
+
+        with patch.object(self.owner, '_write_service', slow), self.assertRaises(TimeoutError):
+            self.owner.renew_exit(path, proof.assignment, lambda: proof)
+        with self.assertRaises(RuntimeError):
+            self.publish(path)
 
     def test_worker_reacquisition_requires_a_new_online_report(self):
         lease = self.reporting()
