@@ -19,7 +19,20 @@ struct Known
     Family family;
 };
 
-// Lower-case suffixes (without a trailing .gz) of formats the MIME database names poorly.
+struct Compression
+{
+    const char *suffix;
+    const char *label;
+};
+
+const Compression compressions[] = {
+    {".gz", QT_TRANSLATE_NOOP("FileType", " (gzip)")},
+    {".bgz", QT_TRANSLATE_NOOP("FileType", " (gzip)")},
+    {".bz2", QT_TRANSLATE_NOOP("FileType", " (bzip2)")},
+    {".zst", QT_TRANSLATE_NOOP("FileType", " (zstd)")},
+};
+
+// Lower-case suffixes (without a compression suffix) of formats the MIME database names poorly.
 const QHash<QString, Known> &bioFormats()
 {
     static const QHash<QString, Known> formats = {
@@ -59,6 +72,13 @@ Family familyOf(const QMimeType &mime)
     const QString name = mime.name();
     if (name.startsWith(QLatin1String("image/")))
         return Family::Image;
+    // Before the "xml" test: OOXML names contain "openxmlformats". Spreadsheets
+    // come first because their names also contain "document".
+    if (name.contains(QLatin1String("spreadsheet")) || name.contains(QLatin1String("ms-excel")))
+        return Family::Table;
+    if (name.contains(QLatin1String("pdf")) || name.contains(QLatin1String("document"))
+        || name.contains(QLatin1String("msword")))
+        return Family::Document;
     if (name.startsWith(QLatin1String("text/x-")) || name.contains(QLatin1String("script"))
         || name.contains(QLatin1String("json")) || name.contains(QLatin1String("xml"))
         || name.contains(QLatin1String("yaml")))
@@ -69,10 +89,7 @@ Family familyOf(const QMimeType &mime)
         || name.contains(QLatin1String("compressed")) || name.contains(QLatin1String("archive"))
         || name.contains(QLatin1String("7z")) || name.contains(QLatin1String("rar")))
         return Family::Archive;
-    if (name.contains(QLatin1String("pdf")) || name.contains(QLatin1String("document"))
-        || name.contains(QLatin1String("opendocument")) || name.contains(QLatin1String("msword")))
-        return Family::Document;
-    if (name.contains(QLatin1String("spreadsheet")) || name.contains(QLatin1String("csv")))
+    if (name.contains(QLatin1String("csv")))
         return Family::Table;
     return Family::Other;
 }
@@ -134,11 +151,11 @@ static FileType classify(const QFileInfo &info, bool directory, bool inspectCont
     static QMimeDatabase db;
     const QString name = info.fileName();
     QString lower = name.toLower();
-    bool gzip = false;
-    for (const char *suffix : {".gz", ".bgz", ".bz2", ".zst"}) {
-        if (lower.endsWith(QLatin1String(suffix))) {
-            lower.chop(int(qstrlen(suffix)));
-            gzip = true;
+    const char *compressionLabel = nullptr;
+    for (const Compression &compression : compressions) {
+        if (lower.endsWith(QLatin1String(compression.suffix))) {
+            lower.chop(int(qstrlen(compression.suffix)));
+            compressionLabel = compression.label;
             break;
         }
     }
@@ -166,8 +183,8 @@ static FileType classify(const QFileInfo &info, bool directory, bool inspectCont
         const auto known = bioFormats().constFind(suffix);
         if (known != bioFormats().constEnd()) {
             type.label = QCoreApplication::translate("FileType", known->label);
-            if (gzip)
-                type.label += QCoreApplication::translate("FileType", " (gzip)");
+            if (compressionLabel)
+                type.label += QCoreApplication::translate("FileType", compressionLabel);
             paintFamily(type, known->family);
             return type;
         }
