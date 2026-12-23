@@ -17,7 +17,7 @@ public:
     QString genericName;
     QString comment;
     QString icon;
-    QString exec;
+    QString exec;     // string escapes decoded; Exec quoting and field codes intact
     QString startupWmClass;
     QStringList categories;
     QStringList keywords;
@@ -38,13 +38,17 @@ public:
 
     // True if a window with this app_id belongs to this entry.
     bool matchesAppId(const QString &appId) const;
-    // Exec with field codes removed, split into program and arguments.
+    // Exec expanded without files, split into program and arguments.
     QStringList command() const;
+    // Exec expanded for paths or URLs: one command per target if it only takes
+    // %f or %u, otherwise a single command. Empty if there is no program.
+    QList<QStringList> commandsFor(const QStringList &targets) const;
     // Ordinary application dispatch shared by menu, file and terminal launches.
     static bool launchProgram(const QString &program, const QStringList &arguments,
                               qint64 *pid = nullptr);
     bool launch() const;
-    // Launches with files: %f/%F/%u/%U receive the paths or URLs.
+    // Starts every command from commandsFor(), stopping at the first failure.
+    // pid receives the first process.
     bool launchWith(const QStringList &paths, qint64 *pid = nullptr) const;
     // Applications that declare the MIME type, the default (mimeapps.list) first.
     static QList<DesktopEntry> forMimeType(const QString &mimeType);

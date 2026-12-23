@@ -27,6 +27,83 @@ private Q_SLOTS:
         QCOMPARE(entry->tryExec, QString("/usr/bin/example launcher"));
         QCOMPARE(entry->desktopNames, QStringList({"Karyo", "wlroots"}));
     }
+    void execDecodesStringEscapesBeforeQuoting()
+    {
+        const QString path = m_data.filePath("escaped.desktop");
+        QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly));
+        // Quoted text, a Wine-style unquoted path, and a singly escaped quote.
+        file.write("[Desktop Entry]\nType=Application\nName=Проект\n"
+                   "Exec=\"/opt/Проект tools/app\" \"a \\\\\\\\ b \\\\\"c\\\\\" \\\\$d\" "
+                   "C:\\\\\\\\Program\\\\ Files\\\\\\\\App.exe \"\\\"quoted\\\"\" --title=%c %U\n");
+        file.close();
+        const auto entry = DesktopEntry::load(path, "escaped.desktop");
+        QVERIFY(entry);
+        QCOMPARE(entry->command(),
+                 QStringList({"/opt/Проект tools/app", "a \\ b \"c\" $d",
+                              "C:\\Program Files\\App.exe", "\"quoted\"", "--title=Проект"}));
+    }
+    void execExpansion_data()
+    {
+        using Commands = QList<QStringList>;
+        QTest::addColumn<QString>("exec");
+        QTest::addColumn<QStringList>("targets");
+        QTest::addColumn<QList<QStringList>>("expected");
+        const QStringList files{"/tmp/a b.txt", "/tmp/файл.txt"};
+        QTest::newRow("missing-program") << "%F" << files << Commands();
+        QTest::newRow("unfinished-quote") << "app \"arg %F" << files << Commands();
+        QTest::newRow("literal-program-percent") << "/opt/100%%/app %F" << files
+            << Commands{QStringList{"/opt/100%/app", files[0], files[1]}};
+        QTest::newRow("plural") << "app %F" << files
+            << Commands{QStringList{"app", files[0], files[1]}};
+        QTest::newRow("singular") << "app --new %f" << files
+            << Commands{QStringList{"app", "--new", files[0]}, QStringList{"app", "--new", files[1]}};
+        QTest::newRow("no-code") << "app" << files
+            << Commands{QStringList{"app", files[0], files[1]}};
+        QTest::newRow("no-target") << "app %u" << QStringList()
+            << Commands{QStringList{"app"}};
+        // Substituted text that looks like field codes must stay untouched.
+        QTest::newRow("embedded") << "app --uri=%u" << QStringList{"https://example.com/%c3%a9?q=%f%%"}
+            << Commands{QStringList{"app", "--uri=https://example.com/%c3%a9?q=%f%%"}};
+        QTest::newRow("embedded-no-target") << "app --uri=%u" << QStringList()
+            << Commands{QStringList{"app", "--uri="}};
+        QTest::newRow("percent") << "app 100%% %% %%f %F" << QStringList{"/tmp/50%% off"}
+            << Commands{QStringList{"app", "100%", "%", "%f", "/tmp/50%% off"}};
+        const QStringList url{"file:///tmp/a%20b%20%D1%84.txt"};
+        QTest::newRow("file-url-as-path") << "app %f" << url
+            << Commands{QStringList{"app", "/tmp/a b ф.txt"}};
+        QTest::newRow("file-url-as-url") << "app %U" << url
+            << Commands{QStringList{"app", url[0]}};
+        QTest::newRow("encoded-looking-path") << "app %F" << QStringList{"/tmp/a%20b"}
+            << Commands{QStringList{"app", "/tmp/a%20b"}};
+        QTest::newRow("remote-url") << "app %f" << QStringList{"https://example.com/a%20b"}
+            << Commands{QStringList{"app", "https://example.com/a%20b"}};
+        QTest::newRow("quoted-script") << "sh -c \"view %f\"" << QStringList{"/tmp/a"}
+            << Commands{QStringList{"sh", "-c", "view %f", "/tmp/a"}};
+        QTest::newRow("entry-codes") << "app %i %c %k %d" << QStringList()
+            << Commands{QStringList{"app", "--icon", "example-icon", "Example app", "/tmp/example.desktop"}};
+        QTest::newRow("empty-argument") << "app --class \"\" %F" << QStringList{"/tmp/a"}
+            << Commands{QStringList{"app", "--class", "", "/tmp/a"}};
+        QTest::newRow("unicode-space") << "/opt/a\u3000b/app %F" << QStringList{"/tmp/a"}
+            << Commands{QStringList{"/opt/a\u3000b/app", "/tmp/a"}};
+        QTest::newRow("no-program") << "\"\" %F" << QStringList{"/tmp/a"} << Commands();
+    }
+    void execExpansion()
+    {
+        QFETCH(QString, exec);
+        QFETCH(QStringList, targets);
+        QFETCH(QList<QStringList>, expected);
+        DesktopEntry entry;
+        entry.exec = exec;
+        entry.name = QStringLiteral("Example app");
+        entry.icon = QStringLiteral("example-icon");
+        entry.path = QStringLiteral("/tmp/example.desktop");
+        const QList<QStringList> commands = entry.commandsFor(targets);
+        QCOMPARE(commands.size(), expected.size());
+        for (qsizetype i = 0; i < commands.size(); ++i)
+            QCOMPARE(commands.at(i), expected.at(i));
+        if (targets.isEmpty())
+            QCOMPARE(entry.command(), expected.first());
+    }
     void publicAndLegacyApplicationsKeepVisualRoles()
     {
         for (const QString &name : {"files", "terminal", "editor", "photos", "player",
@@ -65,6 +142,17 @@ private Q_SLOTS:
         QFile result(path);
         QVERIFY(result.open(QIODevice::ReadOnly));
         QCOMPARE(result.readAll().toLongLong(), QCoreApplication::applicationPid());
+    }
+    void singleFileApplicationStartsOncePerFile()
+    {
+        const QStringList paths{m_data.filePath("first file.txt"), m_data.filePath("second file.txt")};
+        DesktopEntry entry;
+        entry.exec = QStringLiteral("\"%1\" %f").arg(QString::fromUtf8(KARYO_PROCESS_FIXTURE));
+        qint64 pid = 0;
+        QVERIFY(entry.launchWith(paths, &pid));
+        QVERIFY(pid > 0);
+        QTRY_VERIFY(QFile::exists(paths[0]));
+        QTRY_VERIFY(QFile::exists(paths[1]));
     }
     void launchedApplicationSurvivesCallerExit()
     {

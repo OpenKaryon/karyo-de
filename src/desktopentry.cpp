@@ -13,6 +13,7 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QTextStream>
+#include <QUrl>
 #include <utility>
 #ifdef Q_OS_LINUX
 #include <sys/stat.h>
@@ -80,7 +81,8 @@ bool startApplication(const QString &program, const QStringList &args, qint64 *p
     return true;
 }
 
-QString unescape(const QString &value)
+// Exec has its own quoting layer, so it keeps escapes unknown to this one.
+QString unescape(const QString &value, bool keepUnknown = false)
 {
     QString out;
     out.reserve(value.size());
@@ -96,8 +98,146 @@ QString unescape(const QString &value)
         case 'n': out.append(QLatin1Char('\n')); break;
         case 't': out.append(QLatin1Char('\t')); break;
         case 'r': out.append(QLatin1Char('\r')); break;
-        default: out.append(n); break;
+        default:
+            if (keepUnknown && n != QLatin1Char('\\'))
+                out.append(c);
+            out.append(n);
+            break;
         }
+    }
+    return out;
+}
+
+struct ExecArgument
+{
+    QString text;
+    bool quoted = false;
+};
+
+// Double quotes group text. A backslash escapes ", `, $ and \ inside quotes and
+// any character outside them, as in the unquoted paths written by Wine.
+QList<ExecArgument> splitExec(const QString &exec)
+{
+    const QString separators = QStringLiteral(" \t\r\n");
+    const QString quotedEscapes = QStringLiteral("\"`$\\");
+    QList<ExecArgument> args;
+    ExecArgument current;
+    bool inQuotes = false;
+    auto flush = [&] {
+        if (current.quoted || !current.text.isEmpty())
+            args.append(current);
+        current = ExecArgument();
+    };
+    for (qsizetype i = 0; i < exec.size(); ++i) {
+        const QChar c = exec.at(i);
+        if (c == QLatin1Char('"')) {
+            inQuotes = !inQuotes;
+            current.quoted = true;
+        } else if (c == QLatin1Char('\\') && i + 1 < exec.size()
+                   && (!inQuotes || quotedEscapes.contains(exec.at(i + 1)))) {
+            current.text.append(exec.at(++i));
+        } else if (!inQuotes && separators.contains(c)) {
+            flush();
+        } else {
+            current.text.append(c);
+        }
+    }
+    if (inQuotes)
+        return {};
+    flush();
+    return args;
+}
+
+// %f and %F take file names: decode local file URLs, pass anything else through.
+QString fileArgument(const QString &target)
+{
+    if (!target.startsWith(QLatin1String("file:/"), Qt::CaseInsensitive))
+        return target;
+    const QUrl url(target);
+    const QString host = url.host();
+    if (!url.isValid() || !(host.isEmpty() || host == QLatin1String("localhost")))
+        return target;
+    return url.path(QUrl::FullyDecoded);
+}
+
+struct ExpandedExec
+{
+    QStringList args;
+    bool single = false;   // has %f or %u
+    bool multiple = false; // has %F or %U
+};
+
+// Splits before expanding, so substituted values are never parsed again.
+ExpandedExec expandExec(const DesktopEntry &entry, const QStringList &targets)
+{
+    ExpandedExec out;
+    const auto arguments = splitExec(entry.exec);
+    if (arguments.isEmpty() || arguments.first().text.isEmpty())
+        return {};
+    // The executable must be fixed before any targets are substituted.
+    QString program = arguments.first().text;
+    for (qsizetype i = 0; i < program.size(); ++i) {
+        if (program.at(i) != QLatin1Char('%'))
+            continue;
+        if (++i == program.size() || program.at(i) != QLatin1Char('%'))
+            return {};
+    }
+    out.args.append(program.replace(QLatin1String("%%"), QLatin1String("%")));
+    for (qsizetype index = 1; index < arguments.size(); ++index) {
+        const ExecArgument &arg = arguments.at(index);
+        const QString &text = arg.text;
+        if (text.size() == 2 && text.startsWith(QLatin1Char('%'))) {
+            switch (text.at(1).unicode()) {
+            case '%': out.args.append(QStringLiteral("%")); break;
+            case 'c': out.args.append(entry.name); break;
+            case 'k': out.args.append(entry.path); break;
+            case 'i':
+                if (!entry.icon.isEmpty())
+                    out.args << QStringLiteral("--icon") << entry.icon;
+                break;
+            case 'f':
+            case 'u':
+                out.single = true;
+                if (!targets.isEmpty())
+                    out.args.append(text.at(1) == QLatin1Char('f') ? fileArgument(targets.first())
+                                                                  : targets.first());
+                break;
+            case 'F':
+                out.multiple = true;
+                for (const QString &target : targets)
+                    out.args.append(fileArgument(target));
+                break;
+            case 'U':
+                out.multiple = true;
+                out.args.append(targets);
+                break;
+            default: break; // Deprecated codes expand to nothing.
+            }
+            continue;
+        }
+        // Codes embedded in a quoted argument are undefined by the specification
+        // and often sit in shell scripts, so only %% is decoded there.
+        QString expanded;
+        for (qsizetype i = 0; i < text.size(); ++i) {
+            const QChar code = text.at(i) == QLatin1Char('%') && i + 1 < text.size()
+                ? text.at(i + 1) : QChar();
+            if (code == QLatin1Char('%')) {
+                expanded.append(code);
+            } else if (!arg.quoted && (code == QLatin1Char('f') || code == QLatin1Char('u'))) {
+                out.single = true;
+                const QString target = targets.value(0);
+                expanded.append(code == QLatin1Char('f') ? fileArgument(target) : target);
+            } else if (!arg.quoted && code == QLatin1Char('c')) {
+                expanded.append(entry.name);
+            } else if (!arg.quoted && code == QLatin1Char('k')) {
+                expanded.append(entry.path);
+            } else {
+                expanded.append(text.at(i));
+                continue;
+            }
+            ++i;
+        }
+        out.args.append(expanded);
     }
     return out;
 }
@@ -254,7 +394,7 @@ std::optional<DesktopEntry> DesktopEntry::load(const QString &path, const QStrin
     entry.genericName = localized(QStringLiteral("GenericName"));
     entry.comment = localized(QStringLiteral("Comment"));
     entry.icon = values.value(QStringLiteral("Icon"));
-    entry.exec = values.value(QStringLiteral("Exec"));
+    entry.exec = unescape(values.value(QStringLiteral("Exec")), true);
     entry.startupWmClass = values.value(QStringLiteral("StartupWMClass"));
     entry.categories = splitList(values.value(QStringLiteral("Categories")));
     entry.keywords = splitList(localized(QStringLiteral("Keywords")));
@@ -377,24 +517,26 @@ std::optional<DesktopEntry> DesktopEntry::forAppId(const QString &appId)
 
 QStringList DesktopEntry::command() const
 {
-    QStringList args = QProcess::splitCommand(exec);
-    QStringList out;
-    for (QString arg : args) {
-        if (arg.size() == 2 && arg.startsWith(QLatin1Char('%'))) {
-            const QChar code = arg.at(1);
-            if (code == QLatin1Char('%'))
-                out.append(QStringLiteral("%"));
-            else if (code == QLatin1Char('c'))
-                out.append(name);
-            else if (code == QLatin1Char('k'))
-                out.append(path);
-            // %f %F %u %U %i and deprecated codes expand to nothing without files.
-            continue;
+    return expandExec(*this, {}).args;
+}
+
+QList<QStringList> DesktopEntry::commandsFor(const QStringList &targets) const
+{
+    QList<QStringList> commands;
+    ExpandedExec first = expandExec(*this, targets);
+    if (first.args.isEmpty())
+        return commands;
+    if (!first.single && !first.multiple)
+        first.args.append(targets);
+    commands.append(first.args);
+    if (first.single && !first.multiple) {
+        for (qsizetype i = 1; i < targets.size(); ++i) {
+            const QStringList args = expandExec(*this, QStringList{targets.at(i)}).args;
+            if (!args.isEmpty())
+                commands.append(args);
         }
-        arg.replace(QLatin1String("%%"), QLatin1String("%"));
-        out.append(arg);
     }
-    return out;
+    return commands;
 }
 
 bool DesktopEntry::launchProgram(const QString &program, const QStringList &arguments, qint64 *pid)
@@ -404,47 +546,22 @@ bool DesktopEntry::launchProgram(const QString &program, const QStringList &argu
 
 bool DesktopEntry::launch() const
 {
-    QStringList cmd = command();
-    if (cmd.isEmpty())
-        return false;
-    if (terminal) {
-        const QString term = qEnvironmentVariable("TERMINAL", QStringLiteral("x-terminal-emulator"));
-        cmd.prepend(QStringLiteral("-e"));
-        cmd.prepend(term);
-    }
-    const QString program = cmd.takeFirst();
-    return startApplication(program, cmd);
+    return launchWith({});
 }
 
 bool DesktopEntry::launchWith(const QStringList &paths, qint64 *pid) const
 {
-    QStringList args = QProcess::splitCommand(exec);
-    QStringList out;
-    bool placed = false;
-    for (const QString &arg : args) {
-        if (arg == QLatin1String("%f") || arg == QLatin1String("%u")) {
-            if (!paths.isEmpty())
-                out.append(paths.first());
-            placed = true;
-        } else if (arg == QLatin1String("%F") || arg == QLatin1String("%U")) {
-            out.append(paths);
-            placed = true;
-        } else if (arg.size() == 2 && arg.startsWith(QLatin1Char('%'))) {
-            if (arg.at(1) == QLatin1Char('c'))
-                out.append(name);
-        } else {
-            out.append(arg);
-        }
+    const QList<QStringList> commands = commandsFor(paths);
+    for (qsizetype i = 0; i < commands.size(); ++i) {
+        QStringList cmd = commands.at(i);
+        if (terminal)
+            cmd = QStringList{qEnvironmentVariable("TERMINAL", QStringLiteral("x-terminal-emulator")),
+                              QStringLiteral("-e")} + cmd;
+        const QString program = cmd.takeFirst();
+        if (!startApplication(program, cmd, i == 0 ? pid : nullptr))
+            return false;
     }
-    if (!placed)
-        out.append(paths);
-    if (out.isEmpty())
-        return false;
-    if (terminal)
-        out = QStringList{qEnvironmentVariable("TERMINAL", QStringLiteral("x-terminal-emulator")),
-                          QStringLiteral("-e")} + out;
-    const QString program = out.takeFirst();
-    return startApplication(program, out, pid);
+    return !commands.isEmpty();
 }
 
 namespace {
