@@ -8,6 +8,7 @@
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QDesktopServices>
+#include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QPointer>
@@ -165,8 +166,12 @@ void request(const QString &path, bool folder, QObject *context)
 {
     if (path.isEmpty())
         return;
-    auto *pending = new FileManagerRequest(
-        QFileInfo(path).absoluteFilePath(), folder, context ? context : QCoreApplication::instance());
+    QString absolute = QFileInfo(path).absoluteFilePath();
+    // With a trailing slash, QFileInfo reports a directory as its own parent.
+    if (!folder)
+        absolute = QDir::cleanPath(absolute);
+    auto *pending
+        = new FileManagerRequest(absolute, folder, context ? context : QCoreApplication::instance());
     pending->start();
 }
 
