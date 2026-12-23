@@ -45,10 +45,13 @@ public:
     void search(const QString &query);
 
 private:
+    bool showCatalog(); // Whether the cards changed.
+    void showPackages(); // apt results that have no card.
     void showRows(QVBoxLayout *layout, const QList<CatalogApp> &apps);
 
     PackageManager *m_packages;
     QString m_query;
+    QList<CatalogApp> m_aptApps;
     QLabel *m_title;
     CardGrid *m_catalog;
     QLabel *m_debianHeading;

@@ -37,6 +37,23 @@ class PagesTest : public QObject
                 return pill;
         return nullptr;
     }
+    static QStringList cards(QWidget *page)
+    {
+        QStringList result;
+        for (auto *card : page->findChildren<AppCard *>())
+            result.append(card->app().id);
+        return result;
+    }
+    void putCatalog()
+    {
+        put(m_root->filePath("data/karyo/catalog.json"), R"({"apps": [
+            {"id": "found", "name": "Cataloged", "source": "apt", "package": "qa-found",
+             "kind": "cli", "command": "qa-command", "category": "apps"},
+            {"id": "offered", "name": "Offered", "source": "apt", "package": "qa-new",
+             "kind": "cli", "category": "bio"},
+            {"id": "missing", "name": "Missing", "source": "apt", "package": "qa-missing",
+             "kind": "cli", "category": "bio"}]})");
+    }
 private Q_SLOTS:
     void initTestCase() { QCoreApplication::setQuitLockEnabled(false); }
     void init()
@@ -51,7 +68,7 @@ private Q_SLOTS:
         QFile fixture(QFINDTESTDATA("fixtures/tool.py"));
         QVERIFY(fixture.open(QIODevice::ReadOnly));
         const auto bytes = fixture.readAll();
-        for (const auto &name : QStringList {"apt-cache", "apt-get", "pkexec", "dpkg-query", "flatpak"})
+        for (const auto &name : QStringList {"apt-cache", "apt-get", "pkexec", "dpkg-query", "flatpak", "du"})
         {
             const auto path = m_root->filePath("bin/" + name);
             put(path, bytes);
@@ -143,6 +160,80 @@ private Q_SLOTS:
         details.reset(); // The application-owned transaction outlives this page.
         QTRY_VERIFY(!manager.isBusy(app));
         QVERIFY(QFileInfo::exists(m_root->filePath("job-completed")));
+    }
+    void openPagesDropEntriesTheSystemDoesNotOffer()
+    {
+        putCatalog();
+        PackageManager manager;
+        std::unique_ptr<Page> discover(createDiscoverPage(&manager));
+        std::unique_ptr<Page> category(createCategoryPage(&manager, "bio", "Bio", "Tools"));
+        QCOMPARE(cards(discover.get()), QStringList({ "offered", "missing", "found" }));
+        QCOMPARE(cards(category.get()), QStringList({ "offered", "missing" }));
+        manager.refresh();
+        QTRY_COMPARE(cards(discover.get()), QStringList { "offered" });
+        QCOMPARE(cards(category.get()), QStringList { "offered" });
+    }
+    void searchShowsEveryMatchOnceAndFollowsNewLists()
+    {
+        putCatalog();
+        // Keep this search about apt rows and catalog cards. The shared Flatpak
+        // fixture otherwise adds an unrelated card for every query.
+        put(m_root->filePath("bin/flatpak"), "#!/bin/sh\nexit 0\n");
+        PackageManager manager;
+        QSignalSpy results(&manager, &PackageManager::aptResults);
+        SearchPage search(&manager);
+        // Only apt's description matches: the entry has no card, so it needs a row.
+        search.search("public");
+        QTRY_COMPARE(results.size(), 1);
+        QVERIFY(cards(&search).isEmpty());
+        QCOMPARE(search.findChildren<Pill *>().size(), 1);
+        search.search("found");
+        QTRY_COMPARE(results.size(), 2);
+        QCOMPARE(cards(&search), QStringList { "found" });
+        QCOMPARE(search.findChildren<Pill *>().size(), 1); // The card's own button.
+        put(m_root->filePath("bin/apt-cache"), "#!/bin/sh\necho 'qa-found-next - Newly listed'\n");
+        manager.refreshSources();
+        QTRY_COMPARE(results.size(), 3);
+        QCOMPARE(results.last().at(0).toString(), QString("found"));
+        QCOMPARE(results.last().at(1).value<QList<CatalogApp>>().first().package, QString("qa-found-next"));
+    }
+    void detailsVersionFollowsPackageOperations()
+    {
+        PackageManager manager;
+        CatalogApp app;
+        app.id = app.name = app.package = "qa-installed";
+        app.source = "apt";
+        app.kind = "cli";
+        DetailsPage details(&manager, app);
+        QVERIFY(!labels(&details).contains("1.0"));
+        manager.refresh();
+        QTRY_VERIFY(labels(&details).contains("1.0"));
+        put(m_root->filePath("bin/dpkg-query"),
+            "#!/bin/sh\nprintf 'qa-installed\\tii \\t1:2.0-1\\tamd64\\n'\n");
+        manager.refresh();
+        QTRY_VERIFY(labels(&details).contains("2.0"));
+        QVERIFY(!labels(&details).contains("1.0"));
+    }
+    void environmentSelectionFollowsThePathNotTheRow()
+    {
+        const QString root = m_root->filePath("home/miniforge3");
+        put(root + "/bin/conda", "");
+        QVERIFY(QDir().mkpath(root + "/envs/qa-beta/conda-meta"));
+        PackageManager manager;
+        std::unique_ptr<Page> page(createEnvironmentsPage(&manager));
+        page->resize(1200, 800);
+        page->show();
+        page->refresh();
+        auto *list = page->findChild<QWidget *>("appcenterEnvironments");
+        QVERIFY(list);
+        QTest::mouseClick(list, Qt::LeftButton, Qt::NoModifier, QPoint(100, 76 + 30));
+        QVERIFY(labels(page.get()).contains("envs/qa-beta"));
+        QVERIFY(QDir().mkpath(root + "/envs/qa-alpha/conda-meta"));
+        page->refresh();
+        QVERIFY(labels(page.get()).contains("envs/qa-beta"));
+        QVERIFY(QDir(root + "/envs/qa-beta").removeRecursively());
+        manager.envSizeKnown(root, 1);
+        QVERIFY(!labels(page.get()).contains("envs/qa-beta"));
     }
 };
 QTEST_MAIN(PagesTest)

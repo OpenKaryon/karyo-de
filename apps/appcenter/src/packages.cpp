@@ -59,6 +59,21 @@ QString upstreamVersion(const QString &debian)
     return match.hasMatch() ? match.captured(1) : debian;
 }
 
+// Short versions, or the full ones where those hide the change: only the
+// revision differs, or a new epoch makes a smaller number the newer version.
+Upgrade describeUpgrade(const QString &package, const QString &from, const QString &to)
+{
+    const auto epoch = [](const QString &version)
+    {
+        return version.contains(QLatin1Char(':')) ? version.section(QLatin1Char(':'), 0, 0)
+                                                  : QStringLiteral("0");
+    };
+    const QString shortFrom = upstreamVersion(from), shortTo = upstreamVersion(to);
+    if (!from.isEmpty() && (shortFrom == shortTo || epoch(from) != epoch(to)))
+        return { package, from, to };
+    return { package, shortFrom, shortTo };
+}
+
 // "https://conda.anaconda.org/bioconda/linux-64" -> "bioconda"
 QString channelName(const QString &channel)
 {
@@ -137,22 +152,31 @@ void PackageManager::refresh()
     const auto generation = ++m_refreshGeneration;
     runQuery(QStringLiteral("dpkg-query"),
         { QStringLiteral("-W"),
-            QStringLiteral("-f=${binary:Package}\\t${db:Status-Abbrev}\\t${Version}\\n") },
+            QStringLiteral("-f=${binary:Package}\\t${db:Status-Abbrev}\\t${Version}\\t${Architecture}\\n") },
         [this, generation](const QString &out)
         {
             if (generation != m_refreshGeneration)
                 return;
             m_installed.clear();
-            for (const QString &line : out.split(QLatin1Char('\n'), Qt::SkipEmptyParts))
+            m_nativeArch.clear();
+            const QStringList lines = out.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+            // dpkg's own package always has the native architecture.
+            for (const QString &line : lines)
+            {
+                if (line.startsWith(QLatin1String("dpkg\t")))
+                    m_nativeArch = line.section(QLatin1Char('\t'), 3, 3).trimmed();
+            }
+            for (const QString &line : lines)
             {
                 const QStringList f = line.split(QLatin1Char('\t'));
-                if (f.size() >= 3 && f.at(1).startsWith(QLatin1String("ii")))
-                {
-                    m_installed.insert(f.at(0), f.at(2));
-                    const auto base = f.at(0).section(QLatin1Char(':'), 0, 0);
-                    if (!m_installed.contains(base))
-                        m_installed.insert(base, f.at(2));
-                }
+                // The second letter is the actual state: a held package is "hi", one
+                // waiting for triggers "iW" or "it", a removed one "rc".
+                if (f.size() < 3 || f.at(1).size() < 2 || !QStringLiteral("iWt").contains(f.at(1).at(1)))
+                    continue;
+                m_installed.insert(aptName(f.at(0)), f.at(2));
+                const auto base = f.at(0).section(QLatin1Char(':'), 0, 0);
+                if (m_nativeArch.isEmpty() && !m_installed.contains(base))
+                    m_installed.insert(base, f.at(2));
             }
             Q_EMIT changed();
         });
@@ -206,10 +230,16 @@ void PackageManager::refresh()
     }
 }
 
+QString PackageManager::aptName(const QString &package) const
+{
+    const QString suffix = QLatin1Char(':') + m_nativeArch;
+    return !m_nativeArch.isEmpty() && package.endsWith(suffix) ? package.chopped(suffix.size()) : package;
+}
+
 bool PackageManager::isInstalled(const CatalogApp &app) const
 {
     if (app.source == QLatin1String("apt"))
-        return m_installed.contains(app.package);
+        return m_installed.contains(aptName(app.package));
     if (app.source == QLatin1String("flatpak"))
         return m_flatpaks.contains(app.package);
     for (const CondaEnv &env : condaEnvs())
@@ -225,7 +255,7 @@ bool PackageManager::isInstalled(const CatalogApp &app) const
 bool PackageManager::isAvailable(const CatalogApp &app) const
 {
     if (app.source == QLatin1String("apt"))
-        return !app.fromCatalog || m_candidates.contains(app.package) || m_installed.contains(app.package)
+        return !app.fromCatalog || m_candidates.contains(aptName(app.package)) || isInstalled(app)
             || !m_candidatesLoaded;
     if (app.source == QLatin1String("flatpak"))
         return hasFlatpak();
@@ -237,8 +267,8 @@ QString PackageManager::version(const CatalogApp &app) const
 {
     if (app.source == QLatin1String("apt"))
     {
-        const QString v = m_installed.value(app.package, m_candidates.value(app.package));
-        return upstreamVersion(v);
+        const QString name = aptName(app.package);
+        return upstreamVersion(m_installed.value(name, m_candidates.value(name)));
     }
     if (app.source != QLatin1String("flatpak"))
     {
@@ -424,9 +454,12 @@ void PackageManager::open(const CatalogApp &app)
 
 void PackageManager::searchApt(const QString &query)
 {
+    const auto generation = ++m_searchGeneration;
     runQuery(QStringLiteral("apt-cache"), { QStringLiteral("search"), QStringLiteral("--"), query },
-        [this, query](const QString &out)
+        [this, query, generation](const QString &out)
         {
+            if (generation != m_searchGeneration)
+                return;
             QList<CatalogApp> apps;
             for (const QString &line : out.split(QLatin1Char('\n'), Qt::SkipEmptyParts))
             {
@@ -442,17 +475,18 @@ void PackageManager::searchApt(const QString &query)
                 app.summary = line.section(QStringLiteral(" - "), 1).trimmed();
                 app.fromCatalog = false;
                 apps.append(app);
-                if (apps.size() >= 60)
-                    break;
             }
-            // Names that start with the query first.
+            // The exact name, then names that start with the query. Cut the list only
+            // afterwards: apt does not print the best matches first.
+            const auto rank = [&query](const CatalogApp &app)
+            {
+                if (app.package.compare(query, Qt::CaseInsensitive) == 0)
+                    return 0;
+                return app.package.startsWith(query, Qt::CaseInsensitive) ? 1 : 2;
+            };
             std::stable_sort(apps.begin(), apps.end(),
-                [&query](const CatalogApp &a, const CatalogApp &b)
-                {
-                    return a.package.startsWith(query, Qt::CaseInsensitive)
-                        && !b.package.startsWith(query, Qt::CaseInsensitive);
-                });
-            Q_EMIT aptResults(query, apps);
+                [&rank](const CatalogApp &a, const CatalogApp &b) { return rank(a) < rank(b); });
+            Q_EMIT aptResults(query, apps.mid(0, 60));
         });
 }
 
@@ -517,8 +551,8 @@ void PackageManager::checkUpdates()
                     removals.append(line.section(QLatin1Char(' '), 1, 1));
                 const auto match = inst.match(line);
                 if (match.hasMatch())
-                    m_updates.append({ match.captured(1), upstreamVersion(match.captured(2)),
-                        upstreamVersion(match.captured(3)) });
+                    m_updates.append(
+                        describeUpgrade(match.captured(1), match.captured(2), match.captured(3)));
             }
             m_checkingUpdates = false;
             m_updatesKnown = removals.isEmpty();

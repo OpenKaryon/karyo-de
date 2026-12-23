@@ -117,6 +117,8 @@ Q_SIGNALS:
 private:
     static QString jobKey(const CatalogApp &app) { return app.source + QLatin1Char(':') + app.package; }
     void loadCatalog();
+    // apt's own spelling: "foo:amd64" is "foo" on amd64, "foo:i386" stays.
+    QString aptName(const QString &package) const;
     void runQuery(
         const QString &program, const QStringList &args, const std::function<void(const QString &)> &done);
     void runAptJob(const CatalogApp &app, const QString &operation);
@@ -128,12 +130,14 @@ private:
     bool m_updatesKnown = false, m_checkingUpdates = false;
     QString m_updatesError;
     quint64 m_updatesGeneration = 0;
+    quint64 m_searchGeneration = 0;
     void runJob(const CatalogApp &app, const QString &program, const QStringList &args);
 
     QList<CatalogApp> m_catalog;
     QStringList m_featured;
-    QHash<QString, QString> m_installed; // apt package -> installed version
-    QHash<QString, QString> m_candidates; // apt package -> candidate version
+    QString m_nativeArch; // dpkg's architecture, empty while unknown
+    QHash<QString, QString> m_installed; // aptName -> installed version
+    QHash<QString, QString> m_candidates; // aptName -> candidate version
     QSet<QString> m_flatpaks; // installed flatpak app ids
     QHash<QString, int> m_jobs; // jobKey -> progress percent
     QList<Upgrade> m_updates;

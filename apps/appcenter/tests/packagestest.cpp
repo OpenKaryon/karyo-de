@@ -148,7 +148,81 @@ private Q_SLOTS:
         manager.checkUpdates();
         QTRY_COMPARE(updates.size(), 2);
         QCOMPARE(manager.updates().size(), 1);
-        QCOMPARE(manager.updates().first().to, QString("1.0"));
+        QCOMPARE(manager.updates().first().from, QString("1:1.0-2"));
+        QCOMPARE(manager.updates().first().to, QString("1:1.0-3"));
+    }
+    void dpkgStateAndArchitectureDecideWhatIsInstalled()
+    {
+        executable(m_root->filePath("bin/dpkg-query"),
+            "#!/bin/sh\n"
+            "case \"$2\" in *'${Architecture}'*) ;; *) exit 2 ;; esac\n"
+            "cat <<'EOF'\n"
+            "dpkg\tii \t1.0\tamd64\n"
+            "qa-held\thi \t1.0-1\tamd64\n"
+            "qa-triggers\tit \t1.0-1\tamd64\n"
+            "qa-removed\trc \t1.0-1\tamd64\n"
+            "qa-unpacked\tiU \t1.0-1\tamd64\n"
+            "qa-foreign:i386\tii \t1.0-1\ti386\n"
+            "qa-multi:i386\tii \t1:1.0-1\ti386\n"
+            "qa-multi:amd64\tii \t1:2.0-1\tamd64\n"
+            "EOF\n");
+        PackageManager manager;
+        manager.refresh();
+        QTRY_VERIFY(manager.isInstalled(named("qa-held")));
+        QVERIFY(manager.isInstalled(named("qa-held:amd64")));
+        QVERIFY(manager.isInstalled(named("qa-triggers")));
+        QVERIFY(!manager.isInstalled(named("qa-removed")));
+        QVERIFY(!manager.isInstalled(named("qa-unpacked")));
+        QVERIFY(!manager.isInstalled(named("qa-foreign")));
+        QVERIFY(manager.isInstalled(named("qa-foreign:i386")));
+        QCOMPARE(manager.version(named("qa-multi")), QString("2.0"));
+        QCOMPARE(manager.version(named("qa-multi:amd64")), QString("2.0"));
+        QCOMPARE(manager.version(named("qa-multi:i386")), QString("1.0"));
+    }
+    void updatesShowRevisionAndEpochChanges()
+    {
+        executable(m_root->filePath("bin/apt-get"),
+            "#!/bin/sh\n"
+            "cat <<'EOF'\n"
+            "Inst qa-revision [1.0-1+qa1] (1.0-1+qa2 Synthetic:stable [amd64])\n"
+            "Inst qa-epoch [5.0-1] (1:4.0-1 Synthetic:stable [amd64])\n"
+            "Inst qa-upstream [1:1.0-1] (1:1.1-1 Synthetic:stable [amd64])\n"
+            "Inst qa-upstream:i386 [1:1.0-1] (1:1.1-1 Synthetic:stable [i386])\n"
+            "Inst qa-added (1:1.0-1 Synthetic:stable [amd64])\n"
+            "EOF\n");
+        PackageManager manager;
+        manager.checkUpdates();
+        QTRY_VERIFY(manager.updatesKnown());
+        QStringList shown;
+        for (const auto &update : manager.updates())
+            shown.append(update.package + ' ' + update.from + '>' + update.to);
+        QCOMPARE(shown,
+            QStringList({ "qa-revision 1.0-1+qa1>1.0-1+qa2", "qa-epoch 5.0-1>1:4.0-1",
+                "qa-upstream 1.0>1.1", "qa-upstream:i386 1.0>1.1", "qa-added >1.0" }));
+    }
+    void searchKeepsBestMatchesAndOnlyTheLatestAnswer()
+    {
+        PackageManager manager;
+        QSignalSpy results(&manager, &PackageManager::aptResults);
+        manager.searchApt("qa-first");
+        manager.searchApt("qa-second");
+        QTRY_COMPARE(results.size(), 1);
+        QTest::qWait(250);
+        QCOMPARE(results.size(), 1);
+        QCOMPARE(results.first().at(0).toString(), QString("qa-second"));
+        executable(m_root->filePath("bin/apt-cache"),
+            "#!/bin/sh\n"
+            "i=0\n"
+            "while [ $i -lt 70 ]; do echo \"other-$i - Mentions qatool\"; i=$((i+1)); done\n"
+            "echo 'qatool-extra - Prefix match'\n"
+            "echo 'qatool - Exact match'\n");
+        manager.searchApt("qatool");
+        QTRY_COMPARE(results.size(), 2);
+        const auto apps = results.last().at(1).value<QList<CatalogApp>>();
+        QCOMPARE(apps.size(), 60);
+        QCOMPARE(apps.at(0).package, QString("qatool"));
+        QCOMPARE(apps.at(1).package, QString("qatool-extra"));
+        QCOMPARE(apps.at(2).package, QString("other-0"));
     }
     void mixedUpgradeRequiresReviewAndCannotBeApplied()
     {

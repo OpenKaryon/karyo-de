@@ -29,6 +29,7 @@
 #include <QStandardPaths>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <functional>
 
 namespace Ui = Karyo::Ui;
@@ -177,6 +178,17 @@ void clearLayout(QLayout *layout)
     }
 }
 
+// Replaces the cards only when the entries differ. Returns whether they did.
+bool updateGrid(CardGrid *grid, const QList<CatalogApp> &apps)
+{
+    const auto cards = grid->findChildren<AppCard *>(QString(), Qt::FindDirectChildrenOnly);
+    if (std::equal(cards.begin(), cards.end(), apps.begin(), apps.end(),
+            [](const AppCard *card, const CatalogApp &app) { return card->app().id == app.id; }))
+        return false;
+    grid->setApps(apps);
+    return true;
+}
+
 QHBoxLayout *sectionHeader(
     const QString &title, QWidget *parent, TextLink **link = nullptr, const QString &linkText = { })
 {
@@ -308,15 +320,23 @@ public:
 
         connect(packages, &PackageManager::updatesChanged, this, &DiscoverPage::showUpdates);
         connect(packages, &PackageManager::changed, this, &DiscoverPage::showHero);
+        connect(packages, &PackageManager::changed, this, &DiscoverPage::showApps);
         showHero();
         showUpdates();
-        QList<CatalogApp> bio = packages->inCategory(QStringLiteral("bio"));
-        bio.removeIf([featured = packages->featured()](const CatalogApp &a) { return a.id == featured.id; });
-        m_bio->setApps(bio.mid(0, 8));
-        m_apps->setApps(packages->inCategory(QStringLiteral("apps")).mid(0, 4));
+        showApps();
     }
 
 private:
+    // Which entries this system offers is known only after the first refresh.
+    void showApps()
+    {
+        QList<CatalogApp> bio = m_packages->inCategory(QStringLiteral("bio"));
+        bio.removeIf(
+            [featured = m_packages->featured()](const CatalogApp &a) { return a.id == featured.id; });
+        updateGrid(m_bio, bio.mid(0, 8));
+        updateGrid(m_apps, m_packages->inCategory(QStringLiteral("apps")).mid(0, 4));
+    }
+
     void showHero()
     {
         const CatalogApp app = m_packages->featured();
@@ -406,10 +426,11 @@ public:
         m_grid = new CardGrid(packages, this);
         connect(m_grid, &CardGrid::detailsRequested, this, &Page::detailsRequested);
         m_column->addWidget(m_grid);
+        connect(packages, &PackageManager::changed, this, &CategoryPage::refresh);
         refresh();
     }
 
-    void refresh() override { m_grid->setApps(m_packages->inCategory(m_category)); }
+    void refresh() override { updateGrid(m_grid, m_packages->inCategory(m_category)); }
 
 private:
     PackageManager *m_packages;
@@ -734,6 +755,7 @@ public:
         auto *body = new QHBoxLayout;
         body->setSpacing(18);
         m_list = new EnvList(this);
+        m_list->setObjectName("appcenterEnvironments");
         m_list->onSelect = [this](int row)
         {
             m_current = row;
@@ -751,7 +773,7 @@ public:
 
     void refresh() override
     {
-        m_envs = m_packages->condaEnvs();
+        reloadEnvs();
         const bool conda = !m_packages->condaRoot().isEmpty();
         m_import->setVisible(conda);
         m_create->setVisible(conda);
@@ -764,21 +786,39 @@ public:
         m_summary->setText(Text::tr("%n conda environments", nullptr, int(m_envs.size()))
             + QStringLiteral(" · ") + QFileInfo(m_packages->condaRoot()).fileName() + QStringLiteral(" · ")
             + tool);
-        m_current = m_envs.isEmpty() ? -1 : qBound(0, m_current, int(m_envs.size()) - 1);
         for (const CondaEnv &env : std::as_const(m_envs))
         {
             if (env.size < 0)
                 m_packages->measureEnv(env.path);
         }
-        showList();
         showCurrent();
     }
 
 private:
+    // Rereads the environments and keeps the same one selected when others come
+    // or go. Returns false when the selected one is gone.
+    bool reloadEnvs()
+    {
+        const QString selected = m_envs.value(m_current).path;
+        m_envs = m_packages->condaEnvs();
+        for (int i = 0; i < m_envs.size(); ++i)
+        {
+            if (m_envs.at(i).path == selected)
+            {
+                m_current = i;
+                return true;
+            }
+        }
+        m_current = m_envs.isEmpty() ? -1 : qBound(0, m_current, int(m_envs.size()) - 1);
+        return false;
+    }
+
     void showList()
     {
-        m_envs = m_packages->condaEnvs();
-        m_list->setEnvs(m_envs, m_current);
+        if (reloadEnvs())
+            m_list->setEnvs(m_envs, m_current);
+        else
+            refresh(); // The details still show the environment that is gone.
     }
 
     void showSetup()
@@ -1011,18 +1051,22 @@ SearchPage::SearchPage(PackageManager *packages, QWidget *parent)
         {
             if (query != m_query)
                 return;
-            // Catalog entries already show as cards.
-            QList<CatalogApp> rest;
-            for (const CatalogApp &app : apps)
-            {
-                bool known = false;
-                for (const CatalogApp &c : m_packages->catalog())
-                    known = known || (c.source == QLatin1String("apt") && c.package == app.package);
-                if (!known)
-                    rest.append(app);
-            }
-            m_debianHeading->setVisible(!rest.isEmpty());
-            showRows(m_debian, rest);
+            m_aptApps = apps;
+            showPackages();
+        });
+    connect(packages, &PackageManager::changed, this,
+        [this]
+        {
+            if (!m_query.isEmpty() && showCatalog())
+                showPackages();
+        });
+    // New package lists can change what the search finds.
+    connect(packages, &PackageManager::jobChanged, this,
+        [this](const CatalogApp &app)
+        {
+            if (!m_query.isEmpty() && app.source == QLatin1String("apt")
+                && app.package == QLatin1String("lists") && !m_packages->isBusy(app))
+                m_packages->searchApt(m_query);
         });
     connect(packages, &PackageManager::flatpakResults, this,
         [this](const QString &query, const QList<CatalogApp> &apps)
@@ -1039,15 +1083,41 @@ void SearchPage::search(const QString &query)
 {
     m_query = query;
     m_title->setText(Text::tr("Results for “%1”").arg(query));
-    const QList<CatalogApp> catalog = m_packages->searchCatalog(query);
-    m_catalog->setApps(catalog);
-    m_catalog->setVisible(!catalog.isEmpty());
+    showCatalog();
+    m_aptApps.clear();
     m_debianHeading->hide();
     clearLayout(m_debian);
     m_flatpakHeading->hide();
     m_flatpak->hide();
     m_packages->searchApt(query);
     m_packages->searchFlatpak(query);
+}
+
+bool SearchPage::showCatalog()
+{
+    const QList<CatalogApp> apps = m_packages->searchCatalog(m_query);
+    m_catalog->setVisible(!apps.isEmpty());
+    return updateGrid(m_catalog, apps);
+}
+
+void SearchPage::showPackages()
+{
+    const QList<CatalogApp> cards = m_packages->searchCatalog(m_query);
+    const QList<CatalogApp> &catalog = m_packages->catalog();
+    QList<CatalogApp> rest;
+    for (const CatalogApp &app : std::as_const(m_aptApps))
+    {
+        const auto samePackage = [&app](const CatalogApp &entry)
+        { return entry.source == QLatin1String("apt") && entry.package == app.package; };
+        if (std::any_of(cards.begin(), cards.end(), samePackage))
+            continue; // Already shows as a card.
+        // apt also matches long descriptions, so it finds catalog entries that have
+        // no card here. The entry knows the right command and desktop file.
+        const auto entry = std::find_if(catalog.begin(), catalog.end(), samePackage);
+        rest.append(entry == catalog.end() ? app : *entry);
+    }
+    m_debianHeading->setVisible(!rest.isEmpty());
+    showRows(m_debian, rest);
 }
 
 void SearchPage::showRows(QVBoxLayout *layout, const QList<CatalogApp> &apps)
@@ -1082,11 +1152,18 @@ DetailsPage::DetailsPage(PackageManager *packages, const CatalogApp &app, QWidge
     auto *names = new QVBoxLayout;
     names->setSpacing(6);
     names->addWidget(pageTitle(app.name, this, 34));
-    const QString version = packages->version(app);
     auto *meta = new QHBoxLayout;
     meta->setSpacing(10);
-    if (!version.isEmpty())
-        meta->addWidget(mutedText(version, this, 13.5));
+    auto *version = mutedText(QString(), this, 13.5);
+    meta->addWidget(version);
+    const auto syncVersion = [packages, app, version]
+    {
+        const QString text = packages->version(app);
+        version->setText(text);
+        version->setVisible(!text.isEmpty());
+    };
+    connect(packages, &PackageManager::changed, version, syncVersion);
+    syncVersion();
     meta->addWidget(new SourceTag(app.source, this));
     meta->addStretch(1);
     names->addLayout(meta);
