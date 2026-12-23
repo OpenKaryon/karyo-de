@@ -28,13 +28,17 @@ QRectF resizedRect(const QRectF &before, int handle, const QPointF &at, const QR
     if (handle == 2 || handle == 3 || handle == 4) r.setRight(qMax(at.x(), r.left() + 4));
     if (handle == 0 || handle == 1 || handle == 2) r.setTop(qMin(at.y(), r.bottom() - 4));
     if (handle == 4 || handle == 5 || handle == 6) r.setBottom(qMax(at.y(), r.top() + 4));
-    return r.intersected(bounds);
+    // An object may already reach past the crop; its other edges stay put.
+    return r.intersected(bounds.united(before));
 }
 
 QPointF moveDelta(const QRectF &rect, QPointF delta, const QRectF &bounds)
 {
-    delta.setX(rect.width() <= bounds.width() ? qBound(bounds.left() - rect.left(), delta.x(), bounds.right() - rect.right()) : 0);
-    delta.setY(rect.height() <= bounds.height() ? qBound(bounds.top() - rect.top(), delta.y(), bounds.bottom() - rect.bottom()) : 0);
+    // Zero is always allowed, so an object cut by the crop does not jump inside.
+    delta.setX(rect.width() <= bounds.width()
+                   ? qBound(qMin(0.0, bounds.left() - rect.left()), delta.x(), qMax(0.0, bounds.right() - rect.right())) : 0);
+    delta.setY(rect.height() <= bounds.height()
+                   ? qBound(qMin(0.0, bounds.top() - rect.top()), delta.y(), qMax(0.0, bounds.bottom() - rect.bottom())) : 0);
     return delta;
 }
 
@@ -558,21 +562,23 @@ void Canvas::mousePressEvent(QMouseEvent *event)
 void Canvas::mouseMoveEvent(QMouseEvent *event)
 {
     const QPointF at = bounded(toImage(event->position()));
+    // A click near a handle only selects; it does not pull the edge over.
+    const int grip = at == m_dragFrom ? -1 : m_handle;
     if (m_drag == Drag::Crop) {
-        m_pendingCrop = m_handle >= 0 ? resizedRect(m_cropBefore, m_handle, at, cropRect())
-                                     : m_cropBefore.translated(moveDelta(m_cropBefore, at - m_dragFrom, cropRect()));
+        m_pendingCrop = grip >= 0 ? resizedRect(m_cropBefore, grip, at, cropRect())
+                                  : m_cropBefore.translated(moveDelta(m_cropBefore, at - m_dragFrom, cropRect()));
         update();
         return;
     }
     if (m_drag == Drag::Object) {
         Step &step = m_steps[m_selected];
         const Step &before = m_dragBefore.at(m_selected);
-        if (m_handle >= 0 && step.tool == Tool::Arrow) {
+        if (grip >= 0 && step.tool == Tool::Arrow) {
             step.points = before.points;
-            if (QLineF(at, before.points.at(1 - m_handle)).length() >= 2)
-                step.points[m_handle] = at;
-        } else if (m_handle >= 0 && step.tool == Tool::Box) {
-            const QRectF r = resizedRect(before.points.boundingRect(), m_handle, at, cropRect());
+            if (QLineF(at, before.points.at(1 - grip)).length() >= 2)
+                step.points[grip] = at;
+        } else if (grip >= 0 && step.tool == Tool::Box) {
+            const QRectF r = resizedRect(before.points.boundingRect(), grip, at, cropRect());
             step.points = {r.topLeft(), r.bottomRight()};
         } else {
             step.points = before.points.translated(moveDelta(before.points.boundingRect(), at - m_dragFrom, cropRect()));
@@ -632,6 +638,11 @@ void Canvas::mouseDoubleClickEvent(QMouseEvent *event)
 
 void Canvas::keyPressEvent(QKeyEvent *event)
 {
+    const bool remove = event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace;
+    const bool nudge = event->key() >= Qt::Key_Left && event->key() <= Qt::Key_Down;
+    // End a held drag first: its release must not touch the edited steps.
+    if (m_drag == Drag::Object && (remove || nudge))
+        finishEditing();
     if (event->key() == Qt::Key_Escape) {
         m_pendingCrop = {};
         if (m_drag == Drag::Object) { m_steps = m_dragBefore; m_rendered = {}; }
@@ -642,13 +653,17 @@ void Canvas::keyPressEvent(QKeyEvent *event)
     } else if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && !m_pendingCrop.isEmpty()) {
         const QRectF crop = m_pendingCrop;
         m_pendingCrop = {};
-        commit({Tool::Crop, {}, {crop.topLeft(), crop.bottomRight()}, 4, 28, {}});
-    } else if (m_selected >= 0 && (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace)) {
+        m_drag = Drag::None;
+        // Whole pixels: a selection between pixels must not grow the output.
+        const QPointF from(qRound(crop.left()), qRound(crop.top()));
+        const QPointF to(qRound(crop.right()), qRound(crop.bottom()));
+        commit({Tool::Crop, {}, {from, to}, 4, 28, {}});
+    } else if (m_selected >= 0 && remove) {
         const auto before = m_steps;
         m_steps.removeAt(m_selected);
         select(-1);
         record(before);
-    } else if (m_selected >= 0 && event->key() >= Qt::Key_Left && event->key() <= Qt::Key_Down) {
+    } else if (m_selected >= 0 && nudge) {
         const int distance = event->modifiers().testFlag(Qt::ShiftModifier) ? 10 : 1;
         QPointF delta;
         if (event->key() == Qt::Key_Left) delta.setX(-distance);

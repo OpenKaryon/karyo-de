@@ -257,6 +257,98 @@ private Q_SLOTS:
         QTest::keyClick(&canvas,Qt::Key_Return);
         QCOMPARE(canvas.image(),base); QVERIFY(!canvas.canUndo());
     }
+    void cropBetweenPixelsKeepsSelectedExtent_data() {
+        QTest::addColumn<int>("scale");
+        QTest::newRow("scale 1") << 1;
+        QTest::newRow("scale 2") << 2;
+    }
+    void cropBetweenPixelsKeepsSelectedExtent() {
+        QFETCH(int, scale);
+        QImage pixels(400,300,QImage::Format_ARGB32_Premultiplied);
+        for (int y=0;y<300;++y) for (int x=0;x<400;++x) pixels.setPixelColor(x,y,QColor(x%256,y%256,100));
+        QImage source=pixels;
+        source.setDevicePixelRatio(scale);
+        Canvas canvas;
+        canvas.resize(433,333); // 1:1 at (16.5,16.5), so the pointer falls between pixels.
+        canvas.setImage(source); canvas.show(); canvas.setTool(Canvas::Tool::Crop);
+        drag(canvas,{56,56},{156,136});
+        QTest::keyClick(&canvas,Qt::Key_Escape);
+        QCOMPARE(canvas.image(),pixels); QVERIFY(!canvas.canUndo());
+        drag(canvas,{56,56},{156,136});
+        QTest::keyClick(&canvas,Qt::Key_Return);
+        const QImage cropped=pixels.copy(40,40,100,80);
+        QCOMPARE(canvas.image(),cropped);
+        QTemporaryDir dir;
+        QString error;
+        const QString path=dir.filePath(QStringLiteral("crop.png"));
+        QVERIFY2(Capture::save(canvas.image(),path,&error), qPrintable(error));
+        QCOMPARE(QImage(path).convertToFormat(cropped.format()),cropped);
+        canvas.undo(); QCOMPARE(canvas.image(),pixels);
+        canvas.redo(); QCOMPARE(canvas.image(),cropped);
+        source.setDevicePixelRatio(1);
+        QCOMPARE(source,pixels);
+    }
+    void editingAnObjectCutByTheCrop_data() { cropBetweenPixelsKeepsSelectedExtent_data(); }
+    void editingAnObjectCutByTheCrop() {
+        QFETCH(int, scale);
+        QImage base(400,300,QImage::Format_ARGB32_Premultiplied); base.fill(Qt::white);
+        QImage source=base;
+        source.setDevicePixelRatio(scale);
+        Canvas canvas;
+        canvas.resize(432,332);
+        canvas.setImage(source); canvas.show();
+        canvas.setTool(Canvas::Tool::Box); canvas.setColor(Qt::red); canvas.setWidth(4);
+        drag(canvas,{56,56},{216,156}); // image (40,40)-(200,140)
+        canvas.setTool(Canvas::Tool::Crop);
+        drag(canvas,{116,36},{316,236}); // image (100,20)-(300,220), now shown at (116,66)
+        QTest::keyClick(&canvas,Qt::Key_Return);
+        const QImage cropped=canvas.image();
+        QCOMPARE(cropped.size(),QSize(200,200));
+        canvas.setTool(Canvas::Tool::Select);
+        QTest::mouseClick(&canvas,Qt::LeftButton,{}, {166,86}); // select by the top edge
+        QCOMPARE(canvas.image(),cropped);
+        QTest::mouseClick(&canvas,Qt::LeftButton,{}, {219,136}); // 3 px beside the right handle
+        QCOMPARE(canvas.image(),cropped);
+        QTest::keyClick(&canvas,Qt::Key_Right);
+        QCOMPARE(canvas.image().pixelColor(98,50),QColor(Qt::white));
+        QCOMPARE(canvas.image().pixelColor(102,50),QColor(Qt::red));
+        canvas.undo(); QCOMPARE(canvas.image(),cropped);
+        QTest::mouseClick(&canvas,Qt::LeftButton,{}, {166,86});
+        drag(canvas,{216,136},{236,136});
+        QCOMPARE(canvas.image().pixelColor(120,50),QColor(Qt::red));
+        QCOMPARE(canvas.image().pixelColor(0,50),QColor(Qt::white)); // the hidden edge stays outside
+        canvas.undo(); QCOMPARE(canvas.image(),cropped);
+        // Selecting added no history: only the crop and the box remain.
+        canvas.undo(); QCOMPARE(canvas.image().size(),base.size());
+        canvas.undo(); QCOMPARE(canvas.image(),base); QVERIFY(!canvas.canUndo());
+    }
+    void keysDuringHeldDragKeepHistory() {
+        Canvas canvas;
+        canvas.resize(432,332);
+        QImage base(400,300,QImage::Format_ARGB32_Premultiplied); base.fill(Qt::white);
+        for (const Qt::Key key : {Qt::Key_Delete, Qt::Key_Right}) {
+            canvas.setImage(base); canvas.show();
+            canvas.setTool(Canvas::Tool::Box); canvas.setColor(Qt::red);
+            drag(canvas,{56,56},{216,156});
+            const QImage box=canvas.image();
+            QTest::mousePress(&canvas,Qt::LeftButton,{}, {100,100});
+            QTest::keyClick(&canvas,key);
+            const QImage edited=canvas.image(); QVERIFY(edited!=box);
+            QTest::mouseRelease(&canvas,Qt::LeftButton,{}, {140,120});
+            QCOMPARE(canvas.image(),edited);
+            canvas.undo(); QCOMPARE(canvas.image(),box);
+            canvas.undo(); QCOMPARE(canvas.image(),base); QVERIFY(!canvas.canUndo());
+        }
+        canvas.setImage(base);
+        canvas.setTool(Canvas::Tool::Crop);
+        drag(canvas,{56,56},{216,156});
+        QTest::mousePress(&canvas,Qt::LeftButton,{}, {120,100});
+        QTest::keyClick(&canvas,Qt::Key_Return);
+        QTest::mouseRelease(&canvas,Qt::LeftButton,{}, {160,120});
+        QTest::keyClick(&canvas,Qt::Key_Return); // no draft is left to apply
+        QCOMPARE(canvas.image(),base.copy(40,40,160,100));
+        canvas.undo(); QCOMPARE(canvas.image(),base); QVERIFY(!canvas.canUndo());
+    }
     void inlineTextAcceptCancelAndReedit() {
         Canvas canvas;
         canvas.resize(432,332);
