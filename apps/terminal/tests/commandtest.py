@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Exercise the real PTY, working directory, argv forwarding and the Bash paste setup."""
+"""Exercise the real PTY, working directory, argv forwarding and the Bash startup file."""
+from contextlib import contextmanager
 from pathlib import Path
 import os
 import pty
@@ -10,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+RCFILE = Path(__file__).resolve().parents[1] / "data" / "bashrc"
 
 
 def read_until(terminal, token):
@@ -22,12 +25,11 @@ def read_until(terminal, token):
     return output
 
 
-def check_bash_paste(bash, home):
-    """Pasted text is neither highlighted by Readline nor run before Enter."""
-    rcfile = Path(__file__).resolve().parents[1] / "data" / "bashrc"
-    (home / ".bashrc").write_text("PS1='ready> '\n")
+@contextmanager
+def interactive_bash(bash, rcfile, home, **variables):
+    """Bash on a PTY, started as the terminal does but with a clean environment."""
     environment = {"HOME": str(home), "PATH": os.environ["PATH"], "TERM": "xterm-256color",
-                   "INPUTRC": os.devnull, "KARYO_PROMPT_DISABLE": "1", "LC_ALL": "C"}
+                   "INPUTRC": os.devnull, "KARYO_PROMPT_DISABLE": "1", "LC_ALL": "C", **variables}
     pid, terminal = pty.fork()
     if pid == 0:
         try:
@@ -36,16 +38,67 @@ def check_bash_paste(bash, home):
         finally:
             os._exit(127)
     try:
+        yield terminal
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(terminal)
+
+
+def check_bash_paste(bash, home):
+    """Pasted text is neither highlighted by Readline nor run before Enter."""
+    (home / ".bashrc").write_text("PS1='ready> '\n")
+    with interactive_bash(bash, RCFILE, home) as terminal:
         assert b"\x1b[?2004h" in read_until(terminal, b"ready> ")
         os.write(terminal, b"\x1b[200~: > first\n: > second\x1b[201~")
         assert b"\x1b[7m" not in read_until(terminal, b"second")
         os.write(terminal, b"\x03")
         read_until(terminal, b"ready> ")
         assert not (home / "first").exists() and not (home / "second").exists()
-    finally:
-        os.kill(pid, signal.SIGKILL)
-        os.waitpid(pid, 0)
-        os.close(terminal)
+
+
+def check_bash_completion(bash, root):
+    """Tab completes without a ~/.bashrc; the package loads once and yields to the user."""
+    # Stand-ins for the bash-completion package: its startup hook, and a script that counts its
+    # loads and registers a completion right away, as the real one does for common commands.
+    counted = "loads=$((loads + 1))\ncomplete -W checkout printf\n"
+    package, hook, rcfile = root / "bash_completion", root / "hook", root / "rcfile"
+    package.write_text("BASH_COMPLETION_VERSINFO=(2)\nshopt -s progcomp\n" + counted)
+    hook.write_text("[ ! -r ~/.config/bash_completion ] || . ~/.config/bash_completion\n"
+                    f"! shopt -q progcomp || . '{package}'\n")
+    source, stock_hook = RCFILE.read_text(), "/etc/profile.d/bash_completion.sh"
+    assert stock_hook in source
+    rcfile.write_text(source.replace(stock_hook, str(hook)))
+
+    mine, off = "complete -W checkout-mine printf\n", "shopt -u progcomp\n"
+    cases = [
+        (rcfile, {}, b"[1 checkout]"),
+        # The account skeleton's ~/.bashrc loads the package by itself.
+        (rcfile, {".bashrc": f". '{package}'\n"}, b"[1 checkout]"),
+        (rcfile, {".bashrc": mine}, b"[0 checkout-mine]"),
+        (rcfile, {".bashrc": off}, b"[0 checko]"),
+        (rcfile, {".bashrc": "set -o posix\n"}, b"[0 checko]"),
+        (rcfile, {".config/bash_completion": off}, b"[0 checko]"),
+        (rcfile, {".config/bash_completion": off, ".bashrc": mine}, b"[0 checkout-mine]"),
+    ]
+    # The real package sources ~/.bash_completion whenever it loads.
+    if Path("/usr/share/bash-completion/bash_completion").exists():
+        cases.append((RCFILE, {".bash_completion": counted}, b"[1 checkout]"))
+    else:
+        print("skipped: the stock completion check needs the bash-completion package")
+    for number, (startup, files, expected) in enumerate(cases):
+        home = root / f"home-{number}"
+        home.mkdir()
+        for name, text in files.items():
+            (home / name).parent.mkdir(exist_ok=True)
+            (home / name).write_text(text)
+        with interactive_bash(bash, startup, home, loads="0") as terminal:
+            # Readline is ready for keys once it has turned bracketed paste on.
+            read_until(terminal, b"\x1b[?2004h")
+            # Print the number of loads and what Tab made of the last word.
+            os.write(terminal, b"printf '[%s %s]\\n' \"$loads\" checko\t\r")
+            output = read_until(terminal, b"]\r\n")
+        assert expected in output, (files, expected, output)
 
 
 def check(marker, options, arguments, expected_directory, **kwargs):
@@ -85,5 +138,6 @@ with tempfile.TemporaryDirectory() as directory:
                                stderr=subprocess.DEVNULL, timeout=15).stdout if bash else b""
     if b"enable-active-region" in variables:
         check_bash_paste(bash, root)
+        check_bash_completion(bash, root)
     else:
-        print("skipped: the paste check needs Bash 5.2 or newer")
+        print("skipped: the Bash checks need Bash 5.2 or newer")

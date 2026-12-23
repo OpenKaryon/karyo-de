@@ -8,6 +8,12 @@
 if [[ $- == *i* ]]; then
     bind 'set enable-active-region off' 2>/dev/null || :
 fi
+# A fresh workspace can lack the skeleton's ~/.bashrc. Defer to any completion
+# setup already chosen by the system or user, including an explicit opt-out.
+if [[ $- == *i* && -z ${BASH_COMPLETION_VERSINFO-} && -r /etc/profile.d/bash_completion.sh ]] \
+        && shopt -q progcomp && ! shopt -oq posix && [[ -z $(builtin complete -p) ]]; then
+    . /etc/profile.d/bash_completion.sh
+fi
 if [ "${KARYO_PROMPT_DISABLE:-0}" != 1 ]; then
     _karyo_workspace_prompt() {
         local status=$? context owner workspace
