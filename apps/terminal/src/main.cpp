@@ -5,6 +5,7 @@
 #include <karyo/ui/style.h>
 
 #include <QApplication>
+#include <QByteArrayList>
 #include <QDir>
 #include <QLibraryInfo>
 #include <QLocale>
@@ -12,6 +13,23 @@
 
 int main(int argc, char **argv)
 {
+    // x-terminal-emulator conventions: -w/--workdir, -e/-x and everything after it.
+    // Qt removes the options it knows (-style, --session) from argv, so the
+    // command is split off before QApplication sees it.
+    const char *workdir = nullptr;
+    QByteArrayList command;
+    for (int i = 1; i < argc; ++i) {
+        const QByteArray arg(argv[i]);
+        if ((arg == "-w" || arg == "--workdir") && i + 1 < argc) {
+            workdir = argv[++i];
+        } else if (arg == "-e" || arg == "-x" || arg == "--execute") {
+            for (int j = i + 1; j < argc; ++j)
+                command.append(argv[j]);
+            argv[i] = nullptr;
+            argc = i;
+        }
+    }
+
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("karyo-terminal"));
     QApplication::setOrganizationName(QStringLiteral("openkaryon"));
@@ -24,30 +42,23 @@ int main(int argc, char **argv)
                         QStringLiteral(":/i18n")))
         QApplication::installTranslator(&translator);
 
-    // x-terminal-emulator conventions: -w/--workdir, -e/-x and everything after it.
+    // Launchers often start in /; only an explicit -w / means the root directory.
     QString directory = QDir::currentPath();
+    if (workdir)
+        directory = QString::fromLocal8Bit(workdir);
+    else if (directory == QLatin1String("/"))
+        directory = QDir::homePath();
+
     QString program;
     QStringList args;
-    const QStringList arguments = QApplication::arguments().mid(1);
-    for (qsizetype i = 0; i < arguments.size(); ++i) {
-        const QString &arg = arguments.at(i);
-        if ((arg == QLatin1String("-w") || arg == QLatin1String("--workdir")) && i + 1 < arguments.size()) {
-            directory = arguments.at(++i);
-        } else if (arg == QLatin1String("-e") || arg == QLatin1String("-x")
-                   || arg == QLatin1String("--execute")) {
-            const QStringList rest = arguments.mid(i + 1);
-            if (rest.size() == 1 && rest.first().contains(QLatin1Char(' '))) {
-                program = QStringLiteral("/bin/sh");
-                args = {QStringLiteral("-c"), rest.first()};
-            } else if (!rest.isEmpty()) {
-                program = rest.first();
-                args = rest.mid(1);
-            }
-            break;
-        }
+    if (command.size() == 1 && command.first().contains(' ')) {
+        program = QStringLiteral("/bin/sh");
+        args = {QStringLiteral("-c"), QString::fromLocal8Bit(command.first())};
+    } else if (!command.isEmpty()) {
+        program = QString::fromLocal8Bit(command.takeFirst());
+        for (const QByteArray &arg : command)
+            args.append(QString::fromLocal8Bit(arg));
     }
-    if (directory == QLatin1String("/"))
-        directory = QDir::homePath();
 
     TerminalWindow window;
     window.newTab(directory, program, args);

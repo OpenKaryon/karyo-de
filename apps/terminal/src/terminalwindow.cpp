@@ -16,6 +16,7 @@
 #include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QScrollBar>
+#include <QScopeGuard>
 #include <QShortcut>
 #include <QStackedWidget>
 #include <QStandardPaths>
@@ -26,6 +27,37 @@
 namespace Ui = Karyo::Ui;
 
 namespace {
+
+// QTermWidget expands environment variables once in each setter, including
+// arguments already split by the caller. Indirect values containing '$' through
+// temporary names, removed before the terminal starts any child process.
+void setCommand(QTermWidget *term, const QString &directory,
+                const QString &program, QStringList args)
+{
+    QList<QByteArray> names;
+    const auto cleanup = qScopeGuard([&] {
+        for (const auto &name : names)
+            qunsetenv(name.constData());
+    });
+    const auto literal = [&names](const QString &value) {
+        if (!value.contains(QLatin1Char('$')))
+            return value;
+        QByteArray key = "KARYO_TERMINAL_LITERAL_" + QByteArray::number(names.size());
+        while (qEnvironmentVariableIsSet(key.constData()))
+            key.append('_');
+        if (!qputenv(key.constData(), value.toLocal8Bit()))
+            return value;
+        names.append(key);
+        return QLatin1Char('$') + QString::fromLatin1(key);
+    };
+    term->setWorkingDirectory(literal(directory));
+    if (!program.isEmpty()) {
+        term->setShellProgram(literal(program));
+        for (QString &arg : args)
+            arg = literal(arg);
+        term->setArgs(args);
+    }
+}
 
 // Selecting text with the left button copies it, as in PuTTY: the copy
 // happens when the button is released, once the selection is final.
@@ -203,7 +235,6 @@ void TerminalWindow::newTab(const QString &directory, const QString &program,
         if (url.isValid() && (url.scheme() == QLatin1String("https") || url.scheme() == QLatin1String("http")))
             QDesktopServices::openUrl(url);
     });
-    term->setWorkingDirectory(directory.isEmpty() ? QDir::homePath() : directory);
     // Debian's .bashrc colors the prompt only for *-256color terminals.
     QStringList env = QProcessEnvironment::systemEnvironment().toStringList();
     env.removeIf([](const QString &var) {
@@ -212,11 +243,8 @@ void TerminalWindow::newTab(const QString &directory, const QString &program,
     env.append(QStringLiteral("TERM=xterm-256color"));
     env.append(QStringLiteral("COLORTERM=truecolor"));
     term->setEnvironment(env);
-    if (!program.isEmpty()) {
-        term->setShellProgram(program);
-        term->setArgs(args);
-    }
-    else if (QFileInfo(QString::fromLocal8Bit(qgetenv("SHELL"))).fileName() == QLatin1String("bash")
+    setCommand(term, directory.isEmpty() ? QDir::homePath() : directory, program, args);
+    if (program.isEmpty() && QFileInfo(QString::fromLocal8Bit(qgetenv("SHELL"))).fileName() == QLatin1String("bash")
              && QFileInfo::exists(QStringLiteral(KARYO_TERMINAL_BASHRC))) {
         term->setShellProgram(QString::fromLocal8Bit(qgetenv("SHELL")));
         term->setArgs({QStringLiteral("--rcfile"), QStringLiteral(KARYO_TERMINAL_BASHRC), QStringLiteral("-i")});
