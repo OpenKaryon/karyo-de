@@ -7,6 +7,8 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <sys/stat.h>
+
 class DetailsTest : public QObject {
     Q_OBJECT
     static QString value(DetailsPane &pane, const QString &key) {
@@ -43,6 +45,29 @@ private Q_SLOTS:
         pane.clearFolderSizes(); pane.showInfos({QFileInfo(child)}, folder);
         QTRY_COMPARE(value(pane, "Contains"), QString("Files: 2 · Folders: 0"));
         QCOMPARE(value(pane, "Size"), QString("140 B"));
+    }
+    void selectedItemCountMatchesOpenFolder() {
+        QTemporaryDir root;
+        const QString folder = root.filePath("folder");
+        QVERIFY(QDir().mkpath(folder + "/nested"));
+        put(folder + "/file", 5); put(folder + "/.hidden", 7);
+        QVERIFY(QFile::link(folder + "/file", folder + "/link"));
+        QVERIFY(QFile::link(folder + "/missing", folder + "/broken"));
+        QCOMPARE(::mkfifo(QFile::encodeName(folder + "/pipe").constData(), 0600), 0);
+        DetailsPane pane; pane.show();
+        const auto itemCount = [&pane] {
+            for (const auto *label : pane.findChildren<QLabel *>())
+                if (label->text().startsWith("Folder · "))
+                    return label->text();
+            return QString();
+        };
+        // Open folder: file, link and nested; the rest is hidden or system.
+        pane.showInfos({}, folder);
+        QCOMPARE(itemCount(), QString("Folder · 3 items"));
+        pane.showInfos({QFileInfo(folder)}, root.path());
+        QTRY_COMPARE(value(pane, "Size"), QString("12 B"));
+        QCOMPARE(itemCount(), QString("Folder · 3 items"));
+        QCOMPARE(value(pane, "Contains"), QString("Files: 2 · Folders: 1"));
     }
     void replacedFolderInvalidatesCache() {
         QTemporaryDir root;

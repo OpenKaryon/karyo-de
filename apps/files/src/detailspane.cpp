@@ -113,6 +113,18 @@ std::optional<PathIdentity> pathIdentity(const QString &path)
     return pathIdentity(QFile::encodeName(path).constData());
 }
 
+// The entries an open folder counts, i.e. QDir::AllEntries without Hidden and
+// System: no dotfiles, broken links, pipes, sockets or devices.
+bool isListedItem(const std::filesystem::directory_entry &entry, std::filesystem::file_status status)
+{
+    if (entry.path().filename().native().front() == '.')
+        return false;
+    std::error_code ignored;
+    if (std::filesystem::is_symlink(status))
+        return std::filesystem::exists(entry.status(ignored));
+    return std::filesystem::is_directory(status) || std::filesystem::is_regular_file(status);
+}
+
 } // namespace
 
 struct DetailsPane::FolderStats {
@@ -149,10 +161,10 @@ public:
             if (QThread::currentThread()->isInterruptionRequested())
                 return FolderStats{0, 0, 0, 0, false, true};
 
-            if (it->path().filename().native().front() != '.')
-                ++stats.directItems;
             std::error_code itemError;
             const auto status = it->symlink_status(itemError);
+            if (isListedItem(*it, status))
+                ++stats.directItems;
             if (fs::is_directory(status)) {
                 const auto child = scan(it->path());
                 if (child.cancelled)
