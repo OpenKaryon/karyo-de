@@ -90,12 +90,20 @@ Breadcrumb::Breadcrumb(QWidget *parent)
     p.setColor(QPalette::HighlightedText, t.win);
     m_edit->setPalette(p);
     connect(m_edit, &QLineEdit::returnPressed, this, [this] {
-        QString text = m_edit->text().trimmed();
-        if (text.startsWith(QLatin1Char('~')))
-            text = QDir::homePath() + text.mid(1);
+        // Relative input belongs to the shown folder, not the process working directory.
+        const auto resolve = [this](const QString &text) -> QString {
+            if (text == QLatin1String("~") || text.startsWith(QLatin1String("~/")))
+                return QDir::homePath() + text.mid(1);
+            return text.isEmpty() ? text : QDir(m_path).absoluteFilePath(text);
+        };
+        // Outer spaces can be part of a folder name; drop them only when they are not.
+        const QString text = m_edit->text();
+        QString target = resolve(text);
+        if (!QFileInfo(target).isDir())
+            target = resolve(text.trimmed());
         m_edit->hide();
-        if (QFileInfo(text).isDir())
-            Q_EMIT navigate(text);
+        if (QFileInfo(target).isDir())
+            Q_EMIT navigate(QDir::cleanPath(target));
         update();
     });
     connect(m_edit, &QLineEdit::editingFinished, this, [this] {
@@ -106,6 +114,9 @@ Breadcrumb::Breadcrumb(QWidget *parent)
 
 void Breadcrumb::setPath(const QString &path)
 {
+    // An open editor still holds the previous folder; refreshes of the same one keep the input.
+    if (path != m_path)
+        m_edit->hide();
     m_path = path;
     layoutSegments();
     update();

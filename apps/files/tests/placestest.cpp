@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -123,6 +124,50 @@ private Q_SLOTS:
         { Places places; places.pin(m_root.path()); places.pin(m_root.path()); QCOMPARE(places.pinned().count(m_root.path()), 1); }
         Places restored; QVERIFY(restored.pinned().contains(m_root.path())); restored.unpin(m_root.path());
         QVERIFY(!restored.pinned().contains(m_root.path()));
+    }
+    void breadcrumbResolvesTypedPaths() {
+        const QString root = m_root.filePath("typed");
+        const QString home = root + "/al", shown = root + "/shown", spaced = root + "/shown ";
+        const QString unicode = QString::fromUtf8("100%20 Музыка");
+        for (const QString &dir : {home + "/Docs", root + "/alice", shown + "/child", shown + "/" + unicode, spaced})
+            QVERIFY(QDir().mkpath(dir));
+        const QByteArray oldHome = qgetenv("HOME");
+        const auto restoreHome = qScopeGuard([&] { qputenv("HOME", oldHome); });
+        qputenv("HOME", home.toUtf8());
+
+        Breadcrumb breadcrumb; breadcrumb.resize(500, 34); breadcrumb.show();
+        auto *editor = breadcrumb.findChild<QLineEdit *>();
+        QSignalSpy navigate(&breadcrumb, &Breadcrumb::navigate);
+        const auto typed = [&](const QString &text) {
+            navigate.clear();
+            breadcrumb.setPath(shown); breadcrumb.editPath();
+            editor->setText(text); QTest::keyClick(editor, Qt::Key_Return);
+            return navigate.isEmpty() ? QString() : navigate.first().first().toString();
+        };
+        QCOMPARE(typed("~"), home);
+        QCOMPARE(typed("~/Docs"), home + "/Docs");
+        QCOMPARE(typed("~ice"), QString()); // Not the sibling folder "alice".
+        QCOMPARE(typed("child"), shown + "/child");
+        QCOMPARE(typed(".."), root);
+        QCOMPARE(typed(unicode), shown + "/" + unicode);
+        QCOMPARE(typed(shown + "/" + unicode), shown + "/" + unicode);
+        QCOMPARE(typed(spaced), spaced);
+        QCOMPARE(typed("  " + home + "  "), home);
+        QCOMPARE(typed("missing"), QString());
+        QCOMPARE(typed(""), QString());
+    }
+    void breadcrumbClosesStaleEditor() {
+        const QString first = m_root.filePath("first"), second = m_root.filePath("second");
+        Breadcrumb breadcrumb; breadcrumb.resize(500, 34); breadcrumb.show();
+        auto *editor = breadcrumb.findChild<QLineEdit *>();
+        breadcrumb.setPath(first); breadcrumb.editPath();
+        editor->setText("partial");
+        breadcrumb.setPath(first); // The window also syncs when the clipboard changes.
+        QVERIFY(editor->isVisible()); QCOMPARE(editor->text(), QString("partial"));
+        breadcrumb.setPath(second);
+        QVERIFY(editor->isHidden());
+        breadcrumb.editPath();
+        QCOMPARE(editor->text(), second);
     }
 };
 QTEST_MAIN(PlacesTest)
