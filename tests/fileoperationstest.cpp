@@ -7,11 +7,13 @@
 #include <QSaveFile>
 #include <atomic>
 #include <QMimeData>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <filesystem>
 #include <sys/stat.h>
+#include <unistd.h>
 
 class FileOperationsTest : public QObject {
     Q_OBJECT
@@ -27,6 +29,34 @@ class FileOperationsTest : public QObject {
             return {"timeout"};
         }
         return finished.first().first().toStringList();
+    }
+    static bool setMode(const QString &path, mode_t mode) {
+        return ::chmod(QFile::encodeName(path).constData(), mode) == 0;
+    }
+    static int modeOf(const QString &path) {
+        struct stat st{};
+        return ::lstat(QFile::encodeName(path).constData(), &st) == 0 ? int(st.st_mode & 0777) : -1;
+    }
+    static QByteArray contents(const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    }
+    static QStringList names(const QString &dir) {
+        return QDir(dir).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDir::Name);
+    }
+    // Let QTemporaryDir remove read-only test directories.
+    static void unlock(const QString &dir) {
+        if (dir.isEmpty())
+            return;
+        setMode(dir, 0700);
+        const auto children = QDir(dir).entryList(QDir::Dirs | QDir::Hidden | QDir::NoSymLinks | QDir::NoDotAndDotDot);
+        for (const QString &child : children)
+            unlock(dir + "/" + child);
+    }
+    static bool separateVolumes(const QTemporaryDir &a, const QTemporaryDir &b) {
+        struct stat left{}, right{};
+        return a.isValid() && b.isValid() && ::stat(QFile::encodeName(a.path()).constData(), &left) == 0
+            && ::stat(QFile::encodeName(b.path()).constData(), &right) == 0 && left.st_dev != right.st_dev;
     }
 private Q_SLOTS:
     void clipboardFormats() {
@@ -131,6 +161,124 @@ private Q_SLOTS:
         QCOMPARE(retained.readAll(), mutation == "append" ? original + "more"
             : mutation == "new-child" ? QByteArray("more") : QByteArray("updated"));
         QVERIFY(!errors.isEmpty());
+    }
+    void copyReadOnlyTree()
+    {
+        if (::geteuid() == 0)
+            QSKIP("Needs an unprivileged user");
+        QTemporaryDir dir;
+        const auto cleanup = qScopeGuard([&] { unlock(dir.path()); });
+        const QString source = dir.filePath("source"), dest = dir.filePath("dest");
+        QVERIFY(QDir().mkpath(source + "/nested")); QVERIFY(QDir().mkpath(dest));
+        put(source + "/top"); put(source + "/nested/x", "nested");
+        QVERIFY(setMode(source + "/nested", 0555)); QVERIFY(setMode(source, 0555));
+        const QStringList copies{"source", "source (2)"};
+        for (const QString &name : copies) {
+            const QStringList errors = run(FileJob::Kind::Copy, {source}, dest);
+            QVERIFY2(errors.isEmpty(), qPrintable(errors.join('\n')));
+            const QString copy = dest + "/" + name;
+            QCOMPARE(modeOf(copy), 0555);
+            QCOMPARE(modeOf(copy + "/nested"), 0555);
+            QCOMPARE(contents(copy + "/top"), QByteArray("data"));
+            QCOMPARE(contents(copy + "/nested/x"), QByteArray("nested"));
+        }
+        QCOMPARE(names(dest), copies); // Neither overwritten nor left with staging debris.
+    }
+    void failedReadOnlyCopyLeavesNoStaging()
+    {
+        if (::geteuid() == 0)
+            QSKIP("Needs an unprivileged user");
+        QTemporaryDir dir;
+        const auto cleanup = qScopeGuard([&] { unlock(dir.path()); });
+        const QString source = dir.filePath("source"), dest = dir.filePath("dest");
+        QVERIFY(QDir().mkpath(dest));
+        // Siblings on both sides make a completed directory likely before the failure.
+        for (const char *name : {"/a", "/b", "/y", "/z"}) {
+            QVERIFY(QDir().mkpath(source + name));
+            put(source + name + "/x");
+            QVERIFY(setMode(source + name, 0555));
+        }
+        QCOMPARE(::mkfifo(QFile::encodeName(source + "/pipe").constData(), 0600), 0);
+        QCOMPARE(run(FileJob::Kind::Copy, {source}, dest).size(), 1);
+        QVERIFY(names(dest).isEmpty());
+        QCOMPARE(contents(source + "/a/x"), QByteArray("data"));
+    }
+    void failedPublicationEmptiesStaging()
+    {
+        if (::geteuid() == 0)
+            QSKIP("Needs an unprivileged user");
+        QTemporaryDir dir;
+        const auto cleanup = qScopeGuard([&] { unlock(dir.path()); });
+        const QString source = dir.filePath("source"), dest = dir.filePath("dest");
+        QVERIFY(QDir().mkpath(source + "/nested")); QVERIFY(QDir().mkpath(dest));
+        put(source + "/nested/x");
+        QVERIFY(setMode(source + "/nested", 0555)); QVERIFY(setMode(source, 0555));
+        auto *job = FileJob::start(FileJob::Kind::Copy, {source}, dest);
+        QSignalSpy finished(job, &FileJob::finished);
+        connect(job, &FileJob::progress, job, [&] { setMode(dest, 0555); }, Qt::DirectConnection);
+        QVERIFY(finished.wait(15000));
+        // The locked destination prevents removing the staging directory itself,
+        // which must be reported. Its read-only contents must still be removed.
+        const QStringList errors = finished.first().first().toStringList();
+        const QStringList left = names(dest);
+        QCOMPARE(left.size(), 1);
+        QVERIFY(left.first().startsWith(".karyo-copy-"));
+        QVERIFY(names(dest + "/" + left.first()).isEmpty());
+        QCOMPARE(errors.size(), 2);
+        QVERIFY(errors.last().contains(dest + "/" + left.first()));
+        QCOMPARE(contents(source + "/nested/x"), QByteArray("data"));
+    }
+    void crossVolumeMoveOfLockedTree_data()
+    {
+        QTest::addColumn<QString>("locked");
+        QTest::newRow("root") << QString();
+        QTest::newRow("nested") << QString("/locked");
+    }
+    void crossVolumeMoveOfLockedTree()
+    {
+        if (::geteuid() == 0)
+            QSKIP("Needs an unprivileged user");
+        QFETCH(QString, locked);
+        QTemporaryDir from("/tmp/file-job-XXXXXX"), to("/dev/shm/file-job-XXXXXX");
+        if (!separateVolumes(from, to))
+            QSKIP("Needs two writable filesystems");
+        const auto cleanup = qScopeGuard([&] { unlock(from.path()); unlock(to.path()); });
+        const QString source = from.filePath("entry"), target = to.filePath("entry");
+        const QString file = locked + "/sub/x";
+        QVERIFY(QDir().mkpath(source + locked + "/sub"));
+        put(source + file); put(source + "/other", "other");
+        QVERIFY(setMode(source + locked, 0555));
+
+        const QStringList errors = run(FileJob::Kind::Move, {source}, to.path());
+        QCOMPARE(errors.size(), 1);
+        QVERIFY2(errors.first().contains("The complete copy is at " + target + "."), qPrintable(errors.first()));
+        QVERIFY2(errors.first().contains("Nothing was deleted"), qPrintable(errors.first()));
+        QVERIFY2(errors.first().contains(source), qPrintable(errors.first()));
+        for (const QString &root : {source, target}) {
+            QCOMPARE(contents(root + file), QByteArray("data"));
+            QCOMPARE(contents(root + "/other"), QByteArray("other"));
+            QCOMPARE(modeOf(root + locked), 0555);
+        }
+        QCOMPARE(names(from.path()), QStringList{"entry"});
+        QCOMPARE(names(to.path()), QStringList{"entry"});
+    }
+    void crossVolumeMoveWithEmptyReadOnlyDirectory()
+    {
+        if (::geteuid() == 0)
+            QSKIP("Needs an unprivileged user");
+        QTemporaryDir from("/tmp/file-job-XXXXXX"), to("/dev/shm/file-job-XXXXXX");
+        if (!separateVolumes(from, to))
+            QSKIP("Needs two writable filesystems");
+        const auto cleanup = qScopeGuard([&] { unlock(from.path()); unlock(to.path()); });
+        QVERIFY(QDir().mkpath(from.filePath("entry/empty")));
+        put(from.filePath("entry/file"));
+        QVERIFY(setMode(from.filePath("entry/empty"), 0555));
+        const QStringList errors = run(FileJob::Kind::Move, {from.filePath("entry")}, to.path());
+        QVERIFY2(errors.isEmpty(), qPrintable(errors.join('\n')));
+        QVERIFY(names(from.path()).isEmpty());
+        QCOMPARE(names(to.path()), QStringList{"entry"});
+        QCOMPARE(modeOf(to.filePath("entry/empty")), 0555);
+        QCOMPARE(contents(to.filePath("entry/file")), QByteArray("data"));
     }
     void deletionReportsOnlySuccessfulEntries()
     {

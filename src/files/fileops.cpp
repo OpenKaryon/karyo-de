@@ -172,13 +172,58 @@ struct FileJob::MoveSnapshot
         return true;
     }
 
-    QString retire() const
+    // Check that every entry can be unlinked while the source is still intact.
+    // Recheck identity after claiming. Later failures can still leave a partial tree.
+    bool removable() const
+    {
+        const uid_t user = ::geteuid();
+        for (const Entry &entry : entries) {
+            const QByteArray path = QFile::encodeName(source + entry.suffix);
+            struct statx extra{};
+            if (::statx(AT_FDCWD, path.constData(), AT_SYMLINK_NOFOLLOW, 0, &extra) == 0
+                && (extra.stx_attributes
+                    & (STATX_ATTR_IMMUTABLE | STATX_ATTR_APPEND | STATX_ATTR_MOUNT_ROOT)))
+                return false;
+            if (entry.suffix.isEmpty()) {
+                // Claiming a directory changes its parent, which requires writing to it.
+                if (S_ISDIR(entry.before.st_mode)
+                    && ::faccessat(AT_FDCWD, path.constData(), W_OK | X_OK, AT_EACCESS) != 0)
+                    return false;
+                continue;
+            }
+            const QByteArray parent = QFile::encodeName(
+                source + entry.suffix.left(entry.suffix.lastIndexOf(QLatin1Char('/'))));
+            struct stat dir{};
+            if (::lstat(parent.constData(), &dir) != 0
+                || ::faccessat(AT_FDCWD, parent.constData(), W_OK | X_OK, AT_EACCESS) != 0)
+                return false;
+            if ((dir.st_mode & S_ISVTX) && user != 0 && dir.st_uid != user
+                && entry.before.st_uid != user)
+                return false;
+        }
+        return true;
+    }
+
+    enum class Outcome {
+        Removed,
+        Changed, // Nothing removed: the source no longer matches what was copied.
+        Blocked, // Nothing removed: the source cannot be removed.
+        Partial, // Some entries were removed before a failure.
+    };
+    struct Retirement {
+        Outcome outcome;
+        QString remaining;
+    };
+
+    Retirement retire() const
     {
         if (!unchanged(source, false))
-            return source;
+            return {Outcome::Changed, source};
+        if (!removable())
+            return {Outcome::Blocked, source};
         QTemporaryDir hold(QFileInfo(source).absoluteDir().filePath(QStringLiteral(".karyo-move-XXXXXX")));
         if (!hold.isValid())
-            return source;
+            return {Outcome::Blocked, source};
         // The holding area may contain the only copy of a concurrent save.
         // Never allow QTemporaryDir to clean it up automatically.
         hold.setAutoRemove(false);
@@ -187,9 +232,10 @@ struct FileJob::MoveSnapshot
         const auto removeEmptyHold = [&] { ::rmdir(QFile::encodeName(hold.path())); };
         if (!publish(source, root)) {
             removeEmptyHold();
-            return source;
+            return {Outcome::Blocked, source};
         }
         bool complete = unchanged(root, true);
+        Outcome failure = complete ? Outcome::Blocked : Outcome::Changed;
         QString remaining = source;
         for (auto it = entries.crbegin(); complete && it != entries.crend(); ++it) {
             const QString path = root + it->suffix;
@@ -200,6 +246,8 @@ struct FileJob::MoveSnapshot
                 // refuses any late additions, including hidden files.
                 complete = ::lstat(native, &now) == 0 && now.st_dev == it->before.st_dev
                     && now.st_ino == it->before.st_ino && ::rmdir(native) == 0;
+                if (complete)
+                    failure = Outcome::Partial;
                 continue;
             }
             // An application with an open directory fd could still save into
@@ -209,15 +257,88 @@ struct FileJob::MoveSnapshot
                 break;
             }
             const QByteArray captured = QFile::encodeName(leaf);
-            complete = ::lstat(captured, &now) == 0 && it->matches(now, true)
-                && ::unlink(captured) == 0;
+            const bool same = ::lstat(captured, &now) == 0 && it->matches(now, true);
+            complete = same && ::unlink(captured) == 0;
+            if (complete)
+                failure = Outcome::Partial;
+            else if (!same && failure == Outcome::Blocked)
+                failure = Outcome::Changed;
             if (!complete && !publish(leaf, path))
                 remaining = hold.path();
         }
         if (!complete && !publish(root, source))
             remaining = hold.path();
         removeEmptyHold();
-        return complete ? QString() : remaining;
+        if (complete)
+            return {Outcome::Removed, {}};
+        return {failure, remaining};
+    }
+};
+
+// Directory modes wait until the whole tree is staged: a read-only directory
+// accepts no children, cannot change parents and cannot be emptied on failure.
+struct FileJob::StagedTree
+{
+    struct Directory {
+        QString path;
+        QFile::Permissions permissions;
+    };
+    QList<Directory> directories; // Children precede parents, so the root is last.
+    int rootFd = -1;
+    mode_t rootMode = 0;
+    bool rootUnlocked = false;
+    bool modesApplied = true;
+
+    StagedTree() = default;
+    Q_DISABLE_COPY(StagedTree)
+    ~StagedTree()
+    {
+        if (rootFd >= 0)
+            ::close(rootFd);
+    }
+
+    // Apply final modes, except that the root keeps owner access for publication.
+    // Group and other access is final before the tree becomes visible.
+    bool prepare()
+    {
+        if (directories.isEmpty())
+            return true;
+        rootFd = ::open(QFile::encodeName(directories.last().path).constData(),
+                        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (rootFd < 0)
+            return false;
+        // A volume without Unix modes can still receive a copy. Do not retire
+        // the source if restoring the directory permissions failed.
+        for (const Directory &directory : std::as_const(directories)) {
+            if (!QFile::setPermissions(directory.path, directory.permissions))
+                modesApplied = false;
+        }
+        struct stat st{};
+        if (::fstat(rootFd, &st) != 0)
+            return false;
+        rootMode = st.st_mode & 07777;
+        if (!(rootMode & S_IWUSR))
+            rootUnlocked = ::fchmod(rootFd, rootMode | S_IWUSR) == 0;
+        return true;
+    }
+
+    // Use the descriptor: the published name may already belong to something else.
+    bool finish() const
+    {
+        if (rootUnlocked && ::fchmod(rootFd, rootMode) != 0)
+            return false;
+        return modesApplied;
+    }
+
+    // Only for unpublished trees. Parents come first to make children reachable.
+    void unlock() const
+    {
+        for (auto it = directories.crbegin(); it != directories.crend(); ++it) {
+            const QByteArray native = QFile::encodeName(it->path);
+            struct stat st{};
+            if (::lstat(native.constData(), &st) == 0 && S_ISDIR(st.st_mode))
+                ::chmod(native.constData(), S_IRWXU);
+        }
     }
 };
 
@@ -293,10 +414,19 @@ void FileJob::run()
         }
         const QString payload = staging.filePath(QStringLiteral("payload"));
         MoveSnapshot snapshot{source, {}};
-        if (!copyPath(source, payload, done, total, m_kind == Kind::Move ? &snapshot : nullptr))
+        StagedTree staged;
+        const auto discard = [&] {
+            staged.unlock();
+            if (!staging.remove())
+                m_errors.append(tr("Could not remove the temporary copy at %1").arg(staging.path()));
+        };
+        if (!copyPath(source, payload, done, total, staged, m_kind == Kind::Move ? &snapshot : nullptr)) {
+            discard();
             continue;
+        }
+        const bool prepared = staged.prepare();
         bool published = false;
-        for (int attempt = 0; attempt < 100; ++attempt) {
+        for (int attempt = 0; prepared && attempt < 100; ++attempt) {
             if (publish(payload, target)) {
                 published = true;
                 break;
@@ -310,19 +440,44 @@ void FileJob::run()
         }
         if (!published) {
             m_errors.append(tr("Could not publish the copy of %1").arg(info.fileName()));
+            discard();
+            continue;
+        }
+        if (!staged.finish()) {
+            m_errors.append(m_kind == Kind::Move
+                ? tr("Copied to %1, but its permissions could not be restored. The original was kept at %2.")
+                      .arg(target, source)
+                : tr("Copied to %1, but its permissions could not be restored.").arg(target));
             continue;
         }
         if (m_kind == Kind::Move) {
-            const QString retained = snapshot.retire();
-            if (!retained.isEmpty())
-                m_errors.append(tr("Copied to %1. Move incomplete. Check the remaining files at %2.")
-                                    .arg(target, retained));
+            const MoveSnapshot::Retirement retired = snapshot.retire();
+            switch (retired.outcome) {
+            case MoveSnapshot::Outcome::Removed:
+                break;
+            case MoveSnapshot::Outcome::Changed:
+                m_errors.append(tr("Move incomplete. Copied to %1, but the original changed during the move. "
+                                   "Nothing was deleted from it. Compare the copy with the original at %2.")
+                                    .arg(target, retired.remaining));
+                break;
+            case MoveSnapshot::Outcome::Blocked:
+                m_errors.append(tr("Move incomplete. The complete copy is at %1. The original cannot be removed. "
+                                   "Nothing was deleted from it, and it remains at %2.")
+                                    .arg(target, retired.remaining));
+                break;
+            case MoveSnapshot::Outcome::Partial:
+                m_errors.append(tr("Move incomplete. The complete copy is at %1. Only part of the original "
+                                   "was removed. Check the remaining files at %2.")
+                                    .arg(target, retired.remaining));
+                break;
+            }
         }
     }
     Q_EMIT finished(m_errors);
 }
 
-bool FileJob::copyPath(const QString &source, const QString &target, qint64 &done, qint64 total, MoveSnapshot *move)
+bool FileJob::copyPath(const QString &source, const QString &target, qint64 &done, qint64 total,
+                       StagedTree &staged, MoveSnapshot *move)
 {
     if (move && !move->record(source)) {
         m_errors.append(tr("Cannot verify the source of %1").arg(source));
@@ -349,7 +504,7 @@ bool FileJob::copyPath(const QString &source, const QString &target, qint64 &don
         fs::directory_iterator it(from, error);
         while (!error && it != fs::directory_iterator()) {
             const QString child = QFile::decodeName(it->path().c_str());
-            if (!copyPath(child, QDir(target).filePath(QFileInfo(child).fileName()), done, total, move))
+            if (!copyPath(child, QDir(target).filePath(QFileInfo(child).fileName()), done, total, staged, move))
                 return false;
             it.increment(error);
         }
@@ -357,7 +512,7 @@ bool FileJob::copyPath(const QString &source, const QString &target, qint64 &don
             m_errors.append(tr("Could not read the folder %1").arg(info.fileName()));
             return false;
         }
-        QFile::setPermissions(target, info.permissions());
+        staged.directories.append(StagedTree::Directory{target, info.permissions()});
         return true;
     }
     if (!info.isFile()) {

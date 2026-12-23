@@ -129,8 +129,28 @@
         <translation>Нельзя скопировать %1 в саму себя</translation>
     </message>
     <message>
-        <source>Copied to %1. Move incomplete. Check the remaining files at %2.</source>
-        <translation>Копия сохранена в %1. Перемещение не завершено. Проверьте оставшиеся файлы в %2.</translation>
+        <source>Could not remove the temporary copy at %1</source>
+        <translation>Не удалось удалить временную копию в %1</translation>
+    </message>
+    <message>
+        <source>Copied to %1, but its permissions could not be restored. The original was kept at %2.</source>
+        <translation>Копия сохранена в %1, но восстановить права доступа не удалось. Оригинал остался в %2.</translation>
+    </message>
+    <message>
+        <source>Copied to %1, but its permissions could not be restored.</source>
+        <translation>Копия сохранена в %1, но восстановить права доступа не удалось.</translation>
+    </message>
+    <message>
+        <source>Move incomplete. Copied to %1, but the original changed during the move. Nothing was deleted from it. Compare the copy with the original at %2.</source>
+        <translation>Перемещение не завершено. Пока создавалась копия в %1, оригинал изменился. Ничего не удалено. Сравните копию с оригиналом в %2.</translation>
+    </message>
+    <message>
+        <source>Move incomplete. The complete copy is at %1. The original cannot be removed. Nothing was deleted from it, and it remains at %2.</source>
+        <translation>Перемещение не завершено. Полная копия находится в %1. Не удалось удалить оригинал. Он целиком сохранён в %2.</translation>
+    </message>
+    <message>
+        <source>Move incomplete. The complete copy is at %1. Only part of the original was removed. Check the remaining files at %2.</source>
+        <translation>Перемещение не завершено. Полная копия находится в %1. Часть исходных файлов уже удалена. Проверьте оставшиеся файлы в %2.</translation>
     </message>
     <message>
         <source>Cannot verify the source of %1</source>

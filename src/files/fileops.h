@@ -37,7 +37,9 @@ private:
     FileJob(Kind kind, const QStringList &sources, const QString &targetDir);
     void run();
     struct MoveSnapshot;
-    bool copyPath(const QString &source, const QString &target, qint64 &done, qint64 total, MoveSnapshot *move);
+    struct StagedTree;
+    bool copyPath(const QString &source, const QString &target, qint64 &done, qint64 total,
+                  StagedTree &staged, MoveSnapshot *move);
 
     Kind m_kind;
     QStringList m_sources;
