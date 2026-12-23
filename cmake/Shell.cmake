@@ -180,6 +180,11 @@ if(BUILD_TESTING)
     target_link_libraries(karyo-launcher-badges-test PRIVATE karyo-shell-core Qt6::Test)
     add_test(NAME launcher-unread-indicator COMMAND dbus-run-session -- $<TARGET_FILE:karyo-launcher-badges-test>)
     set_tests_properties(launcher-unread-indicator PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(karyo-session-locker-test tests/sessionlockertest.cpp)
+    target_link_libraries(karyo-session-locker-test PRIVATE karyo-shell-core Qt6::Test)
+    add_test(NAME session-lock-lifecycle COMMAND karyo-session-locker-test)
+    set_tests_properties(session-lock-lifecycle PROPERTIES TIMEOUT 60)
 endif()
 
 if(BUILD_TESTING)

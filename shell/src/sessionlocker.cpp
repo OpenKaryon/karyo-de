@@ -25,16 +25,8 @@ SessionLocker::SessionLocker(QObject *parent)
 {
     locker = this;
     m_process.setProcessChannelMode(QProcess::SeparateChannels);
-    connect(&m_process, &QProcess::readyReadStandardOutput, this, [this] {
-        m_output += m_process.readAllStandardOutput();
-        if (m_output.contains("KARYO_LOCKED\n")) {
-            m_ready = true;
-            if (m_preparingForSleep)
-                m_sleepDelay = {};
-        }
-        if (m_output.size() > 4096)
-            m_output = m_output.right(4096);
-    });
+    connect(&m_process, &QProcess::readyReadStandardOutput, this, &SessionLocker::readOutput);
+    connect(&m_process, &QProcess::finished, this, &SessionLocker::onFinished);
     connect(&m_process, &QProcess::readyReadStandardError, this, [this] {
         std::fputs(m_process.readAllStandardError().constData(), stderr);
     });
@@ -58,6 +50,12 @@ SessionLocker::SessionLocker(QObject *parent)
                 QStringLiteral("PrepareForSleep"), this, SLOT(onPrepareForSleep(bool)));
 }
 
+SessionLocker::~SessionLocker()
+{
+    // ~QProcess ends a running locker; that exit must not start another one.
+    m_process.disconnect(this);
+}
+
 void SessionLocker::acquireSleepDelay()
 {
     QDBusInterface manager(Login1, QStringLiteral("/org/freedesktop/login1"),
@@ -71,11 +69,64 @@ void SessionLocker::acquireSleepDelay()
 
 void SessionLocker::startLock()
 {
+    m_recovered = false;
+    // Collect an unlock notice or an exit the event loop has not delivered yet,
+    // so that a departing locker is not mistaken for a held lock.
     if (m_process.state() != QProcess::NotRunning)
-        return;
+        m_process.waitForReadyRead(0);
+    if (m_process.state() == QProcess::NotRunning)
+        launch();
+    else if (m_unlocking)
+        m_pending = true;
+}
+
+void SessionLocker::launch()
+{
     m_output.clear();
     m_ready = false;
+    m_unlocking = false;
+    m_pending = false;
     m_process.start(QStringLiteral("karyo-lock"));
+}
+
+void SessionLocker::readOutput()
+{
+    m_output += m_process.readAllStandardOutput();
+    for (qsizetype end; (end = m_output.indexOf('\n')) >= 0;) {
+        const QByteArray line = m_output.left(end);
+        m_output.remove(0, end + 1);
+        if (line == "KARYO_LOCKED") {
+            m_ready = true;
+            if (m_preparingForSleep)
+                m_sleepDelay = {};
+        } else if (line == "KARYO_UNLOCKING") {
+            m_ready = false;
+            m_unlocking = true;
+        }
+    }
+    if (m_output.size() > 4096)
+        m_output = m_output.right(4096);
+}
+
+void SessionLocker::onFinished(int exitCode, QProcess::ExitStatus status)
+{
+    // A locker that dies holding the lock leaves the compositor locked with no
+    // password form. Only a new locker, after PAM, may unlock it.
+    // An unlock notice precedes the compositor round trip. A crash in that
+    // interval does not confirm that the old lock was released.
+    const bool abandoned = (m_ready || m_unlocking) && (status != QProcess::NormalExit || exitCode != 0);
+    m_ready = false;
+    m_unlocking = false;
+    if (m_pending) {
+        launch();
+    } else if (abandoned) {
+        std::fputs("karyo-shell: the session lock ended unexpectedly\n", stderr);
+        // One replacement per request: a locker that keeps failing must not loop.
+        if (!m_recovered) {
+            m_recovered = true;
+            launch();
+        }
+    }
 }
 
 void SessionLocker::lock()
@@ -90,10 +141,9 @@ void SessionLocker::onPrepareForSleep(bool start)
 {
     m_preparingForSleep = start;
     if (start) {
-        if (m_process.state() != QProcess::NotRunning && m_ready)
+        startLock();
+        if (m_ready)
             m_sleepDelay = {};
-        else
-            lock();
     } else {
         acquireSleepDelay();
     }

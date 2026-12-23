@@ -27,13 +27,22 @@ public:
     {
     }
 
+    // Neither a finished nor a destroyed lock can take new surfaces.
+    bool alive = true;
+
 protected:
     void ext_session_lock_v1_locked() override
     {
         m_lock->m_locked = true;
         Q_EMIT m_lock->locked();
     }
-    void ext_session_lock_v1_finished() override { Q_EMIT m_lock->finished(); }
+    void ext_session_lock_v1_finished() override
+    {
+        // A late PAM answer must not unlock through a lock that has ended.
+        alive = false;
+        m_lock->m_locked = false;
+        Q_EMIT m_lock->finished();
+    }
 
 private:
     Lock *m_lock;
@@ -55,7 +64,8 @@ public:
             [this, lock, window, screen] {
                 // Output removal can race this queued role creation. Do not
                 // dereference an old wl_output or bind Qt's placeholder screen.
-                if (!screen || window->window()->screen() != screen)
+                // Unlocking can overtake it as well.
+                if (!lock->alive || !screen || window->window()->screen() != screen)
                     return;
                 auto *native = dynamic_cast<QtWaylandClient::QWaylandScreen *>(screen->handle());
                 if (native && native->output())
@@ -154,7 +164,7 @@ bool Lock::outputAvailable(QScreen *screen)
 
 bool Lock::attach(QWindow *window)
 {
-    if (!window || !outputAvailable(window->screen()))
+    if (!window || !m_object || !m_object->alive || !outputAvailable(window->screen()))
         return false;
     if (auto *waylandWindow = dynamic_cast<QWaylandWindow *>(window->handle())) {
         waylandWindow->setShellIntegration(integration);
@@ -168,6 +178,7 @@ void Lock::unlock()
     if (!m_locked || !m_object)
         return;
     m_object->unlock_and_destroy();
+    m_object->alive = false;
     m_locked = false;
     // The display outlives hotplugged lock windows and in-flight PAM checks.
     if (m_display)

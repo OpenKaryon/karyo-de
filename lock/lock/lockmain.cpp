@@ -68,6 +68,10 @@ int runLock()
         {
             auto unlock = [lock, setLockedHint]
             {
+                // Announce it first: from here on, the shell queues a new lock
+                // request until this process has gone.
+                std::fputs("KARYO_UNLOCKING\n", stdout);
+                std::fflush(stdout);
                 lock->unlock();
                 setLockedHint(false);
                 QCoreApplication::quit();
