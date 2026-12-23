@@ -48,6 +48,36 @@ private Q_SLOTS:
         QCOMPARE(error, QString("denied"));
         QCOMPARE(successes, 1);
     }
+    void inputReaderSeesEndOfFile()
+    {
+        QObject context;
+        int successes = 0, failures = 0;
+        QString output, error;
+        // cat copies its operand, then waits for end of file on standard input.
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        QFile file(root.filePath("input"));
+        const QByteArray text("synthetic \xd1\x82\xd0\xb5\xd1\x81\xd1\x82");
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QCOMPARE(file.write(text), qint64(text.size()));
+        file.close();
+        runCommand(
+            &context, "/bin/cat", { file.fileName(), "-" },
+            [&](const QString &value)
+            {
+                ++successes;
+                output = value;
+            },
+            [&](const QString &value)
+            {
+                ++failures;
+                error = value;
+            },
+            2000);
+        QTRY_COMPARE(successes + failures, 1);
+        QVERIFY2(failures == 0, qPrintable(error));
+        QCOMPARE(output, QString::fromUtf8(text));
+    }
     void missingCommandAndTimeout()
     {
         QObject context;

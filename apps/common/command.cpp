@@ -31,6 +31,8 @@ void runCommand(QObject *context, const QString &program, const QStringList &arg
     auto environment = QProcessEnvironment::systemEnvironment();
     environment.insert(QStringLiteral("LC_ALL"), QStringLiteral("C.UTF-8"));
     process->setProcessEnvironment(environment);
+    // Callers cannot supply input; an open pipe would block readers until timeout.
+    process->setStandardInputFile(QProcess::nullDevice());
     QObject::connect(owner, &QObject::destroyed, process, [process] { process->kill(); });
     auto *deadline = new QTimer(process);
     deadline->setSingleShot(true);
