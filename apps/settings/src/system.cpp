@@ -92,23 +92,20 @@ public:
         connect(m_volumeTimer, &QTimer::timeout, this,
             [this]
             {
-                m_volumeBusy = true;
+                // Keep the default sink stable until wpctl has applied the level.
+                m_volumeBusy = m_writingVolume = true;
+                m_outputs->setEnabled(false);
                 m_volume->setEnabled(false);
                 m_soundStatus->clear();
                 runCommand(
                     this, QStringLiteral("wpctl"),
                     { QStringLiteral("set-volume"), QStringLiteral("@DEFAULT_AUDIO_SINK@"),
                         QString::number(m_volume->value() / 100.0, 'f', 2) },
-                    [this](const QString &)
-                    {
-                        m_volumeBusy = false;
-                        readVolume();
-                    },
+                    [this](const QString &) { finishVolumeWrite(); },
                     [this](const QString &error)
                     {
-                        m_volumeBusy = false;
                         m_soundStatus->setText(error);
-                        readVolume();
+                        finishVolumeWrite();
                     });
             });
         connect(m_outputs, &QComboBox::activated, this,
@@ -116,20 +113,20 @@ public:
             {
                 m_outputsBusy = true;
                 m_outputs->setEnabled(false);
+                // Volume commands address the default output: a level not yet sent
+                // and a read still in flight both belong to the previous one.
+                m_outputSwitching = m_volumeStale = true;
+                m_volumeTimer->stop();
+                m_volume->setEnabled(false);
                 m_soundStatus->clear();
                 runCommand(
                     this, QStringLiteral("wpctl"),
                     { QStringLiteral("set-default"), m_outputs->itemData(index).toString() },
-                    [this](const QString &)
-                    {
-                        m_outputsBusy = false;
-                        readOutputs();
-                    },
+                    [this](const QString &) { finishOutputSwitch(); },
                     [this](const QString &error)
                     {
-                        m_outputsBusy = false;
                         m_soundStatus->setText(error);
-                        readOutputs();
+                        finishOutputSwitch();
                     });
             });
 
@@ -358,11 +355,27 @@ private:
             });
     }
 
+    void finishVolumeWrite()
+    {
+        m_volumeBusy = m_writingVolume = false;
+        m_outputs->setEnabled(!m_outputsBusy && m_outputs->count() > 0);
+        readVolume();
+    }
+
+    void finishOutputSwitch()
+    {
+        m_outputsBusy = m_outputSwitching = false;
+        readOutputs();
+        // If an old volume read is still running, its callback reads again.
+        readVolume();
+    }
+
     void readVolume()
     {
-        if (m_volumeBusy || m_volumeTimer->isActive())
+        if (m_volumeBusy || m_outputSwitching || m_volumeTimer->isActive())
             return;
         m_volumeBusy = true;
+        m_volumeStale = false;
         m_volume->setEnabled(false);
         runCommand(
             this, QStringLiteral("wpctl"),
@@ -370,6 +383,11 @@ private:
             [this](const QString &out)
             {
                 m_volumeBusy = false;
+                if (m_volumeStale)
+                {
+                    readVolume();
+                    return;
+                }
                 const auto match = QRegularExpression(QStringLiteral("Volume:\\s*([0-9.]+)")).match(out);
                 bool valid = false;
                 const double volume = match.captured(1).toDouble(&valid);
@@ -386,6 +404,11 @@ private:
             [this](const QString &error)
             {
                 m_volumeBusy = false;
+                if (m_volumeStale)
+                {
+                    readVolume();
+                    return;
+                }
                 m_soundStatus->setText(error);
             });
     }
@@ -424,18 +447,20 @@ private:
                     if (!match.captured(1).isEmpty())
                         m_outputs->setCurrentIndex(m_outputs->count() - 1);
                 }
-                m_outputs->setEnabled(m_outputs->count() > 0);
+                m_outputs->setEnabled(!m_writingVolume && m_outputs->count() > 0);
                 if (m_outputs->count() == 0)
                     m_soundStatus->setText(tr("No audio outputs are available."));
             },
             [this](const QString &error)
             {
                 m_outputsBusy = false;
+                m_outputs->clear();
                 m_soundStatus->setText(error);
             });
     }
 
     bool m_displayBusy = false, m_volumeBusy = false, m_outputsBusy = false, m_dndBusy = false;
+    bool m_outputSwitching = false, m_volumeStale = false, m_writingVolume = false;
     QWidget *m_displayControls;
     QLabel *m_displayStatus, *m_soundStatus, *m_dndStatus;
     QTimer *m_volumeTimer;

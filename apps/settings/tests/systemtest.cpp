@@ -99,17 +99,27 @@ private Q_SLOTS:
         put(m_root->filePath("next-volume"), "Volume: 0.70\n");
         put(m_root->filePath("outputs"),
             "Audio\n Sinks:\n │ * 45. Speaker [vol: 0.40]\n │   46. Headset [vol: 0.40]\n Sources:\n");
+        put(m_root->filePath("next-outputs"),
+            "Audio\n Sinks:\n │   45. Speaker [vol: 0.40]\n │ * 46. Headset [vol: 0.70]\n Sources:\n");
         script("wlr-randr", R"(if [ "$1" = --json ]; then cat "$QA_STATE/displays"; exit; fi
 sleep 0.06
 if [ -f "$QA_STATE/deny-display" ]; then echo 'Display denied' >&2; exit 2; fi
 cp "$QA_STATE/next-displays" "$QA_STATE/displays"
 )");
         script("wpctl", R"(case "$1" in
-get-volume) cat "$QA_STATE/volume" ;;
+get-volume) reply=$(cat "$QA_STATE/volume")
+if mv "$QA_STATE/hold-volume" "$QA_STATE/held-volume" 2>/dev/null; then
+while [ ! -f "$QA_STATE/release-volume" ]; do sleep 0.01; done
+fi
+echo "$reply" ;;
 status) cat "$QA_STATE/outputs" ;;
-set-volume) if [ -f "$QA_STATE/deny-sound" ]; then echo 'Audio denied' >&2; exit 2; fi
+set-volume) : > "$QA_STATE/volume-requested"
+while [ -f "$QA_STATE/hold-write" ]; do sleep 0.01; done
+if [ -f "$QA_STATE/deny-sound" ]; then echo 'Audio denied' >&2; exit 2; fi
 cp "$QA_STATE/next-volume" "$QA_STATE/volume" ;;
-set-default) echo 'Output denied' >&2; exit 2 ;;
+set-default) if [ ! -f "$QA_STATE/accept-output" ]; then echo 'Output denied' >&2; exit 2; fi
+cp "$QA_STATE/next-outputs" "$QA_STATE/outputs"
+cp "$QA_STATE/next-volume" "$QA_STATE/volume" ;;
 esac
 )");
         m_shell.enabled = false;
@@ -159,12 +169,74 @@ esac
         QTRY_VERIFY(status->text().contains("Output denied"));
         QTRY_VERIFY(outputs->isEnabled());
         QCOMPARE(outputs->currentData().toString(), QString("45"));
+        QTRY_VERIFY(volume->isEnabled());
+        QCOMPARE(volume->value(), 40);
         QVERIFY(QFile::remove(m_root->filePath("deny-sound")));
         volume->setValue(70);
         QTRY_COMPARE(volume->value(), 70);
         QTest::qWait(180);
         QTRY_VERIFY(volume->isEnabled());
         QVERIFY(status->text().isEmpty());
+    }
+    void outputChangeShowsItsVolumeAndDropsPendingLevel()
+    {
+        put(m_root->filePath("accept-output"), "yes");
+        std::unique_ptr<SettingsPage> page(createSystemPage(nullptr));
+        auto *volume = page->findChild<QSlider *>("audioVolume");
+        auto *outputs = page->findChild<QComboBox *>("audioOutput");
+        QTRY_VERIFY(volume->isEnabled());
+        QTRY_COMPARE(outputs->count(), 2);
+        QCOMPARE(volume->value(), 40);
+        volume->setValue(80);
+        outputs->setCurrentIndex(1);
+        outputs->activated(1);
+        QVERIFY(!volume->isEnabled());
+        QTRY_VERIFY(volume->isEnabled());
+        QCOMPARE(volume->value(), 70);
+        QTRY_VERIFY(outputs->isEnabled());
+        QCOMPARE(outputs->currentData().toString(), QString("46"));
+        // Outlast the slider's 120 ms delay: the old level must not be sent.
+        QTest::qWait(180);
+        QVERIFY(!QFile::exists(m_root->filePath("volume-requested")));
+        QCOMPARE(volume->value(), 70);
+    }
+    void pendingVolumeWriteKeepsTheDefaultOutputStable()
+    {
+        std::unique_ptr<SettingsPage> page(createSystemPage(nullptr));
+        auto *volume = page->findChild<QSlider *>("audioVolume");
+        auto *outputs = page->findChild<QComboBox *>("audioOutput");
+        QTRY_VERIFY(volume->isEnabled());
+        QTRY_VERIFY(outputs->isEnabled());
+        put(m_root->filePath("hold-write"), "yes");
+        volume->setValue(70);
+        QTRY_VERIFY(QFile::exists(m_root->filePath("volume-requested")));
+        const bool switchingAllowed = outputs->isEnabled();
+        QVERIFY(QFile::remove(m_root->filePath("hold-write")));
+        QVERIFY(!switchingAllowed);
+        QTRY_VERIFY(outputs->isEnabled());
+        QTRY_VERIFY(volume->isEnabled());
+        QCOMPARE(volume->value(), 70);
+    }
+    void delayedVolumeOfPreviousOutputIsIgnored()
+    {
+        put(m_root->filePath("accept-output"), "yes");
+        std::unique_ptr<SettingsPage> page(createSystemPage(nullptr));
+        auto *volume = page->findChild<QSlider *>("audioVolume");
+        auto *outputs = page->findChild<QComboBox *>("audioOutput");
+        QTRY_VERIFY(volume->isEnabled());
+        QTRY_COMPARE(outputs->count(), 2);
+        put(m_root->filePath("hold-volume"), "yes");
+        page->refresh();
+        QTRY_VERIFY(QFile::exists(m_root->filePath("held-volume")));
+        QTRY_VERIFY(outputs->isEnabled());
+        outputs->setCurrentIndex(1);
+        outputs->activated(1);
+        QTRY_VERIFY(outputs->isEnabled());
+        QCOMPARE(outputs->currentData().toString(), QString("46"));
+        QVERIFY(!volume->isEnabled());
+        put(m_root->filePath("release-volume"), "yes");
+        QTRY_VERIFY(volume->isEnabled());
+        QCOMPARE(volume->value(), 70);
     }
     void publicShellContractDenialAndRecovery()
     {
