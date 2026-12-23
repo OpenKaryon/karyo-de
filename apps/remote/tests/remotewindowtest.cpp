@@ -14,6 +14,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QProcess>
 #include <QScreen>
 #include <QSignalSpy>
@@ -256,6 +257,48 @@ private Q_SLOTS:
         QCOMPARE(server.connections.load(), 1);
         window.disconnectRemote();
         QTRY_VERIFY_WITH_TIMEOUT(!window.session()->active(), 3000);
+    }
+    void dragReleasedAtRevealEdgeReachesRemote() {
+        TestVncServer server;
+        server.start();
+        QTRY_VERIFY(server.ready.load());
+        RemoteSession session;
+        QVERIFY(session.start(options(server)));
+        QTRY_COMPARE_WITH_TIMEOUT(session.state(), RemoteSession::State::Connected, 8000);
+        RemoteCanvas canvas(&session); // Never shown; events are delivered directly.
+        canvas.resize(640, 400);
+        canvas.setFrame(QImage(320, 200, QImage::Format_RGB32));
+        canvas.setStatus(true, {});
+        canvas.setRevealEdge(true);
+        QCOMPARE(canvas.imageRect(), QRect(0, 0, 640, 400));
+        QSignalSpy reveals(&canvas, &RemoteCanvas::revealControls);
+        auto mouse = [&canvas](QEvent::Type type, const QPointF &position, Qt::MouseButton button, Qt::MouseButtons held) {
+            QMouseEvent event(type, position, position, button, held, Qt::NoModifier);
+            QApplication::sendEvent(&canvas, &event);
+        };
+        mouse(QEvent::MouseButtonPress, {320, 200}, Qt::LeftButton, Qt::LeftButton);
+        QTRY_COMPARE(server.pointerY.load(), 100);
+        QTRY_COMPARE(server.pointerPress.load(), 1);
+        mouse(QEvent::MouseMove, {320, 6}, Qt::NoButton, Qt::LeftButton);
+        QTRY_COMPARE(server.pointerY.load(), 3);
+        QTRY_COMPARE(server.pointerPress.load(), 2);
+        mouse(QEvent::MouseButtonRelease, {320, 2}, Qt::LeftButton, Qt::NoButton);
+        QTRY_COMPARE(server.pointerY.load(), 1);
+        QCOMPARE(server.pointerX.load(), 160);
+        QCOMPARE(reveals.size(), 0);
+
+        // Without a remote drag, hovering and clicking the edge stay local.
+        mouse(QEvent::MouseMove, {320, 6}, Qt::NoButton, Qt::NoButton);
+        mouse(QEvent::MouseButtonPress, {320, 6}, Qt::LeftButton, Qt::LeftButton);
+        mouse(QEvent::MouseButtonRelease, {320, 6}, Qt::LeftButton, Qt::NoButton);
+        QCOMPARE(reveals.size(), 3);
+        // Input is ordered: any forwarded pointer event would precede this key.
+        session.key(0x61, true);
+        QTRY_COMPARE(server.keyDown.load(), 1);
+        QCOMPARE(server.pointerY.load(), 1);
+        QCOMPARE(server.pointerPress.load(), 2); // The release carried no buttons.
+        session.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(!session.active(), 3000);
     }
     void closeDuringHandshake() {
         QTcpServer server;

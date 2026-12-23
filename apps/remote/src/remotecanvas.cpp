@@ -58,10 +58,17 @@ QPoint RemoteCanvas::remotePosition(const QPointF &position) const {
             qBound(0, int((position.y() - target.y()) * m_frame.height() / target.height()), m_frame.height() - 1)};
 }
 void RemoteCanvas::pointer(QMouseEvent *event) {
-    if (m_revealEdge && event->position().y() < 8) { Q_EMIT revealControls(); return; }
-    if (m_connected && !m_frame.isNull()
-            && (imageRect().contains(event->position().toPoint()) || event->buttons() || event->type() == QEvent::MouseButtonRelease))
-        m_session->pointer(remotePosition(event->position()), buttons(event->buttons()));
+    const bool held = event->buttons() || event->type() == QEvent::MouseButtonRelease;
+    // A drag already sent to the remote keeps the edge until its release;
+    // otherwise the remote button would stay pressed.
+    if (m_revealEdge && event->position().y() < 8 && !(m_remoteButtons && held)) {
+        Q_EMIT revealControls();
+        return;
+    }
+    if (m_connected && !m_frame.isNull() && (held || imageRect().contains(event->position().toPoint()))) {
+        m_remoteButtons = buttons(event->buttons());
+        m_session->pointer(remotePosition(event->position()), m_remoteButtons);
+    }
     event->accept();
 }
 void RemoteCanvas::mouseMoveEvent(QMouseEvent *event) { pointer(event); }
@@ -124,7 +131,7 @@ void RemoteCanvas::keyReleaseEvent(QKeyEvent *event) {
     if (m_pressed.contains(physical)) m_session->key(m_pressed.take(physical), false);
     event->accept();
 }
-void RemoteCanvas::releaseInput() { m_pressed.clear(); m_session->releaseInput(); }
+void RemoteCanvas::releaseInput() { m_pressed.clear(); m_remoteButtons = 0; m_session->releaseInput(); }
 void RemoteCanvas::focusOutEvent(QFocusEvent *event) { releaseInput(); QWidget::focusOutEvent(event); }
 void RemoteCanvas::inputMethodEvent(QInputMethodEvent *event) {
     if (m_connected) {

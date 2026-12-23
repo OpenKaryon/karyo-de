@@ -34,6 +34,7 @@ private:
     QImage m_frame;
     QString m_message;
     QHash<quint64, quint32> m_pressed;
+    int m_remoteButtons = 0;
     bool m_connected = false;
     bool m_revealEdge = false;
 };
