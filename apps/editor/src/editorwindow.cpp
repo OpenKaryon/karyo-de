@@ -256,8 +256,12 @@ public:
         v->addWidget(card, 1);
     }
 
-    // A new tab nobody typed in: opening a file replaces it.
-    bool isPristine() const { return buffer->path().isEmpty() && buffer->text().isEmpty() && !buffer->canUndo(); }
+    // A new tab nobody typed in: opening a file replaces it. Text that was
+    // undone can still come back with Redo.
+    bool isPristine() const
+    {
+        return buffer->path().isEmpty() && buffer->text().isEmpty() && !buffer->canUndo() && !buffer->canRedo();
+    }
 
     Buffer *buffer;
     CodeEditor *editor;
@@ -1028,7 +1032,17 @@ void EditorWindow::replaceAll()
         cursor = page->editor->document()->find(text, cursor, flags);
         if (cursor.isNull())
             break;
+        QTextCursor selection = page->editor->textCursor();
+        const int anchor = selection.anchor();
+        const int position = selection.position();
+        const bool adjacent = selection.hasSelection() && cursor.selectionStart() == selection.selectionEnd();
         cursor.insertText(replacement);
+        if (adjacent) {
+            // Qt would extend the selection over text replaced right after it.
+            selection.setPosition(anchor);
+            selection.setPosition(position, QTextCursor::KeepAnchor);
+            page->editor->setTextCursor(selection);
+        }
         ++count;
     }
     page->buffer->endGroup();

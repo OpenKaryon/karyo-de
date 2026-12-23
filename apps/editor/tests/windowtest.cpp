@@ -12,6 +12,7 @@
 #include <QMessageBox>
 #include <QLockFile>
 #include <QLineEdit>
+#include <QPointer>
 #include <QScopeGuard>
 #include <QTimer>
 #include <QDBusConnection>
@@ -486,6 +487,85 @@ private Q_SLOTS:
         QCOMPARE(QFile::exists(path), !deleted);
         if (!deleted)
             QCOMPARE(read(path), QByteArray("open"));
+        QVERIFY(window.close());
+    }
+
+    void openingAFileKeepsUndoneDraft()
+    {
+        QTemporaryDir root;
+        dataDir(root);
+        const QString path = root.filePath("note.txt");
+        write(path, "saved");
+        EditorWindow window;
+        window.newUntitled();
+        window.show();
+        QPointer<Buffer> draft = window.findChild<Buffer *>();
+        QVERIFY(draft);
+        QTextCursor(draft->document()).insertText("draft");
+        QVERIFY(draft->undo() >= 0);
+        QVERIFY(draft->text().isEmpty());
+        window.openFiles({path});
+        // A closed tab deletes its buffer later.
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QVERIFY(draft);
+        QVERIFY(draft->redo() >= 0);
+        QCOMPARE(draft->text(), QString("draft"));
+        QVERIFY(window.close());
+    }
+
+    void replaceAllKeepsSelectionAndOtherTabs_data()
+    {
+        QTest::addColumn<int>("length");
+        QTest::addColumn<QString>("selected");
+        QTest::addColumn<QString>("typed");
+        QTest::newRow("before-match") << 5 << "keep " << "xbar bar";
+        QTest::newRow("with-match") << 8 << "keep bar" << "x bar";
+    }
+
+    void replaceAllKeepsSelectionAndOtherTabs()
+    {
+        QFETCH(int, length);
+        QFETCH(QString, selected);
+        QFETCH(QString, typed);
+        QTemporaryDir root;
+        dataDir(root);
+        EditorWindow window;
+        window.newUntitled();
+        window.show();
+        auto *other = window.findChild<Buffer *>();
+        QVERIFY(other);
+        QTextCursor(other->document()).insertText("foo");
+        window.newUntitled();
+        CodeEditor *editor = nullptr;
+        for (auto *candidate : window.findChildren<CodeEditor *>()) {
+            if (candidate->buffer() != other)
+                editor = candidate;
+        }
+        QVERIFY(editor);
+        Buffer *buffer = editor->buffer();
+        const QString original = QStringLiteral("keep foo foo");
+        QTextCursor(buffer->document()).insertText(original);
+        QTextCursor cursor(buffer->document());
+        cursor.setPosition(length, QTextCursor::KeepAnchor);
+        editor->setTextCursor(cursor);
+        trigger(window, QKeySequence("Ctrl+H"));
+        for (auto *field : window.findChildren<QLineEdit *>()) {
+            if (field->placeholderText() == "Find")
+                field->setText("foo");
+            else if (field->placeholderText() == "Replace with")
+                field->setText("bar");
+        }
+        clickNotice(window, "Replace all");
+        QCOMPARE(buffer->text(), QString("keep bar bar"));
+        QCOMPARE(editor->textCursor().selectedText(), selected);
+        QTest::keyClicks(editor, "x");
+        QCOMPARE(buffer->text(), typed);
+        editor->undo();
+        editor->undo();
+        QCOMPARE(buffer->text(), original);
+        editor->redo();
+        QCOMPARE(buffer->text(), QString("keep bar bar"));
+        QCOMPARE(other->text(), QString("foo"));
         QVERIFY(window.close());
     }
 

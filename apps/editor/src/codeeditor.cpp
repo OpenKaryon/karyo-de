@@ -10,6 +10,7 @@
 #include <QKeyEvent>
 #include <QApplication>
 #include <QClipboard>
+#include <QDropEvent>
 #include <QInputMethodEvent>
 #include <QMenu>
 #include <QMimeData>
@@ -50,6 +51,28 @@ int leadingWidth(const QString &text)
     while (i < text.size() && (text.at(i) == QLatin1Char(' ') || text.at(i) == QLatin1Char('\t')))
         ++i;
     return i;
+}
+
+// Keys that only prepare the next character: modifiers and locks, AltGr,
+// Compose, dead keys, and layout switches Qt has no name for.
+bool preparesInput(const QKeyEvent *event)
+{
+    switch (event->key()) {
+    case Qt::Key_Control:
+    case Qt::Key_Shift:
+    case Qt::Key_Alt:
+    case Qt::Key_Meta:
+    case Qt::Key_CapsLock:
+    case Qt::Key_NumLock:
+    case Qt::Key_ScrollLock:
+        return true;
+    case 0:
+    case Qt::Key_unknown:
+        return event->text().isEmpty();
+    default:
+        return event->text().isEmpty() && event->key() >= Qt::Key_AltGr
+               && event->key() <= Qt::Key_Dead_Longsolidusoverlay;
+    }
 }
 
 } // namespace
@@ -436,7 +459,10 @@ void CodeEditor::replaceColumns(const QString &text)
         return;
     QString normalized = text;
     normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-    const QStringList rows = normalized.split(QLatin1Char('\n'));
+    QStringList rows = normalized.split(QLatin1Char('\n'));
+    // Copied whole lines end with a newline, which is not one more row.
+    if (m_columns.size() > 1 && rows.size() == m_columns.size() + 1 && rows.last().isEmpty())
+        rows.removeLast();
     m_editingColumns = true;
     m_buffer->beginGroup();
     for (int i = m_columns.size() - 1; i >= 0; --i)
@@ -464,6 +490,13 @@ void CodeEditor::deleteColumns(bool backward)
     replaceColumns({});
 }
 
+void CodeEditor::dropEvent(QDropEvent *event)
+{
+    // Dropped text goes to the drop position, not over the block.
+    clearColumnSelection();
+    QPlainTextEdit::dropEvent(event);
+}
+
 void CodeEditor::insertFromMimeData(const QMimeData *source)
 {
     if (!m_columns.isEmpty() && source->hasText())
@@ -474,9 +507,15 @@ void CodeEditor::insertFromMimeData(const QMimeData *source)
 
 void CodeEditor::inputMethodEvent(QInputMethodEvent *event)
 {
-    if (!m_columns.isEmpty() && !event->commitString().isEmpty()
-        && !event->replacementStart() && !event->replacementLength()) {
-        replaceColumns(event->commitString());
+    if (!m_columns.isEmpty() && !event->replacementStart() && !event->replacementLength()) {
+        // The caret row shows the composition; only committed text replaces the block.
+        if (!event->commitString().isEmpty()) {
+            QInputMethodEvent finished;
+            QPlainTextEdit::inputMethodEvent(&finished);
+            replaceColumns(event->commitString());
+        }
+        QInputMethodEvent composing(event->preeditString(), event->attributes());
+        QPlainTextEdit::inputMethodEvent(&composing);
         event->accept();
         return;
     }
@@ -486,8 +525,7 @@ void CodeEditor::inputMethodEvent(QInputMethodEvent *event)
 
 void CodeEditor::keyPressEvent(QKeyEvent *event)
 {
-    if (event->key() == Qt::Key_Control || event->key() == Qt::Key_Shift
-        || event->key() == Qt::Key_Alt || event->key() == Qt::Key_Meta) {
+    if (preparesInput(event)) {
         QPlainTextEdit::keyPressEvent(event);
         return;
     }
@@ -506,12 +544,14 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
     }
     if (!m_columns.isEmpty()) {
         const auto mods = event->modifiers() & ~Qt::KeypadModifier;
-        if ((event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete) && mods == Qt::NoModifier) {
+        // Shift+Backspace deletes like Backspace, as in normal editing.
+        if ((event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete) && !(mods & ~Qt::ShiftModifier)) {
             deleteColumns(event->key() == Qt::Key_Backspace);
             return;
         }
+        // Keys such as Enter and Escape carry control characters, which are not text.
         if (!event->text().isEmpty() && !(mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
-            && event->key() != Qt::Key_Return && event->key() != Qt::Key_Enter && event->key() != Qt::Key_Escape) {
+            && (event->key() == Qt::Key_Tab || event->text().at(0).category() != QChar::Other_Control)) {
             replaceColumns(event->key() == Qt::Key_Tab ? indentUnit() : event->text());
             return;
         }
@@ -581,6 +621,7 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
 void CodeEditor::indentSelection(bool outdent)
 {
     QTextCursor cursor = textCursor();
+    const bool selected = cursor.hasSelection();
     const QTextBlock first = document()->findBlock(cursor.selectionStart());
     int endPosition = cursor.selectionEnd();
     // A selection ending at a line start does not take that line.
@@ -613,6 +654,10 @@ void CodeEditor::indentSelection(bool outdent)
             break;
     }
     m_buffer->endGroup();
+    // Without a selection the caret stays: selecting its line would let the
+    // next key replace it.
+    if (!selected)
+        return;
     QTextCursor selection(document());
     selection.setPosition(first.position());
     selection.setPosition(last.position() + last.length() - 1, QTextCursor::KeepAnchor);
