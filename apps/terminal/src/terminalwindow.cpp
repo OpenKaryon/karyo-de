@@ -7,6 +7,7 @@
 #include <qtermwidget.h>
 
 #include <QDesktopServices>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
@@ -86,6 +87,14 @@ protected:
 private:
     QTermWidget *m_term;
 };
+
+// In QTermWidget 2.1 and 2.3 this slot only clears the screen window's
+// selection and invalidates the displayed cells. Its public clear() wipes
+// the terminal, and changing the selection coordinates alone leaves stale ink.
+void clearSelection(QTermWidget *term)
+{
+    QMetaObject::invokeMethod(term, "noMatchFound", Qt::DirectConnection);
+}
 
 QColor stripColor() { return Ui::mix(Ui::neutral(900), Qt::black, 55); }
 QColor hoverColor() { return Ui::alpha(Ui::neutral(100), 10); }
@@ -275,6 +284,13 @@ void TerminalWindow::newTab(const QString &directory, const QString &program,
         });
     }
     connect(term, &QTermWidget::finished, this, [this, term] {
+        if (term == m_pasting) {
+            // pasteConfirmed() closes the tab once the dialog has returned.
+            m_pasting = nullptr;
+            if (auto *dialog = term->findChild<QDialog *>())
+                dialog->reject();
+            return;
+        }
         const int i = m_stack->indexOf(term);
         if (i >= 0)
             closeTab(i);
@@ -284,15 +300,16 @@ void TerminalWindow::newTab(const QString &directory, const QString &program,
         if (QByteArray(child->metaObject()->className()).endsWith("TerminalDisplay"))
             child->installEventFilter(new CopyOnSelect(term));
     }
-    // A right click copies selected text, otherwise pastes; Shift+right click opens the menu
-    // (and is the right click programs that use the mouse leave to the terminal).
+    // A right click clears the selection (already copied when it was made), otherwise pastes;
+    // Shift+right click opens the menu (and is the right click programs that use the mouse
+    // leave to the terminal).
     connect(term, &QWidget::customContextMenuRequested, this, [this, term](const QPoint &pos) {
         if (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier)
             showContextMenu(term, pos);
         else if (!term->selectedText().isEmpty())
-            term->copyClipboard();
-        else
-            term->pasteClipboard();
+            clearSelection(term);
+        else if (!m_pasting)
+            pasteConfirmed(term);
     });
     term->startShellProgram();
     term->setFocus();
@@ -380,6 +397,21 @@ void TerminalWindow::showContextMenu(QTermWidget *term, const QPoint &pos)
     menu->addAction(tr("New tab"), this, [this, term] { newTab(term->workingDirectory()); })
         ->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+T")));
     menu->popup(term->mapToGlobal(pos));
+}
+
+void TerminalWindow::pasteConfirmed(QTermWidget *term)
+{
+    // The library asks about multiline text in a dialog that runs inside pasteClipboard()
+    // as a child of the terminal, so the terminal has to outlive the call even if its
+    // program ends meanwhile.
+    m_pasting = term;
+    term->setConfirmMultilinePaste(true);
+    term->pasteClipboard();
+    term->setConfirmMultilinePaste(false);
+    const bool finished = !m_pasting;
+    m_pasting = nullptr;
+    if (finished)
+        closeTab(m_stack->indexOf(term));
 }
 
 void TerminalWindow::zoom(int steps)

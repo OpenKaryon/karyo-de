@@ -26,11 +26,14 @@ private:
     void closeTab(int index);
     void showNewMenu(const QPoint &globalPos);
     void showContextMenu(QTermWidget *term, const QPoint &pos);
+    // Pastes the clipboard, asking first if it holds several lines.
+    void pasteConfirmed(QTermWidget *term);
     void zoom(int steps);
     static QStringList sshHosts();
     static QString colorSchemePath();
 
     Karyo::Ui::TitleTabs *m_tabs;
     QStackedWidget *m_stack;
+    QTermWidget *m_pasting = nullptr;
     int m_fontPixels = 14;
 };

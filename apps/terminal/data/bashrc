@@ -2,6 +2,12 @@
 # This is a presentation hook, never a change to USER, HOME or process identity.
 [ ! -r /etc/bash.bashrc ] || . /etc/bash.bashrc
 [ ! -r "$HOME/.bashrc" ] || . "$HOME/.bashrc"
+# Readline shows pasted text in reverse video, which looks selected and inverts the real
+# selection. Bracketed paste itself stays as configured. Bash before 5.2 lacks the variable.
+# This follows ~/.bashrc because bind reads inputrc, and INPUTRC may be set there.
+if [[ $- == *i* ]]; then
+    bind 'set enable-active-region off' 2>/dev/null || :
+fi
 if [ "${KARYO_PROMPT_DISABLE:-0}" != 1 ]; then
     _karyo_workspace_prompt() {
         local status=$? context owner workspace
