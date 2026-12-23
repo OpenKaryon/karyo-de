@@ -48,6 +48,21 @@ private Q_SLOTS:
         QVERIFY(scan.largest.isEmpty()); // Sparse apparent length does not consume 512 MiB.
         cancel.store(true); auto stopped = StorageUsage::measure(home, parts, cancel, apt, status); QCOMPARE(stopped.total, 0);
     }
+    void installedAppsFollowPackageStateNotSelection() {
+        QTemporaryDir root; QVERIFY(root.isValid());
+        const QString status = root.filePath("status");
+        const auto stanza = [](const QByteArray &state, int kib) -> QByteArray {
+            return "Package: p" + QByteArray::number(kib) + "\nStatus: " + state + "\nInstalled-Size: " + QByteArray::number(kib) + "\n\n";
+        };
+        // Distinct powers of two show exactly which stanzas were counted.
+        put(status, stanza("install ok installed", 1) + stanza("hold ok installed", 2)
+                  + stanza("deinstall ok installed", 4) + stanza("install reinstreq installed", 8)
+                  + stanza("deinstall ok config-files", 16) + stanza("unknown ok not-installed", 32)
+                  + stanza("install reinstreq half-installed", 64));
+        std::atomic_bool cancel{false};
+        auto scan = StorageUsage::measure(root.path(), {}, cancel, root.filePath("no-apt"), status);
+        QCOMPARE(scan.extras["apps"], 15*1024); QVERIFY(scan.errors.isEmpty());
+    }
     void quotedCondaPathAndPageLifetime() {
         QTemporaryDir root; QVERIFY(root.isValid());
         const QByteArray oldHome=qgetenv("HOME"), oldPath=qgetenv("PATH"), oldShell=qgetenv("SHELL");

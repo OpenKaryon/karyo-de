@@ -107,7 +107,8 @@ Scan measure(const QString &home, QList<Part> parts, const std::atomic_bool &can
         while (!status.atEnd()) {
             const QByteArray line = status.readLine().trimmed();
             if (line.isEmpty()) finish();
-            else if (line.startsWith("Status:")) installed = line.mid(7).trimmed() == "install ok installed";
+            // "want flag state": a held package is "hold ok installed" and still takes space.
+            else if (line.startsWith("Status:")) installed = line.endsWith(" installed");
             else if (line.startsWith("Installed-Size:")) size = qMax(0LL, line.mid(15).trimmed().toLongLong()) * 1024;
         }
         finish();
