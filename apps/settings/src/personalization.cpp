@@ -41,16 +41,30 @@ public:
         : QWidget(parent)
     {
         setFixedSize(300, 186);
+        reload();
+    }
+
+    void reload()
+    {
         const QSettings desktop = Config::desktop();
         m_mode = desktop.value(QStringLiteral("Background/mode"), QStringLiteral("organic")).toString();
         m_color = QColor(desktop.value(QStringLiteral("Background/color")).toString());
-        if (m_mode == QLatin1String("picture")) {
-            QImageReader reader(desktop.value(QStringLiteral("Background/picture")).toString());
-            reader.setAutoTransform(true);
-            if (reader.size().isValid())
-                reader.setScaledSize(reader.size().scaled(size(), Qt::KeepAspectRatioByExpanding));
-            m_picture = reader.read();
+        const QString path = m_mode == QLatin1String("picture")
+            ? desktop.value(QStringLiteral("Background/picture")).toString()
+            : QString();
+        // Decode only when the picture changes: pages reload whenever shown.
+        if (path != m_picturePath) {
+            m_picturePath = path;
+            m_picture = QImage();
+            if (!path.isEmpty()) {
+                QImageReader reader(path);
+                reader.setAutoTransform(true);
+                if (reader.size().isValid())
+                    reader.setScaledSize(reader.size().scaled(size(), Qt::KeepAspectRatioByExpanding));
+                m_picture = reader.read();
+            }
         }
+        update();
     }
 
 protected:
@@ -96,6 +110,7 @@ protected:
 private:
     QString m_mode;
     QColor m_color;
+    QString m_picturePath;
     QImage m_picture;
 };
 
@@ -252,8 +267,10 @@ SettingsPage *backgroundPage(QWidget *parent)
         colorsLayout->addWidget(swatch);
     }
     auto *custom = new QPushButton(Text::tr("Custom…"), colors);
-    QObject::connect(custom, &QPushButton::clicked, page, [page, current] {
-        const QColor c = QColorDialog::getColor(QColor(current), page);
+    QObject::connect(custom, &QPushButton::clicked, page, [page] {
+        // The color may have changed since the page was made.
+        const QColor stored(Config::desktop().value(QStringLiteral("Background/color")).toString());
+        const QColor c = QColorDialog::getColor(stored, page);
         if (!c.isValid())
             return;
         QSettings d = Config::desktop();
@@ -374,11 +391,39 @@ SettingsPage *fontsPage(QWidget *parent)
     return page;
 }
 
+// The window keeps this page while its sub-pages change the same preferences,
+// so what they edit is read again whenever the page is shown.
+class PersonalizationPage : public SettingsPage
+{
+public:
+    using SettingsPage::SettingsPage;
+
+    void refresh() override
+    {
+        const QSettings desktop = Config::desktop();
+        const QSettings shell = Config::shell();
+        preview->reload();
+        const QString mode = desktop.value(QStringLiteral("Background/mode"), QStringLiteral("organic")).toString();
+        background->setLink(mode == QLatin1String("solid")     ? Text::tr("Solid color")
+                            : mode == QLatin1String("picture") ? Text::tr("Picture")
+                                                               : Text::tr("Organic shapes"));
+        taskbar->setLink(shell.value(QStringLiteral("Taskbar/alignment")).toString() == QLatin1String("left")
+                             ? Text::tr("Left")
+                             : Text::tr("Centered"));
+        language->setChecked(shell.value(QStringLiteral("Taskbar/showLanguage"), true).toBool());
+    }
+
+    DesktopPreview *preview = nullptr;
+    SettingRow *background = nullptr;
+    SettingRow *taskbar = nullptr;
+    ToggleSwitch *language = nullptr;
+};
+
 } // namespace
 
 SettingsPage *createPersonalizationPage(QWidget *parent)
 {
-    auto *page = new SettingsPage(Text::tr("Personalization"), parent);
+    auto *page = new PersonalizationPage(Text::tr("Personalization"), parent);
     page->addKeywords({QStringLiteral("theme"), QStringLiteral("dark"), QStringLiteral("accent"),
                        QStringLiteral("wallpaper"), Text::tr("Theme"),
                        Text::tr("Accent color")});
@@ -387,7 +432,8 @@ SettingsPage *createPersonalizationPage(QWidget *parent)
     auto *heroLayout = new QHBoxLayout(hero);
     heroLayout->setContentsMargins(22, 22, 22, 22);
     heroLayout->setSpacing(24);
-    heroLayout->addWidget(new DesktopPreview(hero), 0, Qt::AlignTop);
+    page->preview = new DesktopPreview(hero);
+    heroLayout->addWidget(page->preview, 0, Qt::AlignTop);
     auto *choices = new QVBoxLayout;
     choices->setSpacing(10);
     choices->addWidget(label(Text::tr("Theme"), hero));
@@ -444,18 +490,13 @@ SettingsPage *createPersonalizationPage(QWidget *parent)
 
     auto *background = new SettingRow(QStringLiteral("image"), Text::tr("Background"),
                                       Text::tr("Wallpaper and how it fills the screen"), page);
-    const QString mode = desktop.value(QStringLiteral("Background/mode"), QStringLiteral("organic")).toString();
-    background->setLink(mode == QLatin1String("solid")     ? Text::tr("Solid color")
-                        : mode == QLatin1String("picture") ? Text::tr("Picture")
-                                                           : Text::tr("Organic shapes"));
+    page->background = background;
     QObject::connect(background, &SettingRow::clicked, page, [page] { Q_EMIT page->subPageRequested(backgroundPage(nullptr)); });
     page->column()->addWidget(background);
 
     auto *taskbar = new SettingRow(QStringLiteral("panel-bottom"), Text::tr("Taskbar"),
                                    Text::tr("Pinned apps, running indicators, tray icons"), page);
-    taskbar->setLink(shell.value(QStringLiteral("Taskbar/alignment")).toString() == QLatin1String("left")
-                         ? Text::tr("Left")
-                         : Text::tr("Centered"));
+    page->taskbar = taskbar;
     QObject::connect(taskbar, &SettingRow::clicked, page, [page] { Q_EMIT page->subPageRequested(taskbarPage(nullptr)); });
     page->column()->addWidget(taskbar);
 
@@ -473,8 +514,8 @@ SettingsPage *createPersonalizationPage(QWidget *parent)
 
     auto *language = new SettingRow(QStringLiteral("languages"), Text::tr("Show input language in tray"),
                                     Text::tr("Switch with Super + Space"), page);
-    QObject::connect(language->addToggle(shell.value(QStringLiteral("Taskbar/showLanguage"), true).toBool()),
-                     &QAbstractButton::toggled, page,
+    page->language = language->addToggle(shell.value(QStringLiteral("Taskbar/showLanguage"), true).toBool());
+    QObject::connect(page->language, &QAbstractButton::toggled, page,
                      [](bool on) { Config::shell().setValue(QStringLiteral("Taskbar/showLanguage"), on); });
     page->column()->addWidget(language);
 
@@ -491,5 +532,6 @@ SettingsPage *createPersonalizationPage(QWidget *parent)
                                                int(QFontDatabase::families().size())));
     QObject::connect(fonts, &SettingRow::clicked, page, [page] { Q_EMIT page->subPageRequested(fontsPage(nullptr)); });
     page->column()->addWidget(fonts);
+    page->refresh();
     return page;
 }

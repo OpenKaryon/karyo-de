@@ -4,9 +4,11 @@
 #include "widgets.h"
 #include <QDir>
 #include <QFile>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPointer>
 #include <QProcess>
+#include <QSettings>
 #include <QStackedWidget>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -32,6 +34,20 @@ class SettingsWindowTest : public QObject
         auto *stack = window.findChild<QStackedWidget *>("settingsPages");
         return stack->currentWidget()->findChild<SettingsPage *>();
     }
+    static SettingRow *row(SettingsPage *page, const QString &title)
+    {
+        for (auto *candidate : page->findChildren<SettingRow *>())
+            if (candidate->property("settingTitle").toString() == title)
+                return candidate;
+        return nullptr;
+    }
+    static bool shows(SettingRow *row, const QString &text)
+    {
+        for (auto *label : row->findChildren<QLabel *>())
+            if (label->text() == text)
+                return true;
+        return false;
+    }
 private Q_SLOTS:
     void init()
     {
@@ -39,6 +55,8 @@ private Q_SLOTS:
         QVERIFY(m_root->isValid());
         qputenv("HOME", m_root->path().toUtf8());
         qputenv("XDG_CONFIG_HOME", m_root->filePath("config").toUtf8());
+        // QSettings reads the variable only once per process.
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, m_root->filePath("config"));
         qputenv("XDG_DATA_HOME", m_root->filePath("data").toUtf8());
         qputenv("PATH", m_root->filePath("bin").toUtf8() + ':' + m_path);
         for (const auto &name :
@@ -112,6 +130,43 @@ private Q_SLOTS:
         QTRY_VERIFY(oldNavigation.isNull());
         QCOMPARE(window.findChild<Ui::NavList *>("settingsNavigation")->currentIndex(), 3);
         QCOMPARE(current(window)->title(), QString("Personalization"));
+    }
+    void leavingSubpageThroughNavigationUpdatesItsSection_data()
+    {
+        QTest::addColumn<QList<int>>("route");
+        QTest::newRow("same section") << QList<int> { 3 };
+        QTest::newRow("through another section") << QList<int> { 0, 3 };
+    }
+    void leavingSubpageThroughNavigationUpdatesItsSection()
+    {
+        QFETCH(QList<int>, route);
+        SettingsWindow window;
+        window.resize(1280, 800);
+        window.show();
+        window.showSection("personalization");
+        auto *taskbar = row(current(window), "Taskbar");
+        QVERIFY(taskbar);
+        QVERIFY(shows(taskbar, "Centered"));
+        QTest::mouseClick(taskbar, Qt::LeftButton, Qt::NoModifier, QPoint(20, 20));
+        QCOMPARE(current(window)->title(), QString("Taskbar"));
+        auto *alignment = current(window)->findChild<Segmented *>();
+        QVERIFY(alignment);
+        alignment->setCurrentIndex(1);
+
+        auto *navigation = window.findChild<Ui::NavList *>("settingsNavigation");
+        auto *stack = window.findChild<QStackedWidget *>("settingsPages");
+        for (int index : route)
+        {
+            navigation->activated(index);
+            QCOMPARE(navigation->currentIndex(), index);
+            QCOMPARE(stack->currentIndex(), index);
+            QCOMPARE(stack->count(), 10);
+            QVERIFY(!window.findChild<QAbstractButton *>("settingsBack")->isEnabled());
+        }
+        QCOMPARE(current(window)->title(), QString("Personalization"));
+        taskbar = row(current(window), "Taskbar");
+        QVERIFY(taskbar);
+        QVERIFY(shows(taskbar, "Left"));
     }
     void searchFindsKeywordsAndEnterNavigates()
     {
