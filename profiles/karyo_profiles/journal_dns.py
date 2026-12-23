@@ -11,8 +11,15 @@ from .journal import JournalRetained
 from .journal_dns_record import seed,validate_dns
 from .journal_network import JournalNetwork,offline,receipt,recover_networks,restore_network
 from .logind import Sessions
-from .services import ResolverServices,UnitIdentity
+from .services import ResolverServices,ServiceRetained,UnitIdentity
 from .storage import trusted_directory
+
+
+class ServiceExited(ProcessLookupError,JournalRetained):
+    """An exit without captured stop intent never authorizes cleanup.
+
+    Session reconciliation still handles this as an ordinary missing process.
+    """
 
 
 def runtime_paths(files,role):
@@ -106,17 +113,23 @@ def restore_unit(files,role,unit,proof,removing):
     unit.executable=tuple(proof["exe"]);unit.attempted=True
     rows=unit.info()
     if removing and process_gone(proof["pid"],proof["start"]):
-        if rows["LoadState"]!="not-found" and (rows["Transient"]!="yes" or rows["InvocationID"]!=proof["invocation"]
-                or rows["MainPID"]!="0" or rows["ActiveState"] not in {"inactive","failed"}):
-            raise JournalRetained("Stopped DNS unit identity changed")
+        if (rows["ControlGroup"] or rows["MainPID"] != "0" or rows["ActiveState"] not in {"inactive", "failed"}
+                or rows["LoadState"] != "not-found" and (
+                    rows["Transient"] != "yes" or rows["InvocationID"] != proof["invocation"])):
+            raise JournalRetained("Stopped DNS unit identity changed or its cgroup remains")
         if any(os.path.lexists(p) for p in runtime_paths(files,role)):
             raise JournalRetained("A stopped DNS service retained runtime objects")
         unit.closed=True
         return
     try:
-        unit.pidfd=unit.process.open(proof["pid"])
-        if unit_receipt(files,role,unit)!=proof:
-            raise JournalRetained("Private DNS service receipt changed")
+        try:
+            unit.pidfd=unit.process.open(proof["pid"])
+            if unit_receipt(files,role,unit)!=proof:
+                raise JournalRetained("Private DNS service receipt changed")
+        except (FileNotFoundError,ProcessLookupError,ServiceRetained) as error:
+            if unit.pidfd is None or unit.process.exited(unit.pidfd) or process_gone(proof["pid"],proof["start"]):
+                raise ServiceExited("Private DNS service exited before its retirement was captured: "+unit.name) from error
+            raise
     except BaseException:
         if unit.pidfd is not None:unit.process.close(unit.pidfd);unit.pidfd=None
         raise
@@ -346,26 +359,104 @@ class JournalDNS:
         if self.files.fd is not None:os.close(self.files.fd);self.files.fd=None
 
 
+def _references(record,other):
+    source,account=record["source"],other["account"]
+    return source is not None and (source["uid"]==account["uid"] or source["name"]==account["name"])
+
+
+def _pending_policy(record):
+    return record.get("host_network_policy", {}).get("pending") is not None
+
+
+def retained_contexts(records,failed):
+    """Expand failed contexts over everything their recovery is coupled to.
+
+    Journaled source logins couple contexts in both directions. All host-network
+    policies share one bus reload, so retiring another policy would also apply
+    the unacknowledged policy mutation of a retained context.
+    """
+    held=set(failed)
+    while True:
+        rows=[r for r in records if r["token"] in held]
+        reload=any(_pending_policy(r) for r in rows)
+        coupled={r["token"] for r in records if r["token"] not in held and (
+            reload and "host_network_policy" in r
+            or any(_references(r,other) or _references(other,r) for other in rows))}
+        if not coupled:return held
+        held|=coupled
+
+
 def recover_profiles(journal,store,*,accounts=None,sessions=None,command=None,exclude=(),network_service_state_root=None):
+    """Retire offline contexts layer by layer, then report any retained one.
+
+    A JournalRetained failure stops its own and every coupled context for all
+    later layers; only unrelated contexts continue. Native resources, units and
+    receipts are named per context. Any other error still stops all recovery.
+    """
     accounts=LocalAccounts() if accounts is None else accounts
     sessions=Sessions() if sessions is None else sessions
-    records=[r for r in journal.snapshot()["profiles"] if r["token"] not in exclude]
+    excluded,held,failures=set(exclude),set(),[]
+    records=[r for r in journal.snapshot()["profiles"] if r["token"] not in excluded]
     if any("session" in r or "main_login" in r for r in records):
         raise JournalRetained("A captured session requires its own controller reconciliation")
+
+    def phase(recover, **options):
+        records = journal.snapshot()["profiles"]
+        tokens = {r["token"] for r in records}
+        if recover is recover_host_network_policies:
+            # A reload affects every policy. Resolve a pending change first,
+            # even if it comes last in the journal. Never apply another
+            # owner's unconfirmed change as a side effect of cleanup.
+            records.sort(key=_pending_policy, reverse=True)
+            pending = {r["token"] for r in records if _pending_policy(r)}
+            if len(pending) > 1 or pending & excluded:
+                affected = {r["token"] for r in records if "host_network_policy" in r}
+                if affected - excluded - held:
+                    held.update(retained_contexts(records, affected))
+                    failures.append(JournalRetained("Shared policy reload needs reconciliation"))
+        for record in records:
+            token = record["token"]
+            if token in excluded or token in held:
+                continue
+            try:
+                recover(journal, store, accounts=accounts, sessions=sessions, command=command,
+                        exclude=tokens - {token}, **options)
+            except JournalRetained as error:
+                # Check the journal again before touching another context.
+                # A failure may itself have left a policy change in progress.
+                current = journal.snapshot()["profiles"]
+                held.update(retained_contexts(current, held | {token}))
+                failures.append(error)
+            except Exception as error:
+                for failure in failures:
+                    error.add_note("Also retained: " + str(failure))
+                raise
+
     from .journal_chain import recover_chains
-    recover_chains(journal, store, accounts=accounts, sessions=sessions, command=command, exclude=exclude)
     from .optional_provider import recover_providers
     from .provider_state import STATE_ROOT
     from .journal_network_service import recover_network_services
     from .journal_host_bus import recover_host_buses
-    state_root = STATE_ROOT if network_service_state_root is None else network_service_state_root
-    recover_host_buses(journal,store,accounts=accounts,sessions=sessions,command=command,exclude=exclude)
     from .host_network_policy import recover_host_network_policies
-    recover_host_network_policies(journal,store,accounts=accounts,sessions=sessions,command=command,exclude=exclude)
-    recover_providers(journal, store, accounts=accounts, sessions=sessions, command=command, exclude=exclude,
-                      network_service_state_root=state_root)
-    recover_network_services(journal, store, accounts=accounts, sessions=sessions, command=command, exclude=exclude,
-                             state_root=state_root)
+    from .journal_forwarding import recover_forwarding
+    from .cold_network import recover_cold
+    state_root = STATE_ROOT if network_service_state_root is None else network_service_state_root
+    phase(recover_chains)
+    phase(recover_host_buses)
+    phase(recover_host_network_policies)
+    phase(recover_providers,network_service_state_root=state_root)
+    phase(recover_network_services,state_root=state_root)
+    phase(recover_dns)
+    phase(recover_forwarding)
+    phase(recover_cold)
+    phase(recover_networks)
+    if failures:
+        for failure in failures[1:]:
+            failures[0].add_note("Also retained: " + str(failure))
+        raise failures[0]
+
+
+def recover_dns(journal,store,*,accounts,sessions,command=None,exclude=()):
     records=[r for r in journal.snapshot()["profiles"] if r["token"] not in exclude]
     for record in records:
         # Session records can already have been removed before a controller
@@ -398,8 +489,3 @@ def recover_profiles(journal,store,*,accounts=None,sessions=None,command=None,ex
             finally:
                 if scope is not None:scope.release_handles()
                 if network.fd is not None:os.close(network.fd);network.fd=None
-    from .journal_forwarding import recover_forwarding
-    recover_forwarding(journal,store,accounts=accounts,sessions=sessions,command=command,exclude=exclude)
-    from .cold_network import recover_cold
-    recover_cold(journal,store,accounts=accounts,sessions=sessions,command=command,exclude=exclude)
-    recover_networks(journal,store,accounts=accounts,sessions=sessions,command=command,exclude=exclude)
