@@ -91,6 +91,17 @@ int main(int argc, char **argv)
     expect(QStringLiteral("abs(-3)"), 3);
     expect(QStringLiteral("(2+3"), 5);
     expect(QStringLiteral("−(−2)"), 2);
+    // What follows a parenthesized argument applies to the function's value.
+    expect(QStringLiteral("sin(30)²"), 0.25);
+    expect(QStringLiteral("sqrt(9)!"), 6);
+    expect(QStringLiteral("√(9)!"), 6);
+    expect(QStringLiteral("sin30²"), 0);
+    expect(QStringLiteral("50+(−10)%"), 45);
+    expect(QStringLiteral("eπ"), std::exp(1.0) * M_PI);
+    expect(QStringLiteral("sinπ"), 0, Calc::Angle::Radians);
+    expect(QStringLiteral("2 π"), 2 * M_PI);
+    expectError(QStringLiteral("1 000+1"));
+    expectError(QStringLiteral("1e5.5"));
     expectError(QString());
     expectError(QStringLiteral("1/0"));
     expectError(QStringLiteral("1+"));

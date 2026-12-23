@@ -20,6 +20,9 @@
 #include <QSettings>
 #include <QVBoxLayout>
 
+#include <cmath>
+#include <limits>
+
 namespace Ui = Karyo::Ui;
 
 namespace {
@@ -28,6 +31,7 @@ const QChar Minus(0x2212);
 const QChar Times(0x00d7);
 const QChar Divide(0x00f7);
 const QChar Squared(0x00b2);
+const QChar Cubed(0x00b3);
 const QChar Root(0x221a);
 const QChar PiSign(0x03c0);
 
@@ -37,10 +41,27 @@ QSettings calcSettings()
                      QStringLiteral("calculator"));
 }
 
+bool isNumberChar(QChar c)
+{
+    return c.isDigit() || c == QLatin1Char('.') || c == QLatin1Char(',');
+}
+
+bool isPostfix(QChar c)
+{
+    return c == QLatin1Char('!') || c == QLatin1Char('%') || c == Squared || c == Cubed;
+}
+
 bool isOperandChar(QChar c)
 {
-    return c.isDigit() || c.isLetter() || c == QLatin1Char('.') || c == QLatin1Char(',') || c == QLatin1Char('!')
-           || c == QLatin1Char('%') || c == Squared;
+    return isNumberChar(c) || c.isLetter() || isPostfix(c);
+}
+
+// The sign inside 1.5e−7 belongs to the number.
+bool isExponentSign(const QString &text, int i)
+{
+    return i >= 2 && i + 1 < text.size()
+           && (text.at(i) == Minus || text.at(i) == QLatin1Char('-') || text.at(i) == QLatin1Char('+'))
+           && text.at(i - 1).toLower() == QLatin1Char('e') && isNumberChar(text.at(i - 2)) && text.at(i + 1).isDigit();
 }
 
 // A number or a constant needs no parentheses around it.
@@ -77,9 +98,9 @@ QString parenthesize(const QString &text)
 
 } // namespace
 
-void History::add(const QString &expression, const QString &result)
+void History::add(const QString &expression, const QString &result, double value)
 {
-    m_entries.prepend({expression, result});
+    m_entries.prepend({expression, result, value});
     if (m_entries.size() > 200)
         m_entries.removeLast();
     Q_EMIT changed();
@@ -342,12 +363,10 @@ void CalcPage::insert(const QString &text)
     if (m_evaluated) {
         // An operator goes on with the result; anything else starts anew.
         static const QString continuing = QStringLiteral("+−×÷^%!²");
-        if (!continuing.contains(text.at(0))) {
-            m_edit->clear();
-            m_previous->clear();
-        }
-        m_evaluated = false;
-        m_edit->end(false);
+        if (continuing.contains(text.at(0)))
+            continueResult(text.at(0));
+        else
+            startAnew();
     }
     m_edit->insert(text);
     focusDisplay();
@@ -359,9 +378,13 @@ int CalcPage::operandStart(const QString &text) const
     int i = int(text.size());
     if (i == 0)
         return -1;
-    if (text.endsWith(QLatin1Char(')'))) {
+    // (1+2)² and (5)! end in a group as well.
+    int last = i - 1;
+    while (last >= 0 && isPostfix(text.at(last)))
+        --last;
+    if (last >= 0 && text.at(last) == QLatin1Char(')')) {
         int depth = 0;
-        for (--i; i >= 0; --i) {
+        for (i = last; i >= 0; --i) {
             if (text.at(i) == QLatin1Char(')'))
                 ++depth;
             else if (text.at(i) == QLatin1Char('(') && --depth == 0)
@@ -370,7 +393,7 @@ int CalcPage::operandStart(const QString &text) const
         if (i < 0)
             return -1;
     } else {
-        while (i > 0 && isOperandChar(text.at(i - 1)))
+        while (i > 0 && (isOperandChar(text.at(i - 1)) || isExponentSign(text, i - 1)))
             --i;
         if (i == text.size())
             return -1;
@@ -384,38 +407,75 @@ int CalcPage::operandStart(const QString &text) const
 void CalcPage::wrapOperand(Wrap wrap)
 {
     const QString text = m_edit->text();
-    const int start = m_evaluated ? 0 : operandStart(text);
+    int start = m_evaluated ? 0 : operandStart(text);
     if (start < 0)
         return;
+    if (start == 1 && text.at(0) == Minus)
+        start = 0;  // the sign ± gave a lone operand is part of it
     const QString head = text.left(start);
     const QString operand = text.mid(start);
     const QString p = parenthesize(operand);
     QString replaced;
+    int shift = p.size() > operand.size() ? 1 : 0;  // how far the operand's text moves
     switch (wrap) {
     case Wrap::Reciprocal:
         replaced = QStringLiteral("(1") + Divide + p + QLatin1Char(')');
+        shift += 3;
         break;
     case Wrap::Square:
         replaced = p + Squared;
         break;
     case Wrap::Root:
         replaced = Root + p;
+        shift += 1;
         break;
-    case Wrap::Negate:
-        if (operand.startsWith(QStringLiteral("(") + Minus) && isWrapped(operand))
-            replaced = operand.mid(2, operand.size() - 3);
-        else if (start == 0 && operand.startsWith(Minus) && isPlain(operand.mid(1)))
-            replaced = operand.mid(1);
-        else if (start == 0 && isPlain(operand))
-            replaced = Minus + operand;
-        else
-            replaced = QStringLiteral("(") + Minus + operand + QLatin1Char(')');
+    case Wrap::Negate: {
+        // The sign goes inside a percentage: 50+(−10)% still takes 10% of 50.
+        const QString percent = operand.endsWith(QLatin1Char('%')) ? QStringLiteral("%") : QString();
+        const QString body = operand.chopped(percent.size());
+        // Only a single operand loses its parentheses: (−2+3) is not −(2+3).
+        if (body.startsWith(QStringLiteral("(") + Minus) && isWrapped(body)
+            && operandStart(body.mid(2, body.size() - 3)) == 0) {
+            replaced = body.mid(2, body.size() - 3) + percent;
+            shift = -2;
+        } else if (start == 0 && body.startsWith(Minus) && operandStart(body.mid(1)) == 0) {
+            replaced = body.mid(1) + percent;
+            shift = -1;
+        } else if (start == 0 && isPlain(body)) {
+            replaced = Minus + body + percent;
+            shift = 1;
+        } else {
+            replaced = QStringLiteral("(") + Minus + body + QLatin1Char(')') + percent;
+            shift = 2;
+        }
         break;
     }
+    }
+    if (!m_carry.isEmpty() && m_carryAt >= start)
+        m_carryAt += shift;
     m_edit->setText(head + replaced);
     m_evaluated = false;
     focusDisplay();
     updatePreview();
+}
+
+// The expression's value, with the unrounded result in place of its digits as
+// long as they are untouched.
+Calc::Result CalcPage::calculate()
+{
+    QString text = m_edit->text();
+    const int length = int(m_carry.size());
+    if (!length || m_carryAt < 0 || m_carryAt + length > text.size()) {
+        m_carry.clear();
+        return Calc::evaluate(text, m_angle, m_ans);
+    }
+    const QChar next = text.size() > m_carryAt + length ? text.at(m_carryAt + length) : QChar();
+    if (text.mid(m_carryAt, length) == m_carry && !isNumberChar(next)
+        && next.toLower() != QLatin1Char('e'))
+        text.replace(m_carryAt, length, QString::number(m_carryValue, 'g', 17));
+    else
+        m_carry.clear();
+    return Calc::evaluate(text, m_angle, m_ans);
 }
 
 void CalcPage::evaluate()
@@ -423,29 +483,59 @@ void CalcPage::evaluate()
     const QString expression = m_edit->text().trimmed();
     if (expression.isEmpty())
         return;
-    const Calc::Result result = Calc::evaluate(expression, m_angle, m_ans);
+    const Calc::Result result = calculate();
     if (!result.ok) {
         m_preview->setText(result.error);
         return;
     }
     const QString shown = Calc::format(result.value);
     if (shown != expression) {
-        m_history->add(expression, shown);
+        m_history->add(expression, shown, result.value);
         m_previous->setText(expression + QStringLiteral(" ="));
     }
+    showResult(shown, result.value);
+}
+
+void CalcPage::showResult(const QString &shown, double value)
+{
     m_edit->setText(shown);
-    m_ans = result.value;
+    m_ans = value;
     m_evaluated = true;
+    m_carryAt = shown.startsWith(Minus) ? 1 : 0;
+    m_carry = shown.mid(m_carryAt);
+    m_carryValue = std::abs(value);
+    // Binary noise is not worth keeping: 0.1+0.2 goes on as 0.3.
+    const double noise = 4 * std::numeric_limits<double>::epsilon() * m_carryValue;
+    if (std::abs(Calc::evaluate(m_carry).value - m_carryValue) <= noise)
+        m_carry.clear();
     m_preview->clear();
     fitFont();
     focusDisplay();
 }
 
-void CalcPage::clearAll()
+void CalcPage::continueResult(QChar next)
+{
+    // The whole result is the operand: −4 goes on as (−4)^2, not −4^2.
+    const QString text = m_edit->text();
+    if (text.startsWith(Minus) && (next == QLatin1Char('^') || (isPostfix(next) && next != QLatin1Char('%')))) {
+        m_edit->setText(QLatin1Char('(') + text + QLatin1Char(')'));
+        ++m_carryAt;
+    }
+    m_edit->end(false);
+    m_evaluated = false;
+}
+
+void CalcPage::startAnew()
 {
     m_edit->clear();
     m_previous->clear();
+    m_carry.clear();
     m_evaluated = false;
+}
+
+void CalcPage::clearAll()
+{
+    startAnew();
     updatePreview();
     focusDisplay();
 }
@@ -477,13 +567,8 @@ void CalcPage::backspace()
 void CalcPage::recall(int index)
 {
     const History::Entry entry = m_history->entries().value(index);
-    m_edit->setText(entry.result);
     m_previous->setText(entry.expression + QStringLiteral(" ="));
-    m_ans = Calc::evaluate(entry.result).value;
-    m_evaluated = true;
-    m_preview->clear();
-    fitFont();
-    focusDisplay();
+    showResult(entry.result, entry.value);
 }
 
 void CalcPage::setAngle(Calc::Angle angle)
@@ -500,12 +585,12 @@ void CalcPage::updatePreview()
 {
     fitFont();
     const QString text = m_edit->text().trimmed();
+    const Calc::Result result = calculate();
     if (m_evaluated || text.isEmpty()) {
         m_preview->clear();
         return;
     }
     // Only a result that says something new; nothing for "1+" half typed.
-    const Calc::Result result = Calc::evaluate(text, m_angle, m_ans);
     const QString shown = result.ok ? Calc::format(result.value) : QString();
     m_preview->setText(result.ok && shown != text ? QStringLiteral("= ") + shown : QString());
 }
@@ -536,14 +621,10 @@ bool CalcPage::eventFilter(QObject *watched, QEvent *event)
         const QString typed = key->text();
         if (m_evaluated && !typed.isEmpty() && !(key->modifiers() & Qt::ControlModifier)) {
             const QChar c = typed.at(0);
-            if (c.isDigit() || c.isLetter() || c == QLatin1Char('.') || c == QLatin1Char('(') || c == Root
-                || c == PiSign) {
-                m_edit->clear();
-                m_previous->clear();
-            } else {
-                m_edit->end(false);
-            }
-            m_evaluated = false;
+            if (isNumberChar(c) || c.isLetter() || c == QLatin1Char('(') || c == Root || c == PiSign)
+                startAnew();
+            else
+                continueResult(c);
         }
     } else if (watched == m_edit && event->type() == QEvent::Resize) {
         fitFont();

@@ -213,13 +213,20 @@ private:
         }
         if (c == QChar(0x221a)) {
             ++m_pos;
-            bool ignored = false;
-            return std::sqrt(postfix(&ignored));
+            return std::sqrt(argument());
         }
         if (c.isLetter())
             return identifier();
         fail();
         return 0;
+    }
+
+    // A parenthesized expression, or the next operand (sin30). What follows the
+    // parentheses applies to the function's value: sin(30)² is sin(30)^2.
+    double argument()
+    {
+        bool ignored = false;
+        return peek() == QLatin1Char('(') ? primary() : postfix(&ignored);
     }
 
     double number()
@@ -257,7 +264,9 @@ private:
         }
         bool ok = false;
         const double value = digits.toDouble(&ok);
-        if (!ok)
+        // Two numbers in a row, as in 1 000 or 1e5.5, are not a product.
+        const QChar next = peek();
+        if (!ok || next.isDigit() || next == QLatin1Char('.') || next == QLatin1Char(','))
             fail();
         return value;
     }
@@ -265,7 +274,8 @@ private:
     double identifier()
     {
         QString name;
-        while (m_pos < m_text.size() && m_text.at(m_pos).isLetter())
+        // π is a letter too, but always its own operand: eπ, sinπ.
+        while (m_pos < m_text.size() && m_text.at(m_pos).isLetter() && m_text.at(m_pos) != QChar(0x03c0))
             name += m_text.at(m_pos++).toLower();
         if (name == QLatin1String("pi"))
             return Pi;
@@ -283,9 +293,7 @@ private:
             fail();
             return 0;
         }
-        // The argument: a parenthesized expression, or the next operand (sin30).
-        bool ignored = false;
-        const double x = postfix(&ignored);
+        const double x = argument();
         const bool degrees = m_angle == Angle::Degrees;
         const double toRadians = degrees ? Pi / 180 : 1;
         auto tidy = [](double value) { return std::abs(value) < 1e-12 ? 0.0 : value; };

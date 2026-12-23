@@ -23,9 +23,10 @@ public:
     {
         QString expression;
         QString result;
+        double value = 0;  // unrounded
     };
     using QObject::QObject;
-    void add(const QString &expression, const QString &result);
+    void add(const QString &expression, const QString &result, double value);
     void clear();
     const QList<Entry> &entries() const { return m_entries; }
 
@@ -54,7 +55,11 @@ private:
     void insert(const QString &text);
     void wrapOperand(Wrap wrap);
     int operandStart(const QString &text) const;
+    Calc::Result calculate();
     void evaluate();
+    void showResult(const QString &shown, double value);
+    void continueResult(QChar next);
+    void startAnew();
     void clearAll();
     void clearEntry();
     void backspace();
@@ -75,4 +80,9 @@ private:
     Calc::Angle m_angle = Calc::Angle::Degrees;
     double m_ans = 0;
     bool m_evaluated = false;
+    // The last result where the expression goes on with it: its digits as
+    // shown, without the sign, their position and the magnitude they round.
+    QString m_carry;
+    int m_carryAt = 0;
+    double m_carryValue = 0;
 };
