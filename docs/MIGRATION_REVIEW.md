@@ -6,12 +6,8 @@
 > NetworkManager and registered desktop workers.
 
 
-User-approved overnight work: migrate the remaining prototype capabilities into
-the independent DE, test Debian and Ubuntu, make local reviewable commits and
-**do not push**. Forge stays under its separate maintainer. Baselines before this
-work are DE 8ef17c0 and Builder a343953. The donor is read-only during extraction.
-The long-running task remains active until its remaining scope is implemented
-and verified; this checklist must not be read as a completion claim.
+This archive tracks the migration of prototype capabilities to the independent
+desktop and the checks performed on Debian and Ubuntu.
 
 ## Current review map
 
@@ -176,17 +172,10 @@ Debian 13 and Ubuntu 26.04 environments; do not reuse binaries across native
 bases. Use real VM sessions for desktop/PAM/portal behavior. Hardware-dependent
 results must state whether they used virtual devices, fixtures or actual hardware.
 
-Local ignored Builder output out/migration contains native build/test logs and
-separate package records. out/debian-vm-qa retains the previous clean Debian VM.
-A separately provisioned Ubuntu VM under out/ubuntu-vm-qa passed real login,
+A separately provisioned Ubuntu VM passed real login,
 lock/sleep, polkit/tray/portals, native app checks, upgrade/removal and Xfce
-coexistence. Builder docs/VALIDATION-UBUNTU-VM.md records exact scope and limits.
+coexistence. Builder `docs/VALIDATION_UBUNTU_VM.md` records exact scope and limits.
 No credential, personal profile, private endpoint or machine image belongs in Git.
-
-Before morning review, list exact commits, verified source revisions, actual
-commands/results, package hashes and remaining limitations. Local commit trailers
-must contain Co-Authored-By: Codex <noreply@openai.com> exactly once. Do not push
-these commits or include another agent's modifications.
 
 ## Local review checkpoint after Files
 
@@ -225,9 +214,7 @@ Installed native apps and their regressions do not establish physical camera,
 microphone, audible playback, Bluetooth, Wi-Fi hardware or multi-GPU acceptance.
 The test VM has no audio device; actual PCM decoding is independently verified.
 The stock compositor still lacks the window-snapshot and keyboard-control
-extensions, whose separate package/acceptance work remains in this goal.
-
-No commits have been pushed during this goal. All remaining scope stays active.
+extensions, which require separate packaging and acceptance checks.
 
 
 ## Settings and software-management checkpoint
@@ -262,10 +249,8 @@ retains APT, per-user Flatpak and conda behavior with bounded queries, visible
 errors, APT serialization and safely quoted environment scripts. The optional
 catalog retains 58 reviewed public package descriptions and no private endpoints.
 
-All local commit trailers and substantive body paragraphs were audited through
-DE 4d75dab and Builder c356323 (50 and 15 local commits respectively). Nothing
-has been pushed. The compositor, greeter, profile/system integration and Plex
-packaging/acceptance work remain part of the active goal.
+At this checkpoint the compositor, greeter, profile integration and Plex
+packaging still required acceptance checks.
 
 
 ## Complete application source checkpoint
@@ -286,12 +271,12 @@ reproduced the bug on both bases before the fix. Archive now retains password
 retry for these encrypted decoder failures and all 32 backend Qt cases pass
 as root and UID 65534; damaged unencrypted ZIP does not request a password.
 
-This checkpoint closes source-level application migration, not the whole goal.
+This checkpoint covers source-level application migration.
 The new App Center runtime and latest Settings/Archive revisions still need a
 verified native package wave and real VM acceptance. Greeter, optional compositor
 extensions, profile/system integrations, actual Plex font packaging and existing-
 window Files activation remain separate integration gates. Physical device
-acceptance cannot be inferred from these virtual machines. No commits are pushed.
+acceptance cannot be inferred from these virtual machines.
 
 
 ## Font and greetd preparation
@@ -466,7 +451,7 @@ hashes, installation and dpkg integrity. Installed /usr/bin/karyo-photos menu
 Show in Files raised the already-open target folder and selected photo.png on
 both native VMware sessions without another Files window. The same Files PIDs
 survived package installation. Original LightDM remained active after ending
-fixture sessions. Builder docs/VALIDATION-FILEMANAGER-ACTIVATION.md retains exact
+fixture sessions. Builder `docs/VALIDATION_FILEMANAGER_ACTIVATION.md` retains exact
 hashes and before/after evidence. This closes the source-and-installed activation
 gate; optional profile/PAM/network helpers and other compositor patches remain.
 
