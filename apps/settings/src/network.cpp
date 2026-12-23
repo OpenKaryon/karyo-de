@@ -57,7 +57,14 @@ public:
                     { QStringLiteral("radio"), QStringLiteral("wifi"),
                         on ? QStringLiteral("on") : QStringLiteral("off") },
                     [this](const QString &) { finishChange({ }); },
-                    [this](const QString &error) { finishChange(error); });
+                    [this, on](const QString &error)
+                    {
+                        // The following refresh may be unable to read the real state.
+                        const QSignalBlocker block(m_wifiToggle);
+                        m_wifiToggle->setChecked(!on);
+                        m_wifi->setValue(on ? tr("Off") : tr("On"));
+                        finishChange(error);
+                    });
             });
         m_wifi->hide();
         column()->addWidget(m_wifi);
@@ -83,6 +90,12 @@ public:
         if (m_connecting)
             return;
         ++m_generation;
+        if (m_queryError)
+        {
+            m_queryError = false;
+            m_wifiStatus->clear();
+            m_wifiStatus->hide();
+        }
         if (m_physical) m_physical->refresh();
         readStatus();
         readConnections();
@@ -90,7 +103,7 @@ public:
 
 private:
     void query(const QStringList &args, const std::function<void(const QString &)> &done,
-        const std::function<void(const QString &)> &failed = { })
+        const std::function<void()> &failed = { })
     {
         const auto generation = m_generation;
         runCommand(
@@ -105,13 +118,16 @@ private:
                 if (generation != m_generation || m_connecting)
                     return;
                 if (failed)
-                {
-                    failed(error);
-                    return;
-                }
-                m_wifiStatus->setText(error);
-                m_wifiStatus->show();
+                    failed();
+                showMessage(error, true);
             });
+    }
+    // Query errors last until the next refresh; command results outlive it.
+    void showMessage(const QString &message, bool queryError = false)
+    {
+        m_queryError = queryError;
+        m_wifiStatus->setText(message);
+        m_wifiStatus->show();
     }
     void beginChange(const QString &message)
     {
@@ -120,17 +136,22 @@ private:
         m_wifiToggle->setEnabled(false);
         m_networkControls->setEnabled(false);
         m_connectionControls->setEnabled(false);
-        m_wifiStatus->setText(message);
-        m_wifiStatus->show();
+        showMessage(message);
     }
     void finishChange(const QString &error)
     {
         m_connecting = false;
         m_networkControls->setEnabled(true);
         m_connectionControls->setEnabled(true);
-        m_wifiStatus->setText(error.isEmpty() ? tr("Connection updated") : error);
-        m_wifiStatus->show();
+        showMessage(error.isEmpty() ? tr("Connection updated") : error);
         refresh();
+    }
+    void hideWifi()
+    {
+        m_wifi->hide();
+        m_networksHeading->hide();
+        m_wifiToggle->setEnabled(false);
+        clear(m_networks);
     }
     void readWifiPresence()
     {
@@ -138,15 +159,17 @@ private:
             { QStringLiteral("-t"), QStringLiteral("-f"), QStringLiteral("TYPE"), QStringLiteral("device") },
             [this](const QString &out)
             {
-                const bool wifi = out.split(QLatin1Char('\n')).contains(QStringLiteral("wifi"));
-                m_wifi->setVisible(wifi);
-                m_networksHeading->setVisible(wifi);
+                if (!out.split(QLatin1Char('\n')).contains(QStringLiteral("wifi")))
+                {
+                    hideWifi();
+                    return;
+                }
+                m_wifi->show();
+                m_networksHeading->show();
                 clear(m_networks);
-                if (wifi)
-                    readWifi();
-                else
-                    m_wifiToggle->setEnabled(false);
-            });
+                readWifi();
+            },
+            [this] { hideWifi(); });
     }
 
     void showStatus(const NetworkDetails::Connection &info)
@@ -178,12 +201,7 @@ private:
                 auto info = NetworkDetails::fromNmcli(out, system.device);
                 showStatus(info.valid() ? info : system);
             },
-            [this](const QString &error)
-            {
-                showStatus(NetworkDetails::systemConnection());
-                m_wifiStatus->setText(error);
-                m_wifiStatus->show();
-            });
+            [this] { showStatus(NetworkDetails::systemConnection()); });
     }
 
     void readConnections()
@@ -229,6 +247,12 @@ private:
                     m_connections->addWidget(row);
                 }
                 readWifiPresence();
+            },
+            [this]
+            {
+                clear(m_connections);
+                m_savedWifi.clear();
+                hideWifi();
             });
     }
 
@@ -241,28 +265,40 @@ private:
                 if (state != QLatin1String("enabled") && state != QLatin1String("disabled"))
                 {
                     m_wifiToggle->setEnabled(false);
-                    m_wifiStatus->setText(tr("NetworkManager returned an invalid Wi-Fi state."));
-                    m_wifiStatus->show();
+                    showMessage(tr("NetworkManager returned an invalid Wi-Fi state."), true);
                     return;
                 }
                 const QSignalBlocker block(m_wifiToggle);
                 m_wifiToggle->setChecked(state == QLatin1String("enabled"));
                 m_wifiToggle->setEnabled(true);
                 m_wifi->setValue(m_wifiToggle->isChecked() ? tr("On") : tr("Off"));
-            });
+            },
+            [this] { m_wifiToggle->setEnabled(false); });
         query({ QStringLiteral("-t"), QStringLiteral("-f"),
                   QStringLiteral("IN-USE,SSID,SIGNAL,SECURITY,DEVICE,DBUS-PATH"), QStringLiteral("device"),
                   QStringLiteral("wifi"), QStringLiteral("list") },
             [this](const QString &out)
             {
                 clear(m_networks);
+                // One row per SSID: the access point in use, otherwise the first listed.
                 QStringList seen;
+                QList<QStringList> points;
                 for (const QString &line : out.split(QLatin1Char('\n'), Qt::SkipEmptyParts))
                 {
                     const QStringList f = splitTerse(line);
-                    if (f.size() < 6 || f.at(1).isEmpty() || seen.contains(f.at(1)))
+                    if (f.size() < 6 || f.at(1).isEmpty())
                         continue;
-                    seen.append(f.at(1));
+                    const auto known = seen.indexOf(f.at(1));
+                    if (known < 0)
+                    {
+                        seen.append(f.at(1));
+                        points.append(f);
+                    }
+                    else if (f.at(0) == QLatin1String("*"))
+                        points[known] = f;
+                }
+                for (const QStringList &f : std::as_const(points))
+                {
                     const bool inUse = f.at(0) == QLatin1String("*");
                     const bool secured = !f.at(3).isEmpty() && f.at(3) != QLatin1String("--");
                     auto *row = new SettingRow(QStringLiteral("wifi"), f.at(1),
@@ -302,9 +338,7 @@ private:
         const auto security = Ui::wifiSecurity(point.at(3));
         if (security == Ui::WifiSecurity::Unsupported)
         {
-            m_wifiStatus->setText(
-                tr("This network requires additional authentication. Use the connection editor."));
-            m_wifiStatus->show();
+            showMessage(tr("This network requires additional authentication. Use the connection editor."));
             return;
         }
         QString password;
@@ -369,6 +403,7 @@ private:
     QMap<QString, QString> m_savedWifi;
     QLabel *m_wifiStatus = nullptr;
     bool m_connecting = false;
+    bool m_queryError = false;
 };
 
 } // namespace

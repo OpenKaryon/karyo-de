@@ -152,6 +152,65 @@ private Q_SLOTS:
         QTRY_VERIFY(page->findChild<QLabel *>("networkStatus")->text().contains("unavailable"));
         QVERIFY(!page->findChild<ToggleSwitch *>("wifiPower")->isEnabled());
     }
+    void failedRefreshRemovesStaleControlsUntilRecovery()
+    {
+        std::unique_ptr<SettingsPage> page(createNetworkPage(nullptr));
+        auto *power = page->findChild<ToggleSwitch *>("wifiPower");
+        auto *status = page->findChild<QLabel *>("networkStatus");
+        QTRY_VERIFY(power->isEnabled());
+        QTRY_VERIFY(button(page.get(), "Guest"));
+        put(m_root->filePath("offline"), "yes");
+        page->refresh();
+        QTRY_VERIFY(!button(page.get(), "Office:East"));
+        QVERIFY(!button(page.get(), "Guest"));
+        QVERIFY(!power->isEnabled());
+        QVERIFY(power->parentWidget()->isHidden());
+        QVERIFY(status->text().contains("unavailable"));
+        QVERIFY(QFile::remove(m_root->filePath("offline")));
+        page->refresh();
+        QTRY_VERIFY(power->isEnabled());
+        QTRY_VERIFY(button(page.get(), "Guest"));
+        QVERIFY(!power->parentWidget()->isHidden());
+        QVERIFY(status->isHidden());
+    }
+    void radioFailureRestoresSwitchWhenStateCannotBeRead()
+    {
+        std::unique_ptr<SettingsPage> page(createNetworkPage(nullptr));
+        auto *power = page->findChild<ToggleSwitch *>("wifiPower");
+        QTRY_VERIFY(power->isEnabled());
+        put(m_root->filePath("deny"), "yes");
+        QVERIFY(QFile::remove(m_root->filePath("radio"))); // Makes the state query fail.
+        power->click();
+        QVERIFY(!power->isChecked());
+        QTRY_VERIFY(page->findChild<QLabel *>("networkStatus")->text().contains("FileNotFoundError"));
+        QVERIFY(!power->isEnabled());
+        QVERIFY(power->isChecked());
+    }
+    void accessPointInUseWinsOverStrongerDuplicate()
+    {
+        const QString fixture = m_root->filePath("bin/nmcli");
+        QFile source(fixture);
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        QByteArray script = source.readAll();
+        source.close();
+        const QByteArray guest = "    print(r\":Guest:55:";
+        QCOMPARE(script.count(guest), 1);
+        script.replace(guest,
+            "    print(\":Mesh:90:WPA2:wlan0:/ap/3\")\n"
+            "    print(\"*:Mesh:40:WPA2:wlan0:/ap/4\")\n" + guest);
+        put(fixture, script);
+        std::unique_ptr<SettingsPage> page(createNetworkPage(nullptr));
+        QTRY_VERIFY(button(page.get(), "Guest"));
+        QVERIFY(!button(page.get(), "Mesh"));
+        QStringList labels;
+        for (auto *row : page->findChildren<SettingRow *>())
+            if (row->property("settingTitle").toString() == "Mesh")
+                for (auto *label : row->findChildren<QLabel *>())
+                    labels.append(label->text());
+        QCOMPARE(labels.count("Mesh"), 1);
+        QVERIFY(labels.contains("Connected"));
+        QVERIFY(labels.contains(QStringLiteral("Signal 40% · Secured")));
+    }
 };
 QTEST_MAIN(NetworkTest)
 #include "networktest.moc"
