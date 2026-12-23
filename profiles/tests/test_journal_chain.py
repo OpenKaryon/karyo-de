@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from contextlib import nullcontext
 import copy
-from dataclasses import replace
+from dataclasses import asdict, replace
 import os
 import unittest
+from unittest.mock import Mock, patch
 
 from test_journal import JournalFixture, SOURCE, WORK
-from karyo_profiles.journal import JournalRetained
-from karyo_profiles.journal_chain import validate_chain
+from karyo_profiles.journal import JournalRetained, validate_record
+from karyo_profiles.journal_chain import JournalChainNetwork, recover_chains, validate_chain
 from karyo_profiles.journal_network import restore_network
 
 
@@ -76,8 +78,190 @@ class RecordTest(unittest.TestCase):
                 validate_chain(dict(pending=pending, proof=proof), NETWORK)
 
 
+class MemoryJournal:
+    """Validate and compare every transition without root-owned storage."""
+
+    def __init__(self):
+        source = dict(id=SOURCE.id, name=SOURCE.name, uid=SOURCE.uid, vt=SOURCE.vt)
+        self.current = dict(token='ab' * 16, account=asdict(WORK), source=source,
+                            pending=None, network=copy.deepcopy(NETWORK))
+        self.guard = Mock()
+
+    def snapshot(self):
+        return {'profiles': [copy.deepcopy(self.current)]}
+
+    def record(self, token):
+        return self.snapshot()['profiles'][0]
+
+    def change(self, expected, replacement):
+        if expected != self.current:
+            raise JournalRetained('Changed record')
+        validate_record(replacement)
+        self.current = copy.deepcopy(replacement)
+
+
+def prepare(journal, token):
+    network = Mock(started=False, uncertain=False, domains={}, fd=None)
+    network.spec.token = token
+    network.store._locked = True
+    network.store.settings.return_value.vpn_chain = 'policy'
+    network.attach.return_value = Mock(), object()
+    return JournalChainNetwork(journal, network)
+
+
+def attach(lease, **proof):
+    with (patch('karyo_profiles.journal_chain.receipt', return_value=NETWORK),
+          patch('karyo_profiles.journal_chain._proof', **(proof or dict(return_value=PROOF)))):
+        return lease.attach('policy', Mock(), ())
+
+
+def recover(journal, network):
+    store = Mock()
+    store.locked.side_effect = lambda: nullcontext(store)
+    with (patch('karyo_profiles.journal_chain.ChainUplink', return_value=network),
+          patch('karyo_profiles.journal_chain._restore_closed') as restore,
+          patch('karyo_profiles.journal_chain.offline')):
+        recover_chains(journal, store, accounts=Mock(), sessions=Mock())
+    return restore
+
+
+class AttachTest(unittest.TestCase):
+    def setUp(self):
+        self.journal = MemoryJournal()
+        self.before = self.journal.record(None)
+        self.lease = prepare(self.journal, self.before['token'])
+        self.network = self.lease.network
+        self.owner = self.network.attach.return_value[0]
+
+    def assert_layer(self, pending, proof):
+        self.assertEqual(self.journal.current, dict(self.before, vpn_chain=dict(pending=pending, proof=proof)))
+
+    def test_intent_precedes_creation_and_proof_precedes_dns(self):
+        result = self.network.attach.return_value
+
+        def create(*args, **kwargs):
+            self.assert_layer('create', None)
+            return result
+
+        self.network.attach.side_effect = create
+        self.owner.application_dns.side_effect = lambda: self.assert_layer(None, PROOF)
+        self.assertEqual(attach(self.lease), result)
+        self.owner.application_dns.assert_called_once_with()
+        self.network.retire.assert_not_called()
+
+    def test_failed_dns_is_recoverable_even_if_retirement_or_removal_fails(self):
+        self.owner.application_dns.side_effect = RuntimeError('DNS failed')
+        self.network.retire.side_effect = RuntimeError('Retirement failed')
+        with self.assertRaises(RuntimeError):
+            attach(self.lease)
+        self.network.retire.assert_called_once_with()
+        self.assert_layer(None, PROOF)
+        with self.assertRaises(JournalRetained):
+            attach(self.lease)
+        self.network.attach.assert_called_once()
+
+        restored = Mock(domains={}, fd=None)
+        restored.detach.side_effect = [RuntimeError('Busy'), None]
+        with self.assertRaisesRegex(RuntimeError, 'Busy'):
+            recover(self.journal, restored)
+        self.assert_layer('remove', PROOF)
+        restore = recover(self.journal, restored)
+        restore.assert_called_once()
+        self.assertEqual(self.journal.current, self.before)
+
+    def test_uncertain_creation_is_retained_without_proof(self):
+        def interrupted(*args, **kwargs):
+            self.network.uncertain = True
+            raise RuntimeError('Interrupted')
+
+        self.network.attach.side_effect = interrupted
+        with self.assertRaisesRegex(RuntimeError, 'Interrupted'):
+            attach(self.lease)
+        self.assert_layer('create', None)
+        self.owner.application_dns.assert_not_called()
+        restored = Mock()
+        with self.assertRaises(JournalRetained):
+            recover(self.journal, restored)
+        restored.detach.assert_not_called()
+        self.assert_layer('create', None)
+
+    def test_uncaptured_or_unpublished_proof_is_retained(self):
+        change = self.journal.change
+
+        def unpublished(expected, replacement):
+            if replacement['vpn_chain']['proof'] is not None:
+                raise OSError('Not published')
+            change(expected, replacement)
+
+        for proof, publish in ((dict(side_effect=OSError('Not captured')), change),
+                               (dict(return_value=PROOF), unpublished)):
+            with self.subTest(proof=proof):
+                self.journal.current = copy.deepcopy(self.before)
+                self.network.retire.reset_mock()
+                with patch.object(self.journal, 'change', publish), self.assertRaises(OSError):
+                    attach(self.lease, **proof)
+                self.assert_layer('create', None)
+                self.network.retire.assert_called_once_with()
+                self.owner.application_dns.assert_not_called()
+
+    def test_proof_survives_lost_acknowledgement_after_publication(self):
+        change = self.journal.change
+
+        def published(expected, replacement):
+            change(expected, replacement)
+            if replacement['vpn_chain']['proof'] is not None:
+                raise OSError('Interrupted after publication')
+
+        with patch.object(self.journal, 'change', published), self.assertRaises(OSError):
+            attach(self.lease)
+        self.assert_layer(None, PROOF)
+        self.network.retire.assert_called_once_with()
+        self.owner.application_dns.assert_not_called()
+        recover(self.journal, Mock(domains={}, fd=None))
+        self.assertEqual(self.journal.current, self.before)
+
+    def test_started_network_keeps_intent_even_without_domains(self):
+        self.network.started = True
+        self.network.attach.side_effect = ValueError('Already used')
+        with self.assertRaisesRegex(ValueError, 'Already used'):
+            attach(self.lease)
+        self.assert_layer('create', None)
+
+    def test_refusal_before_mutation_withdraws_only_the_unused_intent(self):
+        self.network.attach.side_effect = ValueError('Overlap')
+        with self.assertRaisesRegex(ValueError, 'Overlap'):
+            attach(self.lease)
+        self.assertEqual(self.journal.current, self.before)
+        self.network.domains['outer'] = Mock()
+        with self.assertRaisesRegex(ValueError, 'Overlap'):
+            attach(self.lease)
+        self.assert_layer('create', None)
+
+
 @unittest.skipUnless(os.geteuid() == 0, 'root-owned host resource journal')
 class JournalChainTest(JournalFixture, unittest.TestCase):
+    def test_failed_dns_recovers_after_reopen_and_allows_a_fresh_attach(self):
+        def begin():
+            token = self.journal.begin(WORK, SOURCE)
+            before = self.journal.record(token)
+            self.journal.change(before, dict(before, pending=None, network=NETWORK))
+            return prepare(self.journal, token)
+
+        lease = begin()
+        lease.network.attach.return_value[0].application_dns.side_effect = RuntimeError('DNS failed')
+        with self.assertRaisesRegex(RuntimeError, 'DNS failed'):
+            attach(lease)
+        self.reopen()
+        self.assertEqual(self.journal.record(lease.token)['vpn_chain'], dict(pending=None, proof=PROOF))
+        recover(self.journal, Mock(domains={}, fd=None))
+        upstream = self.journal.record(lease.token)
+        self.assertNotIn('vpn_chain', upstream)
+        self.journal.change(upstream, None)  # Ordinary network recovery owns this layer.
+
+        retry = begin()
+        self.assertEqual(attach(retry), retry.network.attach.return_value)
+        self.assertEqual(self.journal.record(retry.token)['vpn_chain'], dict(pending=None, proof=PROOF))
+
     def stage(self, pending=None):
         token = self.journal.begin(WORK, SOURCE)
         before = self.journal.record(token)

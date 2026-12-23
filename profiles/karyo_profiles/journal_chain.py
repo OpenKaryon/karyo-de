@@ -101,12 +101,21 @@ class JournalChainNetwork(JournalNetwork):
             raise JournalRetained('Expected an unused captured upstream')
         creating = dict(before, vpn_chain={'pending': 'create', 'proof': None})
         self.journal.change(before, creating)
-        owner, path = self.network.attach(policy, nets, endpoints, uid=uid, mark=mark)
         try:
-            # Real workspaces must publish a fresh DNS view before any exit.
-            owner.application_dns()
+            owner, path = self.network.attach(policy, nets, endpoints, uid=uid, mark=mark)
+        except BaseException:
+            # A refusal before the first native mutation leaves nothing to
+            # review. Any attempted creation keeps its unproven intent.
+            if not self.network.started and not self.network.uncertain and not self.network.domains:
+                self.journal.change(creating, before)
+            raise
+        try:
+            # Record ownership before the first fallible gate update. The path
+            # is still blocked, and recovery can now prove what to remove.
             active = dict(before, vpn_chain={'pending': None, 'proof': _proof(self.network)})
             self.journal.change(creating, active)
+            # Real workspaces must publish a fresh DNS view before any exit.
+            owner.application_dns()
         except BaseException:
             self.network.retire()
             raise
