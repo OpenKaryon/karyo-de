@@ -446,6 +446,7 @@ class SessionRegistry:
         self.chain_plans = {}
         self.chain_retry = {}
         self.returned=set()
+        self.pending_leave = None
         self.network_watch=None
         self.network_service_watch=None
         from .main_registry import MainRegistry
@@ -479,11 +480,23 @@ class SessionRegistry:
             return False
         return True
 
+    def poll_pending_leave(self):
+        if self.pending_leave is not None:
+            switcher, *transition = self.pending_leave
+            self.pending_leave = None
+            try:
+                switcher.poll_leave(*transition)
+            except (RuntimeError, OSError, ValueError):
+                # The seat or a captured process can disappear between ticks.
+                # Never use the stale request to activate or close another login.
+                print("karyo-profile-host: delayed workspace close could not be confirmed", file=sys.stderr)
+
     def poll(self):
         from .returning import ReturnAfterExit
         from .graphical import GraphicalPending
         from .user_manager import ManagerPending
         self.main.poll()
+        self.poll_pending_leave()
         recovered = False
         for token in tuple(self.deferred):
             if time.monotonic() < self.chain_retry.get(token, 0):
@@ -558,3 +571,4 @@ class SessionRegistry:
         self.deferred.clear()
         self.chain_retry.clear()
         self.returned.clear()
+        self.pending_leave = None

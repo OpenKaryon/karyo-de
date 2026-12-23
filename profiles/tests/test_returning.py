@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 from dataclasses import asdict,replace
 from pathlib import Path
+import struct
 import sys
 from types import SimpleNamespace
 import unittest
@@ -13,6 +14,7 @@ from karyo_profiles.logind import Greeter,Session,SessionError,Sessions,LoginOwn
 from karyo_profiles.model import DesktopSettings,Ownership
 from karyo_profiles.returning import ReturnAfterExit
 from karyo_profiles.journal_session import SessionRegistry
+from karyo_profiles.main_dispatcher import MainDispatcher
 from karyo_profiles.user_manager import ManagerPending
 from karyo_profiles.dispatcher import serve
 from test_logind import properties
@@ -149,7 +151,7 @@ class PollTest(unittest.TestCase):
         store=Mock();store.locked.side_effect=lambda:nullcontext(store)
         registry=SessionRegistry(Mock(),store);scope=Mock();scope.graph.closed=False
         scope.forwarding=scope.provider=None
-        registry.journal.record.return_value={}
+        registry.journal.record.return_value={"dns": {}}
         scope.token="token"
         scope.network_service=scope.chain_forwarder=None
         registry.profiles={"token":scope}
@@ -199,6 +201,7 @@ class PollTest(unittest.TestCase):
                 registry.returned.add(scope.token)
                 scope.graph.closed = True
                 scope.chain_forwarder = Mock()
+                scope.dns.files.closed = not dns_live
                 receipt = {'vpn_chain': {}}
                 if dns_live:
                     receipt.update(chain_dns={}, dns={})
@@ -227,6 +230,29 @@ class PollTest(unittest.TestCase):
         dispatcher=Mock()
         with self.assertRaisesRegex(RuntimeError,"End fixture"):serve(listener,dispatcher,registry,ready=ready)
         self.assertEqual(registry.poll.call_count,3);dispatcher.handle.assert_called_once_with(connection)
+
+
+class MainClaimTest(unittest.TestCase):
+    def claim(self,*,exited):
+        connection=Mock();connection.getsockopt.return_value=struct.pack("3i",345,0,0)
+        scope=Mock();scope.peer.origin={"pid":345};scope.peer.process.exited.return_value=exited
+        dispatcher=MainDispatcher(SimpleNamespace(entries={"token":scope}),Mock(),Mock(),users=lambda:())
+        with patch("karyo_profiles.main_dispatcher.object_identity",return_value=(4,50)), \
+             patch("karyo_profiles.main_dispatcher.program_identity",return_value=(4,50)), \
+             patch("karyo_profiles.main_dispatcher.MainPeer") as peer:
+            result=dispatcher.claim(connection)
+        return scope,peer.capture,result
+
+    def test_live_registration_still_verifies_its_original_parent(self):
+        scope,capture,result=self.claim(exited=False)
+        self.assertEqual(result,(scope.peer,scope))
+        scope.peer.matches.assert_called_once();capture.assert_not_called()
+
+    def test_retiring_registration_does_not_claim_a_new_process_with_its_pid(self):
+        scope,capture,result=self.claim(exited=True)
+        self.assertEqual(result,(capture.return_value,None))
+        capture.assert_called_once();scope.peer.matches.assert_not_called()
+        scope.close.assert_not_called();scope.release_handles.assert_not_called()
 
 
 if __name__=="__main__":unittest.main()

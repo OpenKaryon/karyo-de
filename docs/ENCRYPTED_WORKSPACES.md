@@ -8,8 +8,15 @@ HOME_ENCRYPTION=fscrypt
 ON_LEAVE=keep
 ```
 
-`ON_LEAVE=keep` retains applications, VPN services and unlocked files. `close`
-activates the destination before retiring the captured child workspace session.
+`ON_LEAVE=keep` retains applications, VPN services and unlocked files. With
+`close`, activation of a virtual terminal alone does not close the source when
+entering a managed child. The controller checks the captured compositor and
+active login. A newly started protected child must also report its startup lock.
+The host polls for up to 20 seconds while still servicing other sessions.
+If the destination exits, loses the seat or times out, the source is retained.
+The startup response confirms activation only. It does not confirm that all
+shell components have loaded. For a main login the controller checks the active
+logind session because its compositor is outside the child registry.
 The ordinary journal then closes its applications, registered workers and network
 services. Storage closure requires the fscrypt v2 key to be absent in the kernel.
 Busy files retain the runtime receipt and are retried; neither a successful tool

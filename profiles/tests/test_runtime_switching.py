@@ -53,7 +53,7 @@ class RuntimeSwitchTest(unittest.TestCase):
         from karyo_profiles.logind import Session
         self.setup()
         self.store.policies['home'] = replace(self.store.policies['home'], on_leave='close')
-        owned = Mock(closed=False)
+        owned = Mock(closed=False, token='source')
         owned.manager.account = HOME
         self.registry.profiles['source'] = owned
         self.sessions.rows['w2'] = Session('w2', 'work', 1001, 8, False)
@@ -79,6 +79,183 @@ class RuntimeSwitchTest(unittest.TestCase):
         owned.close.assert_not_called()
         self.assertFalse(self.registry.returned)
 
+    def leaving(self, *, password="none", ready=(True,)):
+        """A close-on-leave source and a destination entered through fake logind."""
+        from dataclasses import replace
+        from karyo_profiles.logind import Session
+        self.setup()
+        self.store.policies["home"] = replace(self.store.policies["home"], on_leave="close")
+        self.store.policies["work"] = replace(self.store.policies["work"], password=password)
+        self.source = Mock(closed=False, token="source")
+        self.source.manager.account = HOME
+        self.registry.profiles["source"] = self.source
+        self.scope.closed = self.scope.graph.closed = False
+        self.scope.manager.account = WORK
+        self.scope.graph.identity.login.id = "w2"
+        self.scope.graph.vt = 8
+        self.scope.graph.process.exited.return_value = False
+        self.now, states = 0.0, iter(ready)
+
+        def compositor():
+            self.assertTrue(self.store.held)
+            self.source.close.assert_not_called()
+            state = next(states, False)
+            if isinstance(state, Exception):
+                raise state
+            return state
+
+        def enter(caller, **options):
+            self.sessions.rows["w2"] = Session("w2", "work", 1001, 8, False)
+            self.sessions.activate("w2", timeout=1)
+            return {"user": "work", "vt": 8, "starting": True, "changed": True}
+
+        self.scope.graph.compositor_ready.side_effect = compositor
+        self.scope.enter.side_effect = enter
+        self.switcher.clock = lambda: self.now
+        self.switcher.sleep = Mock(side_effect=AssertionError("Host must keep polling"))
+
+    def poll(self):
+        from karyo_profiles.journal_session import SessionRegistry
+        self.assertFalse(self.store.held)
+        SessionRegistry.poll_pending_leave(self.registry)
+
+    def reenter(self, pending=None):
+        from karyo_profiles.logind import Session
+        self.sessions.rows["w2"] = Session("w2", "work", 1001, 8, False)
+        self.registry.profiles["owned"] = self.scope
+        record = {"token": "owned", "account": {"uid": WORK.uid}, "session": {"pending": pending}}
+        self.registry.journal.snapshot.return_value = {"profiles": [record]}
+        self.registry.journal.record.return_value = record
+
+    def activations(self):
+        return [call for call in self.sessions.calls if call[0] == "activate"]
+
+    def assert_source_kept(self):
+        self.poll()
+        self.assertIsNone(self.registry.pending_leave)
+        self.source.close.assert_not_called()
+        self.source.update.assert_not_called()
+        self.assertFalse(self.registry.returned)
+        self.assertIs(self.registry.profiles["owned"], self.scope)
+        self.assertEqual(self.activations(), [("activate", "w2")])
+
+    def test_cold_destination_must_be_ready_before_the_source_closes(self):
+        self.leaving(ready=(False, runtime.ServiceError("exec in progress"), True))
+        self.assertTrue(self.switcher.switch(HOME, "work")["starting"])
+        self.source.close.assert_not_called()
+        self.poll()
+        self.source.close.assert_not_called()
+        self.poll()
+        self.poll()
+        self.assertEqual(self.scope.graph.compositor_ready.call_count, 3)
+        self.source.close.assert_called_once_with()
+        self.assertEqual(self.registry.returned, {"source"})
+        self.assertEqual(self.activations(), [("activate", "w2")])
+
+    def test_failed_startup_keeps_the_source(self):
+        self.leaving(ready=())
+        self.switcher.switch(HOME, "work")
+        self.scope.graph.process.exited.return_value = True
+        self.assert_source_kept()
+        self.assertLess(self.now, runtime.READY_SECONDS)
+
+    def test_unconfirmed_startup_times_out_and_keeps_the_source(self):
+        self.leaving(ready=(False, True))
+        self.switcher.switch(HOME, "work")
+        self.now = runtime.READY_SECONDS
+        self.assert_source_kept()
+
+    def test_reused_destination_login_does_not_close_the_source(self):
+        from dataclasses import replace
+        self.leaving(ready=(False, True))
+        self.switcher.switch(HOME, "work")
+        self.sessions.rows["w2"] = replace(self.sessions.rows["w2"], uid=1017)
+        self.assert_source_kept()
+
+    def test_replaced_source_and_updated_leave_preference_cancel_the_close(self):
+        from dataclasses import replace
+        for change in ("source", "policy"):
+            with self.subTest(change=change):
+                self.leaving(ready=(False, True))
+                self.switcher.switch(HOME, "work")
+                if change == "source":
+                    self.registry.profiles["source"] = Mock(token="source")
+                else:
+                    self.store.policies["home"] = replace(self.store.policies["home"], on_leave="keep")
+                self.assert_source_kept()
+                self.registry.profiles["source"].close.assert_not_called()
+                self.patches.close()
+
+    def test_seat_returned_to_the_source_during_startup_is_not_closed(self):
+        from dataclasses import replace
+
+        def return_home():
+            self.sessions.rows = {key: replace(row, active=key == "h1")
+                                  for key, row in self.sessions.rows.items()}
+
+        self.leaving(ready=(False, True))
+        self.switcher.switch(HOME, "work")
+        return_home()
+        self.assert_source_kept()
+
+    def test_protected_cold_destination_must_engage_its_startup_lock(self):
+        from dataclasses import replace
+
+        def lock():
+            self.scope.graph.compositor_ready.assert_not_called()
+            self.sessions.rows["w2"] = replace(self.sessions.rows["w2"], locked=True)
+
+        self.leaving(password="home")
+        self.switcher.switch(HOME, "work")
+        lock()
+        self.poll()
+        self.source.close.assert_called_once_with()
+
+        self.patches.close()
+        self.leaving(password="home")
+        self.switcher.switch(HOME, "work")
+        self.now = runtime.READY_SECONDS
+        self.assert_source_kept()
+
+    def test_pending_entry_is_acknowledged_on_reentry_and_still_awaits_readiness(self):
+        self.leaving(ready=(False, True))
+        self.reenter("enter")
+        with patch.object(runtime, "graphical_receipt", return_value={"entered": False}):
+            self.switcher.switch(HOME, "work")
+        self.scope.update.assert_called_once_with(pending=None, graphical={"entered": True})
+        self.assertIs(self.scope.graph.entered, True)
+        self.scope.enter.assert_not_called()
+        self.poll()
+        self.source.close.assert_called_once_with()
+        self.assertEqual(self.activations(), [("activate", "w2")])
+
+    def test_unverified_pending_entry_keeps_its_intent(self):
+        self.leaving()
+        self.reenter("enter")
+        self.scope.graph.entered = False
+        with patch.object(runtime, "graphical_receipt", side_effect=runtime.ServiceError("changed")):
+            with self.assertRaises(runtime.ServiceError):
+                self.switcher.switch(HOME, "work")
+        self.scope.update.assert_not_called()
+        self.assertFalse(self.scope.graph.entered)
+        self.source.close.assert_not_called()
+
+    def test_retiring_or_uncaptured_destination_never_receives_the_seat(self):
+        for case in ("returned", "closed", "uncaptured", "login-close", "manager-close", "different-login"):
+            with self.subTest(case=case):
+                self.leaving(password="home")
+                self.reenter(case if case.endswith("-close") else None)
+                if case == "different-login": self.scope.graph.identity.login.id = "w3"
+                if case == "returned": self.registry.returned.add("owned")
+                if case == "closed": self.scope.closed = True
+                if case == "uncaptured": del self.registry.profiles["owned"]
+                with self.assertRaises(SessionError):
+                    self.switcher.switch(HOME, "work")
+                self.assertFalse(any(call[0] in {"lock", "activate"} for call in self.sessions.calls))
+                self.source.close.assert_not_called()
+                self.assertEqual(self.events, [])
+                self.patches.close()
+
     def test_public_switch_allocates_in_order_and_registers_before_enter(self):
         self.setup()
         def enter(caller, **options):
@@ -86,11 +263,11 @@ class RuntimeSwitchTest(unittest.TestCase):
             self.assertIs(self.registry.profiles["owned"], self.scope)
             self.assertEqual(caller, HOME)
             self.assertIs(options["reauthorize"], authorize)
-            return {"user": "work", "starting": True}
+            return {"user": "work", "vt": 8, "starting": True, "changed": True}
         authorize = Mock(return_value=HOME)
         self.scope.enter.side_effect = enter
         self.assertEqual(self.switcher.switch(HOME, "work", reauthorize=authorize),
-                         {"user": "work", "starting": True})
+                         {"user": "work", "vt": 8, "starting": True, "changed": True})
         self.assertEqual(self.events, ["JournalNetwork", "JournalForwarding", "JournalDNS",
                                       "JournalNetworkService","HostNetworkPolicy","JournalSession"])
         self.network_service.release_handles.assert_called_once_with()

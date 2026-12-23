@@ -114,7 +114,10 @@ class MainDispatcher:
         pid, uid, gid = struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
         if uid != 0 or gid != 0:return None
         for scope in self.registry.entries.values():
-            if scope.peer is not None and scope.peer.origin["pid"] == pid:
+            # A retiring entry keeps its exited parent's pidfd. A caller with
+            # the same PID is a new process and must be captured on its own.
+            if (scope.peer is not None and scope.peer.fd is not None and scope.peer.origin["pid"] == pid
+                    and not scope.peer.process.exited(scope.peer.fd)):
                 scope.peer.matches(connection)
                 return scope.peer, scope
         try:

@@ -10,7 +10,7 @@ from .journal_forwarding import JournalForwarding
 from .journal_network import JournalNetwork
 from .journal_network_service import JournalNetworkService
 from .host_network_policy import HostNetworkPolicy,policy_loader_ready
-from .journal_session import JournalSession
+from .journal_session import JournalSession, graphical_receipt
 from .logind import SessionError
 from .model import account_name
 from .networks import NetworkCommand
@@ -19,7 +19,9 @@ from .switching import DesktopStopped, ExistingSwitcher, ProviderUnavailable
 from .graphical import GraphicalPending
 from .user_manager import ManagerPending
 from .underlay import discover_underlay
-from .services import program_identity
+from .services import ServiceError, program_identity
+
+READY_SECONDS = 20
 
 
 class RuntimeSwitcher(ExistingSwitcher):
@@ -31,7 +33,100 @@ class RuntimeSwitcher(ExistingSwitcher):
 
     def _destination_guard(self, account, settings, destination):
         from .chain_admission import destination_guard
-        return destination_guard(self.registry, account, settings, destination)
+        guard = destination_guard(self.registry, account, settings, destination)
+        self.destination = destination
+        if not destination.active:
+            for record in self.registry.journal.snapshot()["profiles"]:
+                if record["account"]["uid"] != account.uid or "session" not in record:
+                    continue
+                scope = self.registry.profiles.get(record["token"])
+                # logind can still list a login that is retiring, or whose
+                # ownership was not (re)captured. Neither may own the seat.
+                if (scope is None or scope.closed or record["token"] in self.registry.returned
+                        or record["session"]["pending"] not in (None, "enter")
+                        or scope.manager.account != account or scope.graph is None or scope.graph.closed
+                        or scope.graph.identity.login.id != destination.id or scope.graph.vt != destination.vt):
+                    raise SessionError("The selected desktop is still closing or recovering; retry selection")
+        return guard
+
+    def _child(self, name):
+        owned = [scope for scope in self.registry.profiles.values()
+                 if scope.manager.account.name == name and not scope.closed]
+        if len(owned) > 1:
+            raise SessionError("The selected desktop has ambiguous captured sessions")
+        return owned[0] if owned else None
+
+    def _acknowledge_entry(self, target):
+        """Finish an interrupted entry now that its captured login owns the seat."""
+        with self.store.locked():
+            scope = self._child(target)
+            if scope is None or self.registry.journal.record(scope.token)["session"]["pending"] != "enter":
+                return
+            receipt = graphical_receipt(scope.graph)
+            if not self.read_same(self.destination, self.clock() + 2).active:
+                raise SessionError("The selected desktop is no longer active")
+            scope.update(pending=None, graphical=dict(receipt, entered=True))
+            scope.graph.entered = True
+
+    def _destination_ready(self, scope, result):
+        """Return False while starting; raise if startup failed or lost the seat."""
+        starting = result.get("starting", False)
+        target = result["user"]
+        if scope is None:
+            if starting or not self.read_same(self.destination, self.clock() + 2).active:
+                raise SessionError("The selected desktop is no longer active")
+            return True
+        if (self.registry.profiles.get(scope.token) is not scope or scope.closed
+                or scope.token in self.registry.returned or scope.graph.closed
+                or scope.graph.process.exited(scope.graph.pidfd)):
+            raise SessionError("The selected desktop ended before it was ready")
+        login = scope.graph.identity.login.id
+        expected = (login, target, scope.manager.account.uid, result["vt"])
+        current = self.sessions.get(login, timeout=1)
+        if current is None or self.identity(current) != expected or not current.active:
+            raise SessionError("The selected desktop lost the seat before it was ready")
+        # An existing protected login was already locked before activation. A
+        # fresh one must still prove that its startup lock engaged.
+        protected = starting and self.store.settings(target).password != "none"
+        if protected and not current.locked:
+            return False
+        try:
+            if not scope.graph.compositor_ready():
+                return False
+        except (ServiceError, OSError):
+            return False  # The entry process can exec during its inspection.
+        current = self.read_same(current, self.clock() + 1)
+        if not current.active:
+            raise SessionError("The selected desktop lost the seat during verification")
+        return current.locked or not protected
+
+    def poll_leave(self, leaving, destination, result, deadline):
+        """Check one transition per host tick without stalling unrelated workers."""
+        with self.store.locked():
+            if self.clock() >= deadline:
+                raise TimeoutError("The destination did not become ready in time")
+            if (self.registry.profiles.get(leaving.token) is not leaving
+                    or leaving.closed or leaving.token in self.registry.returned
+                    or self.store.settings(leaving.manager.account.name).on_leave != "close"):
+                return
+            if not self._destination_ready(destination, result):
+                self.registry.pending_leave = (self, leaving, destination, result, deadline)
+                return
+            if self.clock() >= deadline:
+                raise TimeoutError("The destination did not become ready in time")
+            self._close_source(leaving)
+
+    def _close_source(self, leaving):
+        # Journal close intent before terminating only the captured login.
+        leaving.update(pending="login-close")
+        # The destination is already active. Poll must only retire the
+        # source, even if close consumes its compositor pidfd before the
+        # next tick; it must not attempt a second exit-driven return.
+        self.registry.returned.add(leaving.token)
+        try:
+            leaving.close()
+        except (GraphicalPending, ManagerPending):
+            pass  # The existing host poll completes verified retirement.
 
     def switch(self, caller, target, *, reauthorize=None):
         leaving = None
@@ -50,19 +145,15 @@ class RuntimeSwitcher(ExistingSwitcher):
             result = super().switch(caller, target, reauthorize=reauthorize)
         except DesktopStopped:
             result = self.start(caller, target, reauthorize=reauthorize)
-        if leaving is not None and result["changed"]:
-            with self.store.locked():
-                # Activate the destination first; never abandon the active seat.
-                # Journal close intent before terminating only the captured login.
-                leaving.update(pending="login-close")
-                # The destination is already active. Poll must only retire the
-                # source, even if close consumes its compositor pidfd before the
-                # next tick; it must not attempt a second exit-driven return.
-                self.registry.returned.add(leaving.token)
-                try:
-                    leaving.close()
-                except (GraphicalPending, ManagerPending):
-                    pass  # The existing host poll completes verified retirement.
+        else:
+            if result["changed"]:
+                self._acknowledge_entry(target)
+        if result["changed"]:
+            # Only one destination can own this seat. Never replay a delayed
+            # close across another switch, a lost session or a host restart.
+            self.registry.pending_leave = None
+            if leaving is not None:
+                self.poll_leave(leaving, self._child(target), result, self.clock() + READY_SECONDS)
         return result
 
     def start(self, caller, target, *, reauthorize=None):
