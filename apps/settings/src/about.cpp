@@ -18,6 +18,7 @@
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QLocale>
+#include <QPointer>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -75,6 +76,9 @@ QString lastChecked()
     return newest.isValid() ? QLocale().toString(newest, QLocale::ShortFormat) : QString();
 }
 
+// The list update outlives its page; a theme change rebuilds the page meanwhile.
+QPointer<Karyo::Apps::SoftwareJob> runningCheck;
+
 class UpdatesPage : public SettingsPage
 {
     Q_OBJECT
@@ -87,39 +91,22 @@ public:
             = new SettingRow(QStringLiteral("refresh-cw"), tr("System and Karyo packages"), QString(), this);
         m_status->setObjectName("packageUpdateStatus");
         m_status->setValue(tr("Checking…"));
-        auto *check = new QPushButton(tr("Check for updates"));
-        check->setObjectName("refreshPackageLists");
-        connect(check, &QPushButton::clicked, this,
-            [this, check]
+        m_check = new QPushButton(tr("Check for updates"));
+        m_check->setObjectName("refreshPackageLists");
+        connect(m_check, &QPushButton::clicked, this,
+            [this]
             {
                 if (m_checking || Karyo::Apps::SoftwareJob::hasActiveJobs())
                 {
                     m_status->setDescription(tr("Another package operation is still running."));
                     return;
                 }
-                ++m_generation;
-                m_reading = false;
-                m_checking = true;
-                check->setEnabled(false);
-                m_updateError.clear();
-                m_status->setDescription(tr("Downloading package lists…"));
                 auto *job = Karyo::Apps::SoftwareJob::startApt(QStringLiteral("update"));
-                connect(job, &Karyo::Apps::SoftwareJob::finished, this,
-                    [this, check](bool success, const QString &error)
-                    {
-                        m_checking = false;
-                        check->setEnabled(true);
-                        if (!success)
-                        {
-                            m_updateError = error;
-                            m_status->setValue(tr("Could not update package lists"));
-                            m_status->setDescription(error);
-                        }
-                        else
-                            refresh();
-                    });
+                runningCheck = job;
+                connect(job, &Karyo::Apps::SoftwareJob::finished, job, [] { runningCheck.clear(); });
+                followCheck(job);
             });
-        m_status->setControl(check);
+        m_status->setControl(m_check);
         m_install = new QPushButton(tr("Open in App Center"));
         m_install->hide();
         // App Center installs them with progress.
@@ -136,6 +123,8 @@ public:
         m_list = new QVBoxLayout;
         m_list->setSpacing(10);
         column()->addLayout(m_list);
+        if (runningCheck)
+            followCheck(runningCheck);
         QTimer::singleShot(0, this, [this] { refresh(); });
     }
 
@@ -161,14 +150,15 @@ public:
                         : checked.isEmpty()                       ? QString()
                                                                   : tr("Last checked: %1").arg(checked));
                 m_install->setVisible(!upgrades.isEmpty());
-                if (!ok)
-                {
+                // Old lists cannot confirm the result of a failed check.
+                if (!m_updateError.isEmpty())
+                    m_status->setValue(tr("Could not update package lists"));
+                else if (!ok)
                     m_status->setValue(tr("apt could not tell"));
-                    return;
-                }
-                m_status->setValue(upgrades.isEmpty()
-                        ? tr("You're up to date")
-                        : tr("%n updates available", nullptr, int(upgrades.size())));
+                else
+                    m_status->setValue(upgrades.isEmpty()
+                            ? tr("You're up to date")
+                            : tr("%n updates available", nullptr, int(upgrades.size())));
                 for (const Upgrade &upgrade : upgrades.mid(0, 60))
                 {
                     m_list->addWidget(new SettingRow(QStringLiteral("package"), upgrade.package,
@@ -180,10 +170,33 @@ public:
     }
 
 private:
+    void followCheck(Karyo::Apps::SoftwareJob *job)
+    {
+        ++m_generation;
+        m_reading = false;
+        m_checking = true;
+        m_check->setEnabled(false);
+        m_updateError.clear();
+        m_status->setValue(tr("Checking…"));
+        m_status->setDescription(tr("Downloading package lists…"));
+        connect(job, &Karyo::Apps::SoftwareJob::finished, this,
+            [this](bool success, const QString &error)
+            {
+                m_checking = false;
+                m_check->setEnabled(true);
+                m_updateError = error;
+                if (!success)
+                    m_status->setValue(tr("Could not update package lists"));
+                m_status->setDescription(error);
+                refresh();
+            });
+    }
+
     quint64 m_generation = 0;
     bool m_checking = false, m_reading = false;
     QString m_updateError;
     SettingRow *m_status;
+    QPushButton *m_check;
     QPushButton *m_install;
     QVBoxLayout *m_list;
 };

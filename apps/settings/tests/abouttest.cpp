@@ -158,6 +158,63 @@ printf done > "$QA_SOFTWARE/completed"
         QTRY_VERIFY(hasText(page.get(), "libfoo"));
         QVERIFY(!hasText(page.get(), "Update denied by QA"));
     }
+    void checkReplacesOldResultAndFailureSurvivesRefresh()
+    {
+        const QByteArray noUpdates = "exit 0\n";
+        const QByteArray oneUpdate = "echo 'Inst libfoo [1.0-1] (1.0-2 Debian-Security [amd64])'\n";
+        std::unique_ptr<SettingsPage> page(createUpdatesPage(nullptr));
+        auto *check = page->findChild<QPushButton *>("refreshPackageLists");
+        QTRY_VERIFY(hasText(page.get(), "2 updates available"));
+        script("apt-get", noUpdates);
+        put(m_root->filePath("deny-update"), "yes");
+        check->click();
+        QVERIFY(hasText(page.get(), "Checking…"));
+        QVERIFY(!hasText(page.get(), "updates available"));
+        // The package row changes only when a read of the cached lists completes.
+        QTRY_VERIFY(!hasText(page.get(), "libfoo"));
+        QVERIFY(check->isEnabled());
+        QVERIFY(hasText(page.get(), "Could not update package lists"));
+        QVERIFY(hasText(page.get(), "Update denied by QA"));
+        QVERIFY(!hasText(page.get(), "You're up to date"));
+        script("apt-get", oneUpdate);
+        page->refresh();
+        QTRY_VERIFY(hasText(page.get(), "libfoo"));
+        QVERIFY(hasText(page.get(), "Could not update package lists"));
+        QVERIFY(hasText(page.get(), "Update denied by QA"));
+        script("apt-get", noUpdates);
+        QVERIFY(QFile::remove(m_root->filePath("deny-update")));
+        check->click();
+        QVERIFY(hasText(page.get(), "Checking…"));
+        QVERIFY(!hasText(page.get(), "Could not update package lists"));
+        QTRY_VERIFY(hasText(page.get(), "You're up to date"));
+        QVERIFY(!hasText(page.get(), "Update denied by QA"));
+        QVERIFY(!hasText(page.get(), "libfoo"));
+    }
+    void reopenedPageFollowsRunningCheck()
+    {
+        put(m_root->filePath("deny-update"), "yes");
+        std::unique_ptr<SettingsPage> page(createUpdatesPage(nullptr));
+        const auto checkAndReopen = [&page]
+        {
+            page->findChild<QPushButton *>("refreshPackageLists")->click();
+            page.reset();
+            page.reset(createUpdatesPage(nullptr));
+            return page->findChild<QPushButton *>("refreshPackageLists");
+        };
+        auto *check = checkAndReopen();
+        QVERIFY(!check->isEnabled());
+        QVERIFY(hasText(page.get(), "Downloading package lists…"));
+        QTRY_VERIFY(check->isEnabled());
+        QVERIFY(hasText(page.get(), "Could not update package lists"));
+        QVERIFY(hasText(page.get(), "Update denied by QA"));
+        QVERIFY(QFile::remove(m_root->filePath("deny-update")));
+        check = checkAndReopen();
+        QVERIFY(!check->isEnabled());
+        QTRY_VERIFY(hasText(page.get(), "2 updates available"));
+        QVERIFY(check->isEnabled());
+        QVERIFY(QFileInfo::exists(m_root->filePath("completed")));
+        QVERIFY(!hasText(page.get(), "Update denied by QA"));
+    }
     void hostnameDenialStopsSequenceAndSuccessReadsBack()
     {
         std::unique_ptr<SettingsPage> page(createAboutPage(nullptr));
