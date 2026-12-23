@@ -62,7 +62,7 @@ private Q_SLOTS:
         m_root = std::make_unique<QTemporaryDir>(); QVERIFY(m_root->isValid());
         qputenv("XDG_CONFIG_HOME", m_root->filePath("config").toUtf8());
         qputenv("XDG_DATA_HOME", m_root->filePath("data").toUtf8());
-        qputenv("XKB_DEFAULT_LAYOUT", "us"); qputenv("XKB_DEFAULT_OPTIONS", "compose:ralt,grp:alt_shift_toggle");
+        qputenv("XKB_DEFAULT_LAYOUT", "us"); qunsetenv("XKB_DEFAULT_VARIANT"); qputenv("XKB_DEFAULT_OPTIONS", "compose:ralt,grp:alt_shift_toggle");
         const QString locale = m_root->filePath("bin/locale");
         put(locale, "#!/bin/sh\nprintf '%s\\n' en_US.utf8 ru_RU.UTF-8\n");
         QVERIFY(QFile::setPermissions(locale, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
@@ -102,6 +102,7 @@ private Q_SLOTS:
         auto *layouts = page->findChild<QComboBox *>("addKeyboardLayout"); QVERIFY(layouts);
         layouts->setCurrentIndex(layouts->findData("ru")); page->findChild<QPushButton *>("addLayout")->click();
         QCOMPARE(Config::sessionValue("XKB_DEFAULT_LAYOUT"), QString("us,ru"));
+        QVERIFY(Config::sessionValue("XKB_DEFAULT_VARIANT").isEmpty());
         auto *shortcut = page->findChild<QComboBox *>("layoutShortcut"); QVERIFY(shortcut);
         const int caps = shortcut->findData("grp:caps_toggle"); shortcut->setCurrentIndex(caps); shortcut->activated(caps);
         QCOMPARE(Config::sessionValue("XKB_DEFAULT_OPTIONS"), QString("compose:ralt,grp:caps_toggle"));
@@ -110,6 +111,55 @@ private Q_SLOTS:
         const int english = languages->findData("en_US.UTF-8"); languages->setCurrentIndex(english); languages->activated(english);
         QCOMPARE(languages->currentIndex(), russian);
         QVERIFY(page->findChild<QLabel *>("sessionSettingStatus")->text().contains("Could not save"));
+    }
+    void layoutVariantsFollowTheirLayouts() {
+        const QString profile = m_root->filePath("config/karyo/session.env");
+        put(profile, "CUSTOM='keep me'\nXKB_DEFAULT_LAYOUT=us,de,ru\nXKB_DEFAULT_VARIANT=,nodeadkeys,phonetic\n");
+        const auto removeButtons = [](SettingsPage *page) { return page->findChildren<QPushButton *>("removeKeyboardLayout"); };
+        std::unique_ptr<SettingsPage> page(createTimeLanguagePage(nullptr));
+        QCOMPARE(removeButtons(page.get()).size(), 3);
+        removeButtons(page.get()).at(0)->click();
+        QCOMPARE(Config::sessionValue("XKB_DEFAULT_LAYOUT"), QString("de,ru"));
+        QCOMPARE(Config::sessionValue("XKB_DEFAULT_VARIANT"), QString("nodeadkeys,phonetic"));
+        QVERIFY(read(profile).contains("CUSTOM='keep me'"));
+
+        page.reset(createTimeLanguagePage(nullptr));
+        QStringList labels;
+        for (auto *label : page->findChildren<QLabel *>()) labels.append(label->text());
+        QVERIFY(labels.contains("DE (nodeadkeys)")); QVERIFY(labels.contains("RU (phonetic)"));
+        auto *add = page->findChild<QComboBox *>("addKeyboardLayout"); QVERIFY(add);
+        add->setCurrentIndex(add->findData("fr")); page->findChild<QPushButton *>("addLayout")->click();
+        QCOMPARE(Config::sessionValue("XKB_DEFAULT_LAYOUT"), QString("de,ru,fr"));
+        QCOMPARE(Config::sessionValue("XKB_DEFAULT_VARIANT"), QString("nodeadkeys,phonetic,"));
+
+        QVERIFY(QFile::remove(profile)); QVERIFY(QDir().mkdir(profile));
+        removeButtons(page.get()).at(0)->click();
+        QCOMPARE(removeButtons(page.get()).size(), 3);
+        QVERIFY(page->findChild<QLabel *>("sessionSettingStatus")->text().contains("Could not save"));
+    }
+    void removingOneVariantKeepsTheOther() {
+        put(m_root->filePath("config/karyo/session.env"), "XKB_DEFAULT_LAYOUT=us,us\nXKB_DEFAULT_VARIANT=,dvorak\n");
+        std::unique_ptr<SettingsPage> page(createTimeLanguagePage(nullptr));
+        const auto remove = page->findChildren<QPushButton *>("removeKeyboardLayout"); QCOMPARE(remove.size(), 2);
+        remove.at(0)->click();
+        QCOMPARE(Config::sessionValue("XKB_DEFAULT_LAYOUT"), QString("us"));
+        QCOMPARE(Config::sessionValue("XKB_DEFAULT_VARIANT"), QString("dvorak"));
+        auto *add = page->findChild<QComboBox *>("addKeyboardLayout"); QVERIFY(add);
+        add->setCurrentIndex(add->findData("us"));
+        page->findChild<QPushButton *>("addLayout")->click();
+        QCOMPARE(Config::sessionValue("XKB_DEFAULT_LAYOUT"), QString("us,us"));
+        QCOMPARE(Config::sessionValue("XKB_DEFAULT_VARIANT"), QString("dvorak,"));
+    }
+    void removedInheritedVariantDoesNotReturn() {
+        qputenv("XKB_DEFAULT_LAYOUT", "us,ru"); qputenv("XKB_DEFAULT_VARIANT", "dvorak,");
+        std::unique_ptr<SettingsPage> page(createTimeLanguagePage(nullptr));
+        const auto remove = page->findChildren<QPushButton *>("removeKeyboardLayout"); QCOMPARE(remove.size(), 2);
+        remove.at(0)->click();
+        QCOMPARE(Config::sessionValue("XKB_DEFAULT_LAYOUT"), QString("ru"));
+        const QString variants = Config::sessionValue("XKB_DEFAULT_VARIANT");
+        QVERIFY(!variants.isNull() && variants.isEmpty());
+        page.reset(createTimeLanguagePage(nullptr));
+        for (auto *label : page->findChildren<QLabel *>()) QVERIFY(!label->text().contains("dvorak"));
     }
     void privacyHistoryPublicationAndFailure() {
         const QString history = m_root->filePath("data/recently-used.xbel");

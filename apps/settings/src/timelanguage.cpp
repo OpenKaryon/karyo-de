@@ -155,12 +155,14 @@ public:
             m_add->addItem(name, code);
         auto *addButton = new QPushButton(tr("Add")); addButton->setObjectName("addLayout");
         connect(addButton, &QPushButton::clicked, this, [this] {
-            QStringList layouts = currentLayouts();
+            QList<Layout> layouts = currentLayouts();
             const QString code = m_add->currentData().toString();
-            if (!layouts.contains(code)) {
-                layouts.append(code);
-                saveLayouts(layouts);
+            for (const Layout &layout : layouts) {
+                if (layout.first == code && layout.second.isEmpty())
+                    return;
             }
+            layouts.append({code, QString()});
+            saveLayouts(layouts);
         });
         add->setControl(m_add);
         add->setControl(addButton);
@@ -248,16 +250,48 @@ private:
                 {QStringLiteral("jp"), tr("Japanese")}};
     }
 
-    QStringList currentLayouts() const
+    using Layout = QPair<QString, QString>; // XKB layout code and its variant
+
+    static QString currentVariants()
     {
-        return sessionOr(QStringLiteral("XKB_DEFAULT_LAYOUT"), qEnvironmentVariable("XKB_DEFAULT_LAYOUT", QStringLiteral("us")))
-            .split(QLatin1Char(','), Qt::SkipEmptyParts);
+        // An explicitly empty value clears a variant inherited at login.
+        const QString saved = Config::sessionValue(QStringLiteral("XKB_DEFAULT_VARIANT"));
+        return saved.isNull() ? qEnvironmentVariable("XKB_DEFAULT_VARIANT") : saved;
     }
 
-    void saveLayouts(const QStringList &layouts)
+    // XKB matches the two comma-separated lists by position.
+    static QList<Layout> currentLayouts()
     {
-        if (saveSession(QStringLiteral("XKB_DEFAULT_LAYOUT"), layouts.join(QLatin1Char(','))))
-            showLayouts();
+        const QStringList codes = sessionOr(QStringLiteral("XKB_DEFAULT_LAYOUT"),
+            qEnvironmentVariable("XKB_DEFAULT_LAYOUT", QStringLiteral("us"))).split(QLatin1Char(','));
+        const QStringList variants = currentVariants().split(QLatin1Char(','));
+        QList<Layout> layouts;
+        for (qsizetype i = 0; i < codes.size(); ++i) {
+            if (!codes.at(i).isEmpty())
+                layouts.append({codes.at(i), variants.value(i)});
+        }
+        return layouts;
+    }
+
+    void saveLayouts(const QList<Layout> &layouts)
+    {
+        QStringList codes, variants;
+        for (const auto &[code, variant] : layouts) {
+            codes.append(code);
+            variants.append(variant);
+        }
+        QMap<QString, QString> changes{{QStringLiteral("XKB_DEFAULT_LAYOUT"), codes.join(QLatin1Char(','))}};
+        if (!currentVariants().isEmpty()) {
+            const QString value = variants.join(QLatin1Char(','));
+            changes.insert(QStringLiteral("XKB_DEFAULT_VARIANT"), value.isEmpty() ? QStringLiteral("") : value);
+        }
+        QString error;
+        if (!Config::setSessionValues(changes, &error)) {
+            m_sessionStatus->setText(tr("Could not save settings: %1").arg(error));
+            return;
+        }
+        m_sessionStatus->clear();
+        showLayouts();
     }
 
     void showLayouts()
@@ -266,19 +300,23 @@ private:
             delete item->widget();
             delete item;
         }
-        const QStringList layouts = currentLayouts();
-        for (const QString &code : layouts) {
-            QString name = code;
+        const QList<Layout> layouts = currentLayouts();
+        for (const Layout &layout : layouts) {
+            QString name = layout.first;
             for (const auto &[known, label] : knownLayouts()) {
-                if (known == code)
+                if (known == layout.first)
                     name = label;
             }
-            auto *row = new SettingRow(QStringLiteral("type"), name, code.toUpper(), this);
+            QString detail = layout.first.toUpper();
+            if (!layout.second.isEmpty())
+                detail += QStringLiteral(" (") + layout.second + QLatin1Char(')');
+            auto *row = new SettingRow(QStringLiteral("type"), name, detail, this);
             if (layouts.size() > 1) {
                 auto *remove = new QPushButton(tr("Remove"));
-                connect(remove, &QPushButton::clicked, this, [this, code] {
-                    QStringList left = currentLayouts();
-                    left.removeAll(code);
+                remove->setObjectName("removeKeyboardLayout");
+                connect(remove, &QPushButton::clicked, this, [this, layout] {
+                    QList<Layout> left = currentLayouts();
+                    left.removeOne(layout);
                     saveLayouts(left);
                 });
                 row->setControl(remove);
