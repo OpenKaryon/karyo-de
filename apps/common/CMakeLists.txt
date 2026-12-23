@@ -1,4 +1,17 @@
 find_package(Qt6 REQUIRED COMPONENTS DBus)
+# Qt 6.10 exports private modules through their own CMake packages.
+if(NOT TARGET Qt6::GuiPrivate)
+    find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
+    # Sibling application finalizers also walk the static library's imports.
+    foreach(module IN ITEMS CorePrivate GuiPrivate)
+        if(TARGET Qt6::${module})
+            get_target_property(origin Qt6::${module} SOURCE_DIR)
+            if(origin STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+                set_property(TARGET Qt6::${module} PROPERTY IMPORTED_GLOBAL TRUE)
+            endif()
+        endif()
+    endforeach()
+endif()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(KARYO_FILEMANAGER_WAYLAND REQUIRED IMPORTED_TARGET wayland-client)
 find_program(KARYO_FILEMANAGER_SCANNER wayland-scanner REQUIRED)
