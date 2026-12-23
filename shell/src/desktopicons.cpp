@@ -700,7 +700,9 @@ void DesktopIcons::copyOrMove(const QStringList &sources, const QString &targetD
     if (sources.isEmpty())
         return;
     FileJob *job = FileJob::start(move ? FileJob::Kind::Move : FileJob::Kind::Copy, sources, targetDir);
-    connect(job, &FileJob::finished, this, [this](const QStringList &errors) {
+    // The icons are replaced together with their output, for example on a switch
+    // to another Workspace, while the job goes on.
+    connect(job, &FileJob::finished, qApp, [](const QStringList &errors) {
         if (!errors.isEmpty())
             warn(errors.join(QLatin1Char('\n')));
     });
@@ -710,6 +712,7 @@ void DesktopIcons::warn(const QString &text)
 {
     // A window of its own: dialogs cannot be children of a layer surface.
     auto *box = new QMessageBox(QMessageBox::Warning, tr("Desktop"), text, QMessageBox::Ok);
+    box->setTextFormat(Qt::PlainText);
     box->setAttribute(Qt::WA_DeleteOnClose);
     box->show();
 }

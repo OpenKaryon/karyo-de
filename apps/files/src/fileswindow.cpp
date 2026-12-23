@@ -18,6 +18,7 @@
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QDir>
+#include <QEventLoopLocker>
 #include <QFile>
 #include <QFileDialog>
 #include <QHBoxLayout>
@@ -27,6 +28,7 @@
 #include <QMessageBox>
 #include <QMimeDatabase>
 #include <QPainter>
+#include <QPointer>
 #include <QProcess>
 #include <QSettings>
 #include <QShortcut>
@@ -37,6 +39,8 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+
+#include <memory>
 
 namespace Ui = Karyo::Ui;
 
@@ -142,6 +146,23 @@ struct TrashEntry
         return false;
     }
 };
+
+// Files started as an ordinary program ends with its last window, which must
+// not cut a job short. The D-Bus service outlives its windows, and releasing a
+// locker there would end it.
+std::shared_ptr<QEventLoopLocker> keepRunning()
+{
+    return QApplication::quitOnLastWindowClosed() ? std::make_shared<QEventLoopLocker>() : nullptr;
+}
+
+// For a job whose window was closed.
+void reportError(const QString &text)
+{
+    auto *box = new QMessageBox(QMessageBox::Warning, FilesWindow::tr("Files"), text, QMessageBox::Ok);
+    box->setTextFormat(Qt::PlainText);
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->show();
+}
 
 } // namespace
 
@@ -804,9 +825,10 @@ void FilesWindow::paste()
 
 void FilesWindow::runJob(int kind, const QStringList &sources, const QString &target)
 {
+    // Only the progress is tied to this window: the job may outlive it.
     FileJob *job = FileJob::start(FileJob::Kind(kind), sources, target);
     if (kind == int(FileJob::Kind::Delete)) {
-        connect(job, &FileJob::deleted, this, [](const QString &path) {
+        connect(job, &FileJob::deleted, qApp, [](const QString &path) {
             TrashEntry::fromPath(path).removed(path);
         });
     }
@@ -817,10 +839,16 @@ void FilesWindow::runJob(int kind, const QStringList &sources, const QString &ta
         else
             m_progress->setText(QStringLiteral("%1 %2 · %3%").arg(verb, name).arg(int(100 * done / total)));
     });
-    connect(job, &FileJob::finished, this, [this](const QStringList &errors) {
-        m_progress->setText(errors.isEmpty() ? QString() : errors.first());
-        if (errors.size() > 1)
-            QMessageBox::warning(this, tr("Files"), errors.join(QLatin1Char('\n')));
+    connect(job, &FileJob::finished, qApp,
+            [self = QPointer<FilesWindow>(this), running = keepRunning()](const QStringList &errors) mutable {
+        if (self && self->isVisible()) {
+            self->m_progress->setText(errors.isEmpty() ? QString() : errors.first());
+            if (errors.size() > 1)
+                QMessageBox::warning(self.data(), tr("Files"), errors.join(QLatin1Char('\n')));
+        } else if (!errors.isEmpty()) {
+            reportError(errors.join(QLatin1Char('\n')));
+        }
+        running.reset(); // Here, in the GUI thread: the job is deleted in its own.
     });
 }
 
@@ -877,15 +905,20 @@ void FilesWindow::runArchive(ArchiveJob *job, const QString &verb)
     connect(job, &ArchiveJob::progress, this, [this, verb](const QString &name) {
         m_progress->setText(QStringLiteral("%1 %2…").arg(verb, QFileInfo(name).fileName()));
     });
-    connect(job, &ArchiveJob::finished, this, [this](const QString &result, const QString &error) {
-        m_progress->setText(error);
-        if (!error.isEmpty()) {
-            QMessageBox::warning(this, tr("Files"), error);
-            return;
+    connect(job, &ArchiveJob::finished, qApp,
+            [self = QPointer<FilesWindow>(this), running = keepRunning()](const QString &result, const QString &error) mutable {
+        if (self && self->isVisible()) {
+            self->m_progress->setText(error);
+            if (!error.isEmpty()) {
+                QMessageBox::warning(self.data(), tr("Files"), error);
+            } else if (QFileInfo(result).absolutePath() == QFileInfo(self->current()->path()).absoluteFilePath()) {
+                // Shows what came out when it is in the folder on screen.
+                QTimer::singleShot(300, self.data(), [self, result] { self->current()->selectPath(result); });
+            }
+        } else if (!error.isEmpty()) {
+            reportError(error);
         }
-        // Shows what came out when it is in the folder on screen.
-        if (QFileInfo(result).absolutePath() == QFileInfo(current()->path()).absoluteFilePath())
-            QTimer::singleShot(300, this, [this, result] { current()->selectPath(result); });
+        running.reset();
     });
 }
 

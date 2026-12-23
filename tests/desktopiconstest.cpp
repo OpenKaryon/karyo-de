@@ -3,9 +3,12 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QMessageBox>
 #include <QMimeData>
 #include <QTemporaryDir>
 #include <QtTest>
+
+#include <memory>
 
 class DesktopIconsTest : public QObject
 {
@@ -64,6 +67,26 @@ private Q_SLOTS:
         QVERIFY(QFileInfo::exists(path));
         QVERIFY(QFileInfo::exists(local));
         QVERIFY(QFile::remove(local));
+    }
+
+    void copyFailureOutlivesTheView()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString missing = dir.filePath("missing.txt");
+        auto view = std::make_unique<DesktopIcons>(nullptr);
+        view->copyOrMove({missing}, dir.path(), false);
+        view.reset(); // As when the primary output is replaced.
+        const auto message = []() -> QMessageBox * {
+            for (auto *widget : QApplication::topLevelWidgets()) {
+                if (auto *box = qobject_cast<QMessageBox *>(widget))
+                    return box;
+            }
+            return nullptr;
+        };
+        QTRY_VERIFY(message());
+        QVERIFY(message()->text().contains(missing));
+        message()->close();
     }
 
 };

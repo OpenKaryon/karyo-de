@@ -73,7 +73,7 @@ private:
     bool dropTarget(const QPoint &pos, const QMimeData *mime, bool ownDrag, int *target) const;
     Qt::DropAction dropAction(const QDropEvent *event, bool ownDrag) const;
     void copyOrMove(const QStringList &sources, const QString &targetDir, bool move);
-    void warn(const QString &text);
+    static void warn(const QString &text);
 
     QString m_dir;
     QString m_liveDir;

@@ -6,6 +6,8 @@
 
 #include <karyo/ui/window.h>
 
+#include <QAbstractButton>
+#include <QAction>
 #include <QApplication>
 #include <QDBusConnection>
 #include <QDBusInterface>
@@ -14,11 +16,14 @@
 #include <QDir>
 #include <QFile>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QScopeGuard>
 #include <QShortcut>
 #include <QStackedWidget>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QUrl>
 #include <QtTest>
 
@@ -55,6 +60,13 @@ class FileServiceTest : public QObject
     FolderView *current(FilesWindow *window) const
     {
         return qobject_cast<FolderView *>(window->findChild<QStackedWidget *>()->currentWidget());
+    }
+    static QMessageBox *message()
+    {
+        for (auto *widget : QApplication::topLevelWidgets())
+            if (auto *box = qobject_cast<QMessageBox *>(widget); box && box->isVisible())
+                return box;
+        return nullptr;
     }
     static QString uri(const QString &path) { return QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded); }
     static bool touch(const QString &path)
@@ -329,6 +341,91 @@ private Q_SLOTS:
         call(QStringLiteral("ShowItems"), {uri(file)});
         QTRY_VERIFY(first->isActiveWindow());
         QCOMPARE(windows().size(), 2);
+    }
+
+    void failuresAreReportedAfterTheWindowCloses()
+    {
+        QTemporaryDir root;
+        const QString missing = root.filePath(QStringLiteral("missing.txt"));
+        const QString archive = root.filePath(QStringLiteral("broken.zip"));
+        QVERIFY(touch(archive));
+
+        m_files.Open({root.path()}, false, false, {});
+        auto *window = windows().first();
+        Q_EMIT current(window)->filesDropped({missing}, root.path(), false);
+        window->close();
+        QTRY_VERIFY(windows().isEmpty() && message());
+        QVERIFY(message()->text().contains(missing));
+        message()->close();
+
+        m_files.Open({archive}, false, false, {});
+        window = windows().first();
+        QTRY_COMPARE(current(window)->selectedPaths(), QStringList{archive});
+        Q_EMIT current(window)->contextMenuRequested(QPoint(10, 10), true);
+        for (auto *action : window->findChildren<QAction *>())
+            if (action->text() == QLatin1String("Extract all"))
+                action->trigger();
+        if (auto *menu = QApplication::activePopupWidget())
+            menu->close();
+        window->close();
+        QTRY_VERIFY(windows().isEmpty() && message());
+        message()->close();
+    }
+
+    void permanentDeletionCleansTrashAfterTheWindowCloses()
+    {
+        QTemporaryDir data;
+        const QByteArray previous = qgetenv("XDG_DATA_HOME");
+        const auto restore = qScopeGuard([&previous] {
+            if (previous.isNull())
+                qunsetenv("XDG_DATA_HOME");
+            else
+                qputenv("XDG_DATA_HOME", previous);
+        });
+        qputenv("XDG_DATA_HOME", data.path().toUtf8());
+        const QString item = data.filePath(QStringLiteral("Trash/files/report.txt"));
+        const QString info = data.filePath(QStringLiteral("Trash/info/report.txt.trashinfo"));
+        QVERIFY(QDir().mkpath(QFileInfo(item).path()) && QDir().mkpath(QFileInfo(info).path()));
+        QVERIFY(touch(item) && touch(info));
+
+        m_files.Open({item}, false, false, {});
+        auto *window = windows().first();
+        QTRY_COMPARE(current(window)->selectedPaths(), QStringList{item});
+        QTimer::singleShot(0, this, [] {
+            if (auto *question = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                question->button(QMessageBox::Yes)->click();
+        });
+        for (auto *shortcut : window->findChildren<QShortcut *>())
+            if (shortcut->key() == QKeySequence(QStringLiteral("Delete")))
+                Q_EMIT shortcut->activated();
+        delete window; // Before the event loop starts the job.
+        QTRY_VERIFY(!QFile::exists(info));
+        QVERIFY(!QFile::exists(item));
+    }
+
+    void copyFinishesAfterTheLastWindowCloses()
+    {
+        constexpr int Count = 400; // Enough for the copy to outlast the window.
+        QTemporaryDir root;
+        const QDir dir(root.path());
+        QVERIFY(dir.mkpath(QStringLiteral("source")) && dir.mkpath(QStringLiteral("target")));
+        for (int i = 0; i < Count; ++i)
+            QVERIFY(touch(dir.filePath(QStringLiteral("source/%1").arg(i))));
+        m_files.Open({root.path()}, false, false, {});
+
+        // Without the service, Files ends with its last window.
+        QApplication::setQuitOnLastWindowClosed(true);
+        const auto restore = qScopeGuard([] { QApplication::setQuitOnLastWindowClosed(false); });
+        QTimer::singleShot(0, this, [&] {
+            auto *window = windows().first();
+            Q_EMIT current(window)->filesDropped({dir.filePath(QStringLiteral("source"))},
+                                                 dir.filePath(QStringLiteral("target")), false);
+            window->close();
+        });
+        QObject watchdog;
+        QTimer::singleShot(20'000, &watchdog, [] { QCoreApplication::exit(1); });
+        QCOMPARE(QApplication::exec(), 0);
+        QCOMPARE(QDir(dir.filePath(QStringLiteral("target/source"))).entryList(QDir::Files).size(), Count);
     }
 };
 
