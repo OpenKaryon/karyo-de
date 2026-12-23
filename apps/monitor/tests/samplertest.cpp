@@ -20,7 +20,8 @@ class SamplerTest : public QObject
         QVERIFY(file.open(QIODevice::WriteOnly));
         QCOMPARE(file.write(data), data.size());
     }
-    void process(int pid, int parent, quint64 ticks, quint64 start)
+    void process(int pid, int parent, quint64 ticks, quint64 start,
+                 const QByteArray &comm = "sample (job)", const QByteArray &program = "mock-worker")
     {
         QList<QByteArray> fields(22, QByteArray("0"));
         fields[0] = "S";
@@ -29,8 +30,8 @@ class SamplerTest : public QObject
         fields[17] = "2";
         fields[19] = QByteArray::number(start);
         fields[21] = "10";
-        put(QStringLiteral("proc/%1/stat").arg(pid), QByteArray::number(pid) + " (sample (job)) " + fields.join(' '));
-        put(QStringLiteral("proc/%1/cmdline").arg(pid), QByteArray("mock-worker\0--work", 18));
+        put(QStringLiteral("proc/%1/stat").arg(pid), QByteArray::number(pid) + " (" + comm + ") " + fields.join(' '));
+        put(QStringLiteral("proc/%1/cmdline").arg(pid), program + QByteArray("\0--work", 7));
         put(QStringLiteral("proc/%1/io").arg(pid), "read_bytes: " + QByteArray::number(ticks * 512) + "\nwrite_bytes: 0\n");
     }
     void counters(quint64 tick, quint64 net, quint64 disk)
@@ -54,6 +55,9 @@ private Q_SLOTS:
         put(QStringLiteral("sys/class/net/eth0/speed"), "1000\n");
         QVERIFY(QDir().mkpath(m_root.filePath(QStringLiteral("sys/class/net/eth0/device"))));
         put(QStringLiteral("sys/block/sda/queue/rotational"), "0\n");
+        for (const QByteArray name : {"mock-terminal", "mock-editor"})
+            put(QStringLiteral("data/applications/%1.desktop").arg(QString::fromLatin1(name)),
+                "[Desktop Entry]\nType=Application\nName=" + name + "\nExec=" + name + "\n");
     }
     void deltasResetAndPidReuse()
     {
@@ -100,6 +104,100 @@ private Q_SLOTS:
         QVERIFY(QDir(m_root.filePath(QStringLiteral("proc/101"))).removeRecursively());
         sampler.refresh();
         QVERIFY(!sampler.processes().contains(101));
+    }
+    void execUpdatesIdentityWithoutRateSpikes()
+    {
+        qint64 now = 1000;
+        counters(100, 100, 10);
+        process(200, 1, 100, 60, "launcher", "launcher");
+        QVERIFY(QFile::remove(m_root.filePath(QStringLiteral("proc/200/io"))));
+        Sampler sampler(m_root.filePath(QStringLiteral("proc")), m_root.filePath(QStringLiteral("sys")), [&] { return now; });
+        sampler.setInterval(0);
+        QCOMPARE(sampler.processes().value(200).name, QStringLiteral("launcher"));
+        // Same PID and start time, new program; its I/O total becomes readable.
+        now += 1000;
+        process(200, 1, 150, 60, "renderer", "renderer");
+        sampler.refresh();
+        const ProcessInfo replaced = sampler.processes().value(200);
+        QCOMPARE(replaced.name, QStringLiteral("renderer"));
+        QCOMPARE(replaced.exe, QStringLiteral("renderer"));
+        QCOMPARE(replaced.command, QStringLiteral("renderer --work"));
+        QCOMPARE(replaced.cpuPercent, 100.0 * 50 / sysconf(_SC_CLK_TCK) / sampler.cpuCount());
+        QCOMPARE(replaced.diskBytesPerSec, 0.0);
+        now += 1000;
+        process(200, 1, 152, 60, "renderer", "renderer");
+        sampler.refresh();
+        QCOMPARE(sampler.processes().value(200).diskBytesPerSec, 2 * 512.0);
+    }
+    void historyCoversSixtySeconds()
+    {
+        qint64 now = 1000;
+        Sampler sampler(m_root.filePath(QStringLiteral("proc")), m_root.filePath(QStringLiteral("sys")), [&] { return now; });
+        sampler.setInterval(0);
+        for (int i = 0; i < 40; ++i) {
+            now += 2000;
+            sampler.refresh();
+        }
+        const History &history = sampler.memoryHistory();
+        QCOMPARE(history.values.size(), 31);
+        QCOMPARE(history.times.size(), 31);
+        QCOMPARE(history.times.last() - history.times.first(), qint64(60000));
+        // Samples from before a long pause are outside the window.
+        now += 600000;
+        sampler.refresh();
+        QCOMPARE(history.values.size(), 1);
+        QCOMPARE(history.times.first(), now);
+    }
+    void unknownLinkSpeedKeepsOneScale()
+    {
+        const QString speed = QStringLiteral("sys/class/net/eth0/speed");
+        put(speed, "-1\n");
+        qint64 now = 1000;
+        counters(100, 0, 10);
+        Sampler sampler(m_root.filePath(QStringLiteral("proc")), m_root.filePath(QStringLiteral("sys")), [&] { return now; });
+        sampler.setInterval(0);
+        for (const quint64 bytes : {100, 1100}) {
+            now += 1000;
+            counters(100, bytes, 10);
+            sampler.refresh();
+        }
+        put(speed, "1000\n");
+        const QList<double> values = sampler.interfaces().first().history.values;
+        QCOMPARE(values.size(), 2);
+        QCOMPARE(values.first(), 0.1);
+        QCOMPARE(values.last(), 1.0);
+    }
+    void groupingAndTiesIgnoreHashOrder()
+    {
+        for (int pid = 300; pid < 316; pid += 2) {
+            process(pid, 1, 0, 70, "mock-terminal", "mock-terminal");
+            process(pid + 1, pid, 0, 70, "mock-editor", "mock-editor");
+        }
+        for (int pid = 400; pid < 420; ++pid)
+            process(pid, 1, 0, 70);
+        Sampler sampler(m_root.filePath(QStringLiteral("proc")), m_root.filePath(QStringLiteral("sys")), [] { return qint64(1000); });
+        sampler.setInterval(0);
+        ProcessModel model(&sampler);
+        // An app started from another app keeps its own row and its own memory.
+        QCOMPARE(model.appCount(), 16);
+        for (int pid = 300; pid < 316; ++pid) {
+            const QModelIndex app = model.indexForKey(QStringLiteral("app:%1:70").arg(pid));
+            QVERIFY(app.isValid());
+            QCOMPARE(app.siblingAtColumn(ProcessModel::Memory).data(ProcessModel::ValueRole).toDouble(),
+                     10.0 * sysconf(_SC_PAGESIZE));
+        }
+        // Every row has 0% CPU, so the PID decides in both directions.
+        for (const auto order : {Qt::AscendingOrder, Qt::DescendingOrder}) {
+            model.sort(ProcessModel::Cpu, order);
+            const QModelIndex background = model.index(1, 0);
+            QVERIFY(model.rowCount(background) >= 20);
+            int last = 0;
+            for (int row = 0; row < model.rowCount(background); ++row) {
+                const int pid = model.index(row, 0, background).data(ProcessModel::PidsRole).toList().first().toInt();
+                QVERIFY(pid > last);
+                last = pid;
+            }
+        }
     }
     void liveReadOnlySnapshot()
     {

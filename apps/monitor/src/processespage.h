@@ -4,6 +4,7 @@
 
 #include "sampler.h"
 #include <QSet>
+#include <QStringList>
 #include <QWidget>
 
 class ProcessModel;
@@ -34,6 +35,7 @@ private:
     QTreeView *m_view;
     TotalsHeader *m_header;
     QSet<QString> m_expanded;
-    QString m_selectedKey;
+    QStringList m_selectedKeys;
+    QString m_currentKey;
     int m_scroll = 0;
 };

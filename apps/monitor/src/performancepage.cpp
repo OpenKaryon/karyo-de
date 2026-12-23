@@ -22,16 +22,19 @@ namespace Ui = Karyo::Ui;
 
 namespace {
 
-void drawSeries(QPainter &painter, const QRectF &area, const QList<double> &values, const QColor &color,
-                qreal width, int capacity = 60)
+void drawSeries(QPainter &painter, const QRectF &area, const History &history, const QColor &color, qreal width)
 {
+    const QList<double> &values = history.values;
     if (values.size() < 2)
         return;
     QPainterPath line;
-    const qreal step = area.width() / (capacity - 1);
-    const qreal startX = area.right() - step * (values.size() - 1);
+    // Place samples by time: the interval varies with the update speed.
+    const auto xAt = [&](qsizetype i) {
+        return area.right() - area.width() * (history.times.last() - history.times.at(i)) / History::WindowMs;
+    };
+    const qreal startX = xAt(0);
     for (int i = 0; i < values.size(); ++i) {
-        const QPointF p(startX + step * i, area.bottom() - qBound(0.0, values.at(i), 1.0) * area.height());
+        const QPointF p(xAt(i), area.bottom() - qBound(0.0, values.at(i), 1.0) * area.height());
         i == 0 ? line.moveTo(p) : line.lineTo(p);
     }
     QPainterPath fill = line;
@@ -73,7 +76,7 @@ struct Device
     QString title;
     QString line1;
     QString line2;
-    QList<double> history;
+    History history;
     QColor color;
 };
 
@@ -89,6 +92,13 @@ public:
     }
     void setDevices(const QList<Device> &devices)
     {
+        // Disks and interfaces come and go: follow the selected device, not its row.
+        const QString kind = m_current < m_devices.size() ? m_devices.at(m_current).kind : QString();
+        m_current = qBound(0, m_current, int(devices.size()) - 1);
+        for (int i = 0; i < devices.size(); ++i) {
+            if (devices.at(i).kind == kind)
+                m_current = i;
+        }
         m_devices = devices;
         setMinimumHeight(int(devices.size()) * RowHeight);
         update();
@@ -178,9 +188,9 @@ public:
         setMinimumHeight(220);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     }
-    void setSeries(const QList<double> &values, const QColor &color)
+    void setSeries(const History &history, const QColor &color)
     {
-        m_values = values;
+        m_history = history;
         m_color = color;
         update();
     }
@@ -197,12 +207,12 @@ protected:
         painter.setClipPath(clip);
         for (int i = 1; i < 4; ++i)
             painter.fillRect(QRectF(0, area.height() * i / 4.0, area.width(), 1), Ui::alpha(m_color, 22));
-        drawSeries(painter, area, m_values, m_color, 2.5);
+        drawSeries(painter, area, m_history, m_color, 2.5);
         painter.restore();
     }
 
 private:
-    QList<double> m_values;
+    History m_history;
     QColor m_color;
 };
 
@@ -309,29 +319,28 @@ void PerformancePage::refresh()
     QList<Device> devices;
     devices.append({QStringLiteral("cpu"), tr("CPU"), s.cpuModel(),
                     QStringLiteral("%1% · %2 GHz").arg(qRound(s.cpuPercent())).arg(s.cpuMhz() / 1000.0, 0, 'f', 2),
-                    s.cpuHistory().values, t.accent});
+                    s.cpuHistory(), t.accent});
     const double usedGb = (s.memTotal() - s.memAvailable()) / 1073741824.0;
     devices.append({QStringLiteral("memory"), tr("Memory"),
                     QStringLiteral("%1 / %2 GB (%3%)").arg(usedGb, 0, 'f', 1).arg(s.memTotal() / 1073741824.0, 0, 'f', 1)
                         .arg(qRound(s.memoryPercent())),
-                    QString(), s.memoryHistory().values, t.accent2});
+                    QString(), s.memoryHistory(), t.accent2});
     int diskIndex = 0;
     for (const DiskInfo &disk : s.disks()) {
         const QString where = disk.mountPoint.isEmpty() ? disk.name : disk.mountPoint;
         devices.append({QStringLiteral("disk:") + disk.name,
                         tr("Disk %1 (%2)").arg(diskIndex++).arg(where == QLatin1String("/") ? disk.name : where),
                         QStringLiteral("%1 · %2%").arg(disk.rotational ? tr("HDD") : tr("SSD")).arg(qRound(disk.busyPercent)),
-                        QString(), disk.history.values, t.accent2});
+                        QString(), disk.history, t.accent2});
     }
     for (const NetInfo &net : s.interfaces()) {
         const bool wifi = net.name.startsWith(QLatin1String("wl"));
         devices.append({QStringLiteral("net:") + net.name, wifi ? tr("Wi-Fi") : tr("Ethernet"),
                         QStringLiteral("%1 · ↓ %2").arg(net.name, bitsText(net.rxBytesPerSec)), QString(),
-                        net.history.values, t.accent});
+                        net.history, t.accent});
     }
-    const int current = qBound(0, m_devices->current(), int(devices.size()) - 1);
     m_devices->setDevices(devices);
-    const Device &d = devices.at(current);
+    const Device &d = devices.at(m_devices->current());
     m_chart->setSeries(d.history, d.color);
     m_title->setText(d.title);
 

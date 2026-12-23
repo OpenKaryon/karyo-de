@@ -275,7 +275,10 @@ void ProcessesPage::setFilter(const QString &text) { m_model->setFilter(text); }
 void ProcessesPage::saveState()
 {
     const QModelIndex current = m_view->currentIndex();
-    m_selectedKey = current.isValid() ? current.data(ProcessModel::KeyRole).toString() : QString();
+    m_currentKey = current.isValid() ? current.data(ProcessModel::KeyRole).toString() : QString();
+    m_selectedKeys.clear();
+    for (const auto &index : m_view->selectionModel()->selectedRows())
+        m_selectedKeys.append(index.data(ProcessModel::KeyRole).toString());
     m_scroll = m_view->verticalScrollBar()->value();
 }
 
@@ -292,11 +295,14 @@ void ProcessesPage::restoreState()
                 m_view->expand(index);
         }
     }
-    if (!m_selectedKey.isEmpty()) {
-        const QModelIndex index = m_model->indexForKey(m_selectedKey);
+    // The current row may be deselected, and other rows selected with it.
+    const QModelIndex current = m_model->indexForKey(m_currentKey);
+    if (current.isValid())
+        m_view->selectionModel()->setCurrentIndex(current, QItemSelectionModel::NoUpdate);
+    for (const QString &key : std::as_const(m_selectedKeys)) {
+        const QModelIndex index = m_model->indexForKey(key);
         if (index.isValid())
-            m_view->selectionModel()->setCurrentIndex(
-                index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            m_view->selectionModel()->select(index, QItemSelectionModel::Select | QItemSelectionModel::Rows);
     }
     m_view->verticalScrollBar()->setValue(m_scroll);
     m_header->setTotals({m_sampler->cpuPercent(), m_sampler->memoryPercent(), m_sampler->diskPercent(),

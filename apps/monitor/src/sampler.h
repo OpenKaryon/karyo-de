@@ -2,6 +2,7 @@
 // Periodic snapshots of /proc and /sys: processes, CPU, memory, disks, network.
 #pragma once
 
+#include <QByteArray>
 #include <QHash>
 #include <QList>
 #include <QObject>
@@ -16,6 +17,7 @@ struct ProcessInfo
     pid_t pid = 0;
     pid_t ppid = 0;
     uid_t uid = 0;
+    QByteArray comm;     // raw kernel name; a change means exec() or a rename
     QString name;        // comm, or the executable basename when comm is truncated
     QString command;     // full command line
     QString exe;         // executable basename
@@ -28,17 +30,23 @@ struct ProcessInfo
     double diskBytesPerSec = 0;
     quint64 cpuTicks = 0;
     quint64 ioBytes = 0;
+    bool ioKnown = false;     // ioBytes was readable in the last sample
     quint64 startTicks = 0;
 };
 
 struct History
 {
+    static constexpr qint64 WindowMs = 60000;
     QList<double> values;  // newest last, 0..1 for percentages
-    void push(double value, int limit = 60)
+    QList<qint64> times;   // sample time of each value, in milliseconds
+    void push(double value, qint64 now)
     {
         values.append(value);
-        while (values.size() > limit)
+        times.append(now);
+        while (now - times.first() > WindowMs) {
             values.removeFirst();
+            times.removeFirst();
+        }
     }
 };
 

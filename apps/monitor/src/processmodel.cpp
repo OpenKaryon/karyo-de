@@ -125,7 +125,14 @@ void ProcessModel::sortNodes(QList<std::shared_ptr<Node>> &nodes) const
             default: return x.name.compare(y.name, Qt::CaseInsensitive) < 0;
             }
         };
-        return ascending ? less(*a, *b) : less(*b, *a);
+        const Node &x = ascending ? *a : *b;
+        const Node &y = ascending ? *b : *a;
+        if (less(x, y))
+            return true;
+        if (less(y, x))
+            return false;
+        // Nodes arrive in hash order; the PID keeps ties in place across refreshes.
+        return a->pids.first() < b->pids.first();
     });
     for (auto &node : nodes)
         sortNodes(node->children);
@@ -160,17 +167,14 @@ void ProcessModel::rebuild()
     };
 
     QSet<pid_t> claimed;
-    // Collects the subtree of pid into node; a child with its own conda env
-    // becomes a separate workload instead.
-    std::function<void(pid_t, Node *, QList<pid_t> &)> collect = [&](pid_t pid, Node *node, QList<pid_t> &workloads) {
+    QSet<pid_t> roots;  // processes with their own row under Apps
+    // Collects the subtree of pid into node, except other apps and workloads:
+    // claiming those would make the grouping depend on hash order.
+    std::function<void(pid_t, Node *)> collect = [&](pid_t pid, Node *node) {
         for (pid_t child : childrenOf.value(pid)) {
-            if (claimed.contains(child))
+            if (claimed.contains(child) || roots.contains(child))
                 continue;
             const ProcessInfo &p = procs[child];
-            if (!p.environment.isEmpty() && p.environment != procs[pid].environment) {
-                workloads.append(child);
-                continue;
-            }
             claimed.insert(child);
             auto leaf = makeLeaf(p, p.name);
             leaf->parent = node;
@@ -179,7 +183,7 @@ void ProcessModel::rebuild()
             node->disk += p.diskBytesPerSec;
             node->pids.append(child);
             node->children.append(leaf);
-            collect(child, node, workloads);
+            collect(child, node);
         }
     };
 
@@ -191,7 +195,6 @@ void ProcessModel::rebuild()
     backgroundGroup->key = QStringLiteral("group:background");
 
     // Apps: user processes started from a desktop entry, plus conda workloads.
-    QList<pid_t> pending;
     for (auto it = procs.cbegin(); it != procs.cend(); ++it) {
         const ProcessInfo &p = *it;
         if (p.uid != self || p.ppid == 2)
@@ -206,14 +209,11 @@ void ProcessModel::rebuild()
             parentSameApp = parentApp != apps.constEnd() && parentApp->id == app->id;
         }
         if (isApp && !parentSameApp)
-            pending.append(p.pid);
+            roots.insert(p.pid);
         else if (!p.environment.isEmpty() && (!parent || parent->environment != p.environment))
-            pending.append(p.pid);
+            roots.insert(p.pid);
     }
-    while (!pending.isEmpty()) {
-        const pid_t pid = pending.takeFirst();
-        if (claimed.contains(pid))
-            continue;
+    for (const pid_t pid : std::as_const(roots)) {
         claimed.insert(pid);
         const ProcessInfo &p = procs[pid];
         const auto app = apps.constFind(p.exe);
@@ -233,9 +233,7 @@ void ProcessModel::rebuild()
         node->memory = p.rssBytes;
         node->disk = p.diskBytesPerSec;
         node->pids = {p.pid};
-        QList<pid_t> workloads;
-        collect(pid, node.get(), workloads);
-        pending.append(workloads);
+        collect(pid, node.get());
         appsGroup->children.append(node);
     }
 

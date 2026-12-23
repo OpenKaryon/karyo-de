@@ -131,7 +131,7 @@ void Sampler::sampleCpu(double elapsed)
     if (elapsed > 0 && total > m_cpuTotal && idle >= m_cpuIdle) {
         const double busy = double(total - m_cpuTotal) - double(idle - m_cpuIdle);
         m_cpuPercent = qBound(0.0, 100.0 * busy / double(total - m_cpuTotal), 100.0);
-        m_cpuHistory.push(m_cpuPercent / 100.0);
+        m_cpuHistory.push(m_cpuPercent / 100.0, m_lastSample);
     } else {
         m_cpuPercent = 0;
     }
@@ -167,7 +167,7 @@ void Sampler::sampleMemory()
                   + meminfoValue(meminfo, "SReclaimable");
     m_swapTotal = meminfoValue(meminfo, "SwapTotal");
     m_swapFree = meminfoValue(meminfo, "SwapFree");
-    m_memHistory.push(memoryPercent() / 100.0);
+    m_memHistory.push(memoryPercent() / 100.0, m_lastSample);
 }
 
 void Sampler::sampleProcesses(double elapsed)
@@ -196,9 +196,13 @@ void Sampler::sampleProcesses(double elapsed)
         const auto previous = m_processes.constFind(pid);
         const bool known = previous != m_processes.constEnd()
                            && previous->startTicks == f.at(19).toULongLong();
-        if (known) {
+        const QByteArray comm = stat.mid(open + 1, close - open - 1);
+        if (known)
             info = *previous;
-        } else {
+        // exec() keeps the PID and start time but replaces the program.
+        if (!known || info.comm != comm) {
+            info.comm = comm;
+            info.environment.clear();
             info.pid = pid;
             info.uid = QFileInfo(base).ownerId();
             info.startTicks = f.at(19).toULongLong();
@@ -208,7 +212,7 @@ void Sampler::sampleProcesses(double elapsed)
             const QList<QByteArray> argv = cmdline.split('\0');
             info.command = QString::fromLocal8Bit(cmdline).replace(QChar(u'\0'), QChar(u' '));
             info.exe = argv.isEmpty() ? QString() : QFileInfo(QString::fromLocal8Bit(argv.first())).fileName();
-            info.name = QString::fromLocal8Bit(stat.mid(open + 1, close - open - 1));
+            info.name = QString::fromLocal8Bit(comm);
             // comm is cut at 15 characters; prefer the executable's name then.
             if (info.name.size() >= 15 && info.exe.startsWith(info.name))
                 info.name = info.exe;
@@ -234,15 +238,22 @@ void Sampler::sampleProcesses(double elapsed)
         info.cpuTicks = ticks;
         // Per-process I/O is readable for the user's own processes only.
         quint64 io = 0;
+        bool ioKnown = false;
         if (info.uid == self) {
             const QList<QByteArray> lines = readAll(base + QStringLiteral("/io")).split('\n');
             for (const QByteArray &line : lines) {
-                if (line.startsWith("read_bytes:") || line.startsWith("write_bytes:"))
+                if (line.startsWith("read_bytes:") || line.startsWith("write_bytes:")) {
                     io += line.mid(line.indexOf(':') + 1).trimmed().toULongLong();
+                    ioKnown = true;
+                }
             }
         }
-        info.diskBytesPerSec = (known && elapsed > 0 && io >= info.ioBytes) ? (io - info.ioBytes) / elapsed : 0;
+        // A lifetime total after an unreadable sample is not a delta.
+        info.diskBytesPerSec = (known && elapsed > 0 && ioKnown && info.ioKnown && io >= info.ioBytes)
+                                   ? (io - info.ioBytes) / elapsed
+                                   : 0;
         info.ioBytes = io;
+        info.ioKnown = ioKnown;
         next.insert(pid, info);
     }
     m_processes = std::move(next);
@@ -278,7 +289,7 @@ void Sampler::sampleDisks(double elapsed)
             disk.busyPercent = qBound(0.0, (ioTicks - disk.ioTicks) / (elapsed * 10.0), 100.0);
             disk.readBytesPerSec = (read - disk.sectorsRead) * 512.0 / elapsed;
             disk.writeBytesPerSec = (written - disk.sectorsWritten) * 512.0 / elapsed;
-            disk.history.push(disk.busyPercent / 100.0);
+            disk.history.push(disk.busyPercent / 100.0, m_lastSample);
         } else {
             disk.busyPercent = disk.readBytesPerSec = disk.writeBytesPerSec = 0;
         }
@@ -335,9 +346,16 @@ void Sampler::sampleNetwork(double elapsed)
             net.rxBytesPerSec = (rx - net.rxBytes) / elapsed;
             net.txBytesPerSec = (tx - net.txBytes) / elapsed;
             const double rate = net.rxBytesPerSec + net.txBytesPerSec;
-            net.peak = qMax(net.peak, rate);
+            if (rate > net.peak) {
+                // Without a link speed the peak is the scale: keep older values on it.
+                if (net.linkMbps == 0) {
+                    for (double &value : net.history.values)
+                        value *= net.peak / rate;
+                }
+                net.peak = rate;
+            }
             const double capacity = net.linkMbps > 0 ? net.linkMbps * 1e6 / 8 : net.peak;
-            net.history.push(qBound(0.0, rate / capacity, 1.0));
+            net.history.push(qBound(0.0, rate / capacity, 1.0), m_lastSample);
         } else {
             net.rxBytesPerSec = net.txBytesPerSec = 0;
         }

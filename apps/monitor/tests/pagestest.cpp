@@ -2,11 +2,14 @@
 #include "processactions.h"
 #include "processespage.h"
 #include "performancepage.h"
+#include "processmodel.h"
 #include "tablepages.h"
 #include <QAbstractButton>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QItemSelectionModel>
+#include <QLabel>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QSettings>
@@ -105,6 +108,98 @@ private Q_SLOTS:
         QCOMPARE(read(log).trimmed(), QByteArray("--user start -- fixture.service"));
         QTRY_VERIFY_WITH_TIMEOUT(page.findChildren<QProcess *>().isEmpty(), 5000);
         qputenv("PATH", oldPath);
+    }
+    void refreshKeepsSelectedProcesses()
+    {
+        const QString proc = m_root.filePath(QStringLiteral("selection/proc"));
+        const auto process = [&](int pid, int ticks) {
+            const QByteArray id = QByteArray::number(pid);
+            QList<QByteArray> fields(22, QByteArray("0"));
+            fields[0] = "S";
+            fields[1] = "1";
+            fields[11] = QByteArray::number(ticks);
+            fields[19] = "7";
+            write(proc + QStringLiteral("/%1/stat").arg(pid), id + " (fixture" + id + ") " + fields.join(' '));
+            write(proc + QStringLiteral("/%1/cmdline").arg(pid), "fixture" + id);
+        };
+        for (int pid = 100; pid < 103; ++pid)
+            process(pid, 0);
+        qint64 now = 1000;
+        Sampler sampler(proc, m_root.filePath(QStringLiteral("selection/sys")), [&] { return now; });
+        sampler.setInterval(0);
+        ProcessesPage page(&sampler);
+        auto *view = page.findChild<QTreeView *>();
+        QVERIFY(view);
+        auto *model = qobject_cast<ProcessModel *>(view->model());
+        QVERIFY(model);
+        view->sortByColumn(ProcessModel::Cpu, Qt::DescendingOrder);
+        const auto selected = [view] {
+            QStringList keys;
+            for (const QModelIndex &index : view->selectionModel()->selectedRows())
+                keys.append(index.data(ProcessModel::KeyRole).toString());
+            keys.sort();
+            return keys;
+        };
+        const QString first = QStringLiteral("pid:100:7");
+        const QString second = QStringLiteral("pid:102:7");
+        const auto select = QItemSelectionModel::Select | QItemSelectionModel::Rows;
+        view->selectionModel()->select(model->indexForKey(first), select);
+        view->selectionModel()->setCurrentIndex(model->indexForKey(second), select);
+        QCOMPARE(selected(), QStringList({first, second}));
+        // Rows move: the last process becomes the busiest and a new one appears.
+        now += 1000;
+        process(102, 20);
+        process(103, 0);
+        sampler.refresh();
+        QCOMPARE(model->indexForKey(second).row(), 0);
+        QCOMPARE(selected(), QStringList({first, second}));
+        QCOMPARE(view->currentIndex().data(ProcessModel::KeyRole).toString(), second);
+        // A deselected current row stays deselected.
+        view->selectionModel()->select(view->currentIndex(), QItemSelectionModel::Deselect | QItemSelectionModel::Rows);
+        sampler.refresh();
+        QCOMPARE(selected(), QStringList({first}));
+        // An exited process does not pass its selection to another row.
+        QVERIFY(QDir(proc + QStringLiteral("/100")).removeRecursively());
+        sampler.refresh();
+        QVERIFY(selected().isEmpty());
+    }
+    void refreshFollowsSelectedDevice()
+    {
+        const QString root = m_root.filePath(QStringLiteral("devices"));
+        const QByteArray sda = "8 0 sda 1 0 10 0 1 0 10 0 0 10 0\n";
+        write(root + QStringLiteral("/proc/diskstats"), sda);
+        write(root + QStringLiteral("/proc/net/dev"), "header\nheader\neth0: 1 0 0 0 0 0 0 0 1 0\n");
+        QVERIFY(QDir().mkpath(root + QStringLiteral("/sys/class/net/eth0/device")));
+        qint64 now = 1000;
+        Sampler sampler(root + QStringLiteral("/proc"), root + QStringLiteral("/sys"), [&] { return now; });
+        sampler.setInterval(0);
+        PerformancePage page(&sampler);
+        page.resize(1000, 700);
+        page.show();
+        QWidget *devices = nullptr;
+        for (auto *widget : page.findChildren<QWidget *>()) {
+            if (widget->inherits("DeviceList"))
+                devices = widget;
+        }
+        QVERIFY(devices);
+        const auto shows = [&page](const QString &text) {
+            for (const auto *label : page.findChildren<QLabel *>()) {
+                if (label->text() == text)
+                    return true;
+            }
+            return false;
+        };
+        // Rows: CPU, memory, sda, eth0.
+        const int rowHeight = devices->minimumHeight() / 4;
+        QTest::mouseClick(devices, Qt::LeftButton, {}, QPoint(20, 3 * rowHeight + 10));
+        QVERIFY(shows(QStringLiteral("eth0")));
+        // A new disk is listed before the network interfaces.
+        now += 1000;
+        write(root + QStringLiteral("/proc/diskstats"), sda + "8 16 sdb 1 0 10 0 1 0 10 0 0 10 0\n");
+        sampler.refresh();
+        QCOMPARE(sampler.disks().size(), 2);
+        QVERIFY(shows(QStringLiteral("eth0")));
+        QVERIFY(!shows(QStringLiteral("sdb")));
     }
     void controlsOnlyTheSampledChild()
     {
