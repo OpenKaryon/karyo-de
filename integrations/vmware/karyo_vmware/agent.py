@@ -37,23 +37,45 @@ class Agent:
         self.display=display;self.commands=commands;self.clock=clock;self.binder=binder;self.factory=factory;self.external=external
         self.lock=None;self.children=[];self.active=False;self.due=0;self.started=0;self.failures=0
         self.monitor=monitor
+        self.follower=None;self.display_due=0;self.display_started=0;self.display_failures=0
 
     def stop(self):
         if self.monitor is not None:self.monitor.poll(None,self.clock())
         for child in self.children:child.stop()
-        self.children=[]
+        self.children=[];self.follower=None
         if self.lock is not None:os.close(self.lock);self.lock=None
+
+    def delay_display(self,now):
+        self.display_due=now+DELAYS[min(self.display_failures,len(DELAYS)-1)];self.display_failures+=1
+
+    def follow(self,now):
+        """Start or recover the display follower without disturbing the channel pair."""
+        if self.display is None:return
+        if self.follower is None:
+            if now<self.display_due:return
+            try:self.follower=self.display(self.lock)
+            except OSError:self.delay_display(now);return
+            self.children.append(self.follower);self.display_started=now
+        elif self.follower.alive():
+            if now-self.display_started>60:self.display_failures=0
+        else:
+            # It stays owned if its group cannot be stopped. Replacement waits
+            # for a later tick, which has a fresh active-session check.
+            self.follower.stop();self.children.remove(self.follower);self.follower=None
+            self.delay_display(now)
 
     def tick(self,active):
         now=self.clock()
         if not active:
-            self.stop();self.active=False;self.due=now+1.5;self.failures=0;return
+            self.stop();self.active=False;self.due=now+1.5;self.failures=0
+            # Returning must reset the resolution without an old display backoff.
+            self.display_due=0;self.display_failures=0;return
         self.active=True
         if self.children:
-            if all(child.alive() for child in self.children):
+            if all(child.alive() for child in self.children if child is not self.follower):
                 if self.monitor is not None:self.monitor.poll(self.children[0].process.pid,now)
                 if now-self.started>60:self.failures=0
-                return
+                self.follow(now);return
             self.stop();self.due=now+DELAYS[min(self.failures,len(DELAYS)-1)];self.failures+=1
         if now<self.due:return
         self.lock=self.binder()
@@ -61,8 +83,7 @@ class Agent:
         try:
             if self.external():self.stop();self.due=now+.5;return
             for command in self.commands:self.children.append(self.factory(command,self.lock))
-            if self.display is not None:self.children.append(self.display(self.lock))
-            self.started=now
+            self.follow(now);self.started=now
         except BaseException:self.stop();raise
 
 def main():

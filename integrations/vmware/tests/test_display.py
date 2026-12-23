@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-import os,subprocess,sys,tempfile,unittest
+import contextlib,io,os,subprocess,sys,tempfile,unittest
 from pathlib import Path
 sys.dont_write_bytecode=True
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -86,6 +86,46 @@ class FollowerTests(unittest.TestCase):
     def test_recheck_corrects_one_late_competing_mode_change(self):
         self.tick();self.tick(.5);self.current='800x600';self.tick(3)
         self.assertEqual(self.current,'1152x720');self.current='800x600';self.tick(3);self.assertEqual(self.current,'800x600')
+
+
+class MultipleOutputTests(unittest.TestCase):
+    def setUp(self):
+        self.now=10.;self.active=True;self.lock_on_failure=False;self.broken={'Virtual-1'};self.writes=[]
+        self.preferred={'Virtual-1':'1152x720','Virtual-2':'1024x768'};self.current=dict.fromkeys(self.preferred,'1280x800')
+        def request(arguments):
+            if not arguments:return ''.join(output(mode,name=name) for name,mode in self.current.items())
+            name=arguments[1];self.writes.append(name)
+            if name in self.broken:
+                if self.lock_on_failure:self.active=False
+                raise subprocess.TimeoutExpired('wlr-randr',2)
+            self.current[name]=arguments[-1];return ''
+        self.follower=Follower(request,lambda:self.active,clock=lambda:self.now,read=lambda:dict(self.preferred))
+        self.errors=io.StringIO();redirect=contextlib.redirect_stderr(self.errors)
+        redirect.__enter__();self.addCleanup(redirect.__exit__,None,None,None)
+
+    def tick(self,after=0,active=True):self.now+=after;self.follower.tick(active)
+
+    def test_failed_output_does_not_starve_the_next_and_is_retried(self):
+        self.tick();self.tick(.5);self.assertEqual(self.writes,['Virtual-1','Virtual-2'])
+        self.assertEqual(self.current,{'Virtual-1':'1280x800','Virtual-2':'1024x768'})
+        self.broken.clear();self.tick(4.5);self.assertEqual(len(self.writes),2)
+        self.tick(.5);self.assertEqual(self.current,self.preferred)
+
+    def test_retry_keeps_manual_mode_of_healthy_output_until_return(self):
+        self.tick();self.tick(.5);self.tick(3);self.current['Virtual-2']='800x600'
+        self.tick(2);self.tick(5);self.assertEqual(self.writes,['Virtual-1','Virtual-2','Virtual-1','Virtual-1'])
+        self.assertEqual(self.current['Virtual-2'],'800x600')
+        self.tick(.5,active=False);self.tick(.5);self.tick(.5);self.assertEqual(self.current['Virtual-2'],'1024x768')
+
+    def test_session_loss_during_failed_request_blocks_the_next_output(self):
+        self.lock_on_failure=True;self.tick();self.tick(.5);self.tick(.5)
+        self.assertEqual(self.writes,['Virtual-1']);self.assertEqual(self.current['Virtual-2'],'1280x800')
+
+    def test_healthy_output_does_not_repeat_the_failure_message(self):
+        self.tick();self.tick(.5);self.tick(3);self.tick(2)
+        self.assertEqual(self.errors.getvalue().count('mode request failed'),1)
+        self.broken.clear();self.tick(5);self.broken.add('Virtual-1');self.preferred['Virtual-1']='1280x800'
+        self.tick(.5);self.tick(.5);self.assertEqual(self.errors.getvalue().count('mode request failed'),2)
 
 
 class DisplayContractTests(unittest.TestCase):

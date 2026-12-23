@@ -45,32 +45,42 @@ def current_modes(text):
 class Follower:
     def __init__(self,request,state,*,clock=time.monotonic,read=preferred_modes):
         self.request=request;self.state=state;self.clock=clock;self.read=read
-        self.observed=None;self.next_scan=0;self.due=None;self.checks=0;self.reported=False
+        self.observed=None;self.next_scan=0;self.due={};self.checks={};self.failed=set()
+
+    def retry(self,names,now):
+        if not self.failed:print('karyo-vmware-display: mode request failed; retrying.',file=sys.stderr,flush=True)
+        self.failed.update(names)
+        for name in names:self.due[name]=now+5
 
     def tick(self,active):
         now=self.clock()
         if not active:
-            self.observed=None;self.next_scan=0;self.due=None;return
+            self.observed=None;self.next_scan=0;self.due={};return
         if now<self.next_scan:return
         self.next_scan=now+.5
         preferred=self.read()
         if preferred!=self.observed:
-            self.observed=preferred;self.due=now+.5 if preferred else None;self.checks=1;return
-        if self.due is None or now<self.due:return
-        self.due=None
+            self.observed=preferred;self.due=dict.fromkeys(preferred,now+.5);self.checks=dict.fromkeys(preferred,1)
+            self.failed.intersection_update(preferred);return
+        # Outputs are scheduled separately: retrying a failed one must neither
+        # starve the others nor override their later manual modes. An output
+        # left due by an inactive session is reconsidered at the next scan.
+        waiting=[name for name,due in self.due.items() if due<=now]
+        if not waiting:return
         try:
-            if self.state() is not True:self.due=now+.5;return
+            if self.state() is not True:return
             current=current_modes(self.request([]))
-            for name,mode in preferred.items():
-                if name in current and current[name]!=mode:
-                    if self.state() is not True:self.due=now+.5;return
+        except (OSError,subprocess.SubprocessError):self.retry(waiting,now);return
+        for name in waiting:
+            mode=preferred[name]
+            if name in current and current[name]!=mode:
+                try:
+                    if self.state() is not True:return
                     self.request(['--output',name,'--custom-mode',mode])
-            self.reported=False
-            if self.checks:self.checks-=1;self.due=now+3
-        except (OSError,subprocess.SubprocessError):
-            self.due=now+5
-            if not self.reported:print('karyo-vmware-display: mode request failed; retrying.',file=sys.stderr,flush=True)
-            self.reported=True
+                except (OSError,subprocess.SubprocessError):self.retry([name],now);continue
+            self.failed.discard(name)
+            if self.checks[name]:self.checks[name]-=1;self.due[name]=now+3
+            else:del self.due[name]
 
 
 def main():

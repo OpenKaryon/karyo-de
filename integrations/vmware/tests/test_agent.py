@@ -54,6 +54,56 @@ class AgentPolicyTests(unittest.TestCase):
         value.tick(True);self.assertIn(display,value.children)
         value.tick(False);self.assertTrue(display.stopped);self.assertIsNone(value.lock)
 
+    def make_display(self):
+        value=self.make();self.followers=[]
+        def create(lock):
+            self.assertEqual(lock,value.lock)
+            child=FakeChild();self.followers.append(child);return child
+        value.display=create;return value
+
+    def test_failed_follower_recovers_without_restarting_the_healthy_pair(self):
+        value=self.make_display();value.tick(True);fd=value.lock
+        for count,delay in enumerate((2,5),1):
+            self.followers[-1].running=False;value.tick(True)
+            self.assertTrue(self.followers[-1].stopped);self.assertEqual(value.children,self.children)
+            self.now+=delay-.5;value.tick(True);self.assertEqual(len(self.followers),count)
+            self.now+=.5;value.tick(True);self.assertEqual(len(self.followers),count+1)
+            self.assertIn(self.followers[-1],value.children)
+        self.assertEqual(len(self.children),2);self.assertFalse(any(child.stopped for child in self.children))
+        self.assertEqual(value.lock,fd);os.fstat(fd)
+        self.now+=61;value.tick(True);self.followers[-1].running=False;value.tick(True)
+        self.assertEqual(value.display_due,self.now+2)
+
+    def test_return_restarts_follower_without_its_old_backoff(self):
+        value=self.make_display();value.tick(True)
+        for delay in agent.DELAYS[:-1]:
+            self.followers[-1].running=False;value.tick(True);self.now+=delay;value.tick(True)
+        self.followers[-1].running=False;value.tick(True);count=len(self.followers)
+        self.assertEqual(value.display_due,self.now+60)
+        value.tick(False);self.assertIsNone(value.lock);self.assertTrue(all(child.stopped for child in self.children))
+        self.now+=1.;value.tick(False);self.assertEqual(len(self.followers),count)
+        self.now+=1.5;value.tick(True);self.assertEqual(len(self.followers),count+1)
+        self.assertIn(self.followers[-1],value.children)
+
+    def test_pair_failure_still_stops_the_follower_and_releases_the_channel(self):
+        value=self.make_display();value.tick(True);self.children[0].running=False
+        value.tick(True);self.assertTrue(self.followers[0].stopped);self.assertIsNone(value.lock)
+        self.now+=2.;value.tick(True);self.assertEqual((len(self.children),len(self.followers)),(4,2))
+
+    def test_unstoppable_failed_follower_keeps_the_channel_reserved(self):
+        value=self.make_display();value.tick(True);follower=self.followers[0];follower.running=False
+        with patch.object(follower,'stop',side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):value.tick(True)
+            self.assertIn(follower,value.children)
+            with self.assertRaises(RuntimeError):value.stop()
+            os.fstat(value.lock)
+
+    def test_follower_launch_failure_backs_off_with_the_pair_running(self):
+        value=self.make_display();create=value.display;value.display=lambda lock:os.stat('/nonexistent/follower')
+        value.tick(True);self.assertEqual(value.children,self.children);self.assertEqual(value.display_due,self.now+2)
+        value.display=create;self.now+=2.;value.tick(True)
+        self.assertEqual(len(self.followers),1);self.assertEqual(len(self.children),2)
+
     def test_non_vmware_exits_without_session_or_lock_operations(self):
         with patch.object(agent.os,'getuid',return_value=1001),patch.object(agent.os,'geteuid',return_value=1001),patch.object(agent,'on_vmware',return_value=False),patch.object(agent,'Session') as lookup,patch.object(sys,'argv',['agent']):
             self.assertEqual(agent.main(),0);lookup.assert_not_called()
