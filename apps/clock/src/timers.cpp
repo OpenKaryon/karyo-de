@@ -141,7 +141,11 @@ void TimerModel::pause(int index)
     Timer &t = m_timers[index];
     if (t.state != State::Running)
         return;
-    t.left = qMax<qint64>(0, t.deadline - m_now());
+    const qint64 left = t.deadline - m_now();
+    // Already over, only not ticked yet: it finishes instead of pausing at 0.
+    if (left <= 0)
+        return;
+    t.left = left;
     t.state = State::Paused;
     touch();
 }
@@ -189,9 +193,12 @@ void TimerModel::tick()
     }
     if (finished.isEmpty())
         return;
-    touch();
+    save();
+    // Before changed(): a hidden Clock quits on a change that leaves nothing
+    // running and no alarm.
     for (const QString &id : std::as_const(finished))
         Q_EMIT this->finished(id);
+    Q_EMIT changed();
 }
 
 void TimerModel::touch()

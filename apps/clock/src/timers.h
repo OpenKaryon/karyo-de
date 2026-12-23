@@ -52,7 +52,7 @@ public:
 
 Q_SIGNALS:
     void changed();
-    void finished(const QString &id);
+    void finished(const QString &id);  // comes before the tick's changed()
 
 private:
     void load();

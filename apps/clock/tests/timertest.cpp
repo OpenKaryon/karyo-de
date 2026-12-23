@@ -79,6 +79,40 @@ int main(int argc, char **argv)
         expect(model.timers().size() == 1 && model.timers().at(0).name == QLatin1String("Gel"), "remove");
     }
 
+    // Two run out at once, on a late tick. A hidden Clock quits on a change
+    // with nothing running and no alarm, so the finishes come first.
+    {
+        TimerModel model(QString(), clock);
+        model.add(QStringLiteral("Wash"), 10'000);
+        model.add(QStringLiteral("Thaw"), 10'000);
+        model.start(0);
+        model.start(1);
+        const qint64 deadline = now + 10'000;
+        QStringList events;
+        QObject::connect(&model, &TimerModel::changed, [&] { events.append(QStringLiteral("changed")); });
+        QObject::connect(&model, &TimerModel::finished, [&](const QString &id) { events.append(id); });
+        now += 10'200;
+        model.tick();
+        expect(events == QStringList{model.timers().at(0).id, model.timers().at(1).id, QStringLiteral("changed")},
+               "both finishes come before the change");
+        expect(model.timers().at(0).finishedAt == deadline && model.timers().at(1).finishedAt == deadline,
+               "a late tick keeps the time it ended");
+    }
+
+    // Pause between the end and the tick that notices it.
+    {
+        TimerModel model(QString(), clock);
+        int finished = 0;
+        QObject::connect(&model, &TimerModel::finished, [&] { ++finished; });
+        model.add(QStringLiteral("Spin"), 10'000);
+        model.start(0);
+        now += 10'100;
+        model.pause(0);
+        model.tick();
+        expect(finished == 1 && model.timers().at(0).state == TimerModel::State::Done,
+               "a pause after the end still finishes");
+    }
+
     if (failures == 0)
         std::printf("all passed\n");
     return failures == 0 ? 0 : 1;

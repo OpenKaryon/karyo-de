@@ -98,9 +98,10 @@ TimerCard::TimerCard(TimerModel *model, const QString &id, QWidget *parent)
     m_more->setFixedHeight(40);
     connect(m_more, &QAbstractButton::clicked, this, [this] {
         const bool done = m_model->timers().at(index()).state == State::Done;
-        if (done)
-            Q_EMIT stopRequested(m_id);  // stops the alarm; the minute then runs
+        // The minute runs first: stopping resets a timer that is still done.
         m_model->addTime(index(), Minute);
+        if (done)
+            Q_EMIT stopRequested(m_id);
     });
     bottom->addWidget(m_more);
     bottom->addStretch(1);
@@ -438,11 +439,20 @@ void TimersPage::addTimer()
 
 void TimersPage::editTimer(const QString &id)
 {
-    const int index = m_model->indexOf(id);
+    int index = m_model->indexOf(id);
     if (index < 0)
         return;
     const TimerModel::Timer t = m_model->timers().at(index);
     TimerDialog dialog(t.name, t.duration, this);
-    if (dialog.exec() == QDialog::Accepted && m_model->indexOf(id) >= 0)
-        m_model->edit(m_model->indexOf(id), dialog.name(), dialog.duration());
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    index = m_model->indexOf(id);
+    if (index < 0)
+        return;
+    // It may have finished meanwhile. A new length starts over, so its alarm
+    // has to go, or the next finish would stay silent.
+    const TimerModel::Timer &current = m_model->timers().at(index);
+    if (current.state == State::Done && dialog.duration() != current.duration)
+        Q_EMIT stopRequested(id);
+    m_model->edit(index, dialog.name(), dialog.duration());
 }
