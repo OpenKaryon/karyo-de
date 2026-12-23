@@ -14,10 +14,11 @@ SHARED_GROUPS = ("audio", "video", "plugdev", "netdev", "bluetooth", "scanner", 
 
 
 class CreationError(RuntimeError):
-    def __init__(self, name, retained=False):
+    def __init__(self, name, retained=False, detail=""):
         self.name = name
         self.retained = retained
         super().__init__(f"Desktop {name} needs administrator review; account data was retained."
+                         + (f" {detail}." if detail else "")
                          if retained else f"Could not create desktop {name}; its pending account was rolled back.")
 
 
@@ -170,6 +171,22 @@ class AccountProvisioner:
                 return name
         raise ValueError("The desktop name, group, metadata or home directory is already in use")
 
+    def retry_home_close(self, name):
+        """Retry an unconfirmed close for a retained account that was never activated."""
+        from .encrypted_home import EncryptedHomes
+        if os.geteuid() != 0:
+            raise PermissionError("Only the privileged desktop helper closes encrypted homes")
+        with self.store.locked():
+            account = self.backend.accounts.account(account_name(name))
+            # encrypt_home sets a password before encryption. Account expiry,
+            # not the initial password placeholder, persists until activation.
+            if (self.store.has_settings(name) or name in self.store.workspace_names()
+                    or any(name in family for family in self.store.ownership().families)
+                    or self.backend.accounts.expiry_day(name) != 1
+                    or self.backend.has_processes(account.uid)):
+                raise ValueError("Only an unpublished, locked desktop without processes can retry its home close")
+            EncryptedHomes().close(account)
+
     def add(self, caller_uid, caption, *, name="", protection="none", password=None,
             home_encryption="none", on_leave="keep", application_role="", vpn_chain=None,
             chain_seed=None, workstation=False):
@@ -243,7 +260,12 @@ class AccountProvisioner:
                 # startup must hold the same store lock while reading eligibility.
                 self.backend.activate(pending, settings, password, owner_hash)
                 return pending.account
-            except Exception:
+            except Exception as error:
+                detail = ""
+                if encryption_started:
+                    from .encrypted_home import HomeBusy
+                    if isinstance(error, HomeBusy):
+                        detail = str(error)
                 if pending is None:
                     # A failed useradd can have partial effects. Never delete an
                     # account whose complete new identity we did not capture.
@@ -272,5 +294,5 @@ class AccountProvisioner:
                         self.store.remove_new_settings(child, settings)
                     self.backend.remove_pending(pending)
                 except Exception:
-                    raise CreationError(child, retained=True) from None
+                    raise CreationError(child, retained=True, detail=detail) from None
                 raise CreationError(child) from None

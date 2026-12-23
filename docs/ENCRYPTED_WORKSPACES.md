@@ -16,6 +16,20 @@ Busy files retain the runtime receipt and are retried; neither a successful tool
 exit nor a stopped compositor is sufficient. Restart reconciliation checks homes
 before retiring the remaining network receipts too.
 
+If only the permissions of a verified home have changed, closure remains
+pending. The controller reports the UID and observed mode. An administrator
+should inspect the account and directory and restore mode `0700` only after
+confirming the change is appropriate. The running controller retries closure
+without closing DNS twice. If restart recovery already stopped with a retained
+receipt, retry recovery after correcting the mode. A different owner, device,
+inode or encryption policy requires separate review. Keep the original receipt.
+
+For interrupted creation, the privileged provisioning library provides
+`AccountProvisioner.retry_home_close(name)` for the expired account before
+publication. It checks for existing settings, family membership, a workspace
+name and running processes before attempting the verified lock. Successful
+closure leaves the account expired and the provisioning state intact for review.
+
 The main workspace is signed out through the login manager. Changing its leave
 policy to `close` is refused; automatic child retirement does not replace a main
 login-manager session. Existing policies omit both new defaults when serialized,

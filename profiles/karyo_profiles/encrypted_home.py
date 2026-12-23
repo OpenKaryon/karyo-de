@@ -14,6 +14,7 @@ import stat
 import shutil
 import struct
 import subprocess
+import sys
 
 from .model import account_name, root_file
 from .storage import atomic_write, trusted_directory
@@ -21,6 +22,8 @@ from .storage import atomic_write, trusted_directory
 POLICY_EX = 0xc0096616
 KEY_STATUS = 0xc080661a
 ABSENT, PRESENT, INCOMPLETE = 1, 2, 3
+# Controllers retry on every poll; report each permission change only once.
+_reported = {}
 
 
 class HomeEncryptionError(RuntimeError):
@@ -28,7 +31,11 @@ class HomeEncryptionError(RuntimeError):
 
 
 class HomeBusy(HomeEncryptionError):
-    pass
+    """Closure is unconfirmed; retain the receipts and call close() again."""
+
+
+class HomePermissionsChanged(HomeBusy):
+    """The captured home itself is verified, but its mode is no longer 0700."""
 
 
 def policy(fd):
@@ -118,7 +125,7 @@ class EncryptedHomes:
             raise HomeEncryptionError("Initialize fscrypt v2 and enable its maintained PAM password module before creating encrypted workspaces") from None
 
     @staticmethod
-    def open_home(account):
+    def _open_home(account, *, require_private):
         home = Path(account.home)
         account_name(account.name)
         if home != Path("/home") / account.name:
@@ -134,33 +141,59 @@ class EncryptedHomes:
         if info.st_dev != parent_device:
             os.close(fd)
             raise HomeEncryptionError("Encrypted workspace homes must share their parent filesystem")
-        if info.st_uid != account.uid or info.st_gid != account.gid or stat.S_IMODE(info.st_mode) != 0o700:
+        if info.st_uid != account.uid or info.st_gid != account.gid:
             os.close(fd)
             raise HomeEncryptionError("Encrypted workspace home ownership changed")
+        if require_private and stat.S_IMODE(info.st_mode) != 0o700:
+            os.close(fd)
+            raise HomeEncryptionError("Encrypted workspace home permissions must be 0700")
         return fd
 
-    def capture(self, account):
-        fd = self.open_home(account)
+    @staticmethod
+    def open_home(account):
+        return EncryptedHomes._open_home(account, require_private=True)
+
+    def _inspect(self, account, *, require_private):
+        """Read identity and mode from one descriptor, without authorizing any use."""
+        fd = self._open_home(account, require_private=require_private)
         try:
             info = os.fstat(fd)
             identifier = policy(fd)
             if identifier is None:
                 raise HomeEncryptionError("The workspace home is not encrypted")
             return HomeIdentity(1, account.name, account.uid, account.gid, account.home,
-                                info.st_dev, info.st_ino, identifier)
+                                info.st_dev, info.st_ino, identifier), stat.S_IMODE(info.st_mode)
         finally:
             os.close(fd)
 
+    def capture(self, account):
+        return self._inspect(account, require_private=True)[0]
+
     def expected(self, account):
+        """Return the verified private home; only a changed mode is retryable."""
         directory = trusted_directory(self.directory)
         try:
             value = json.loads(root_file(account_name(account.name) + ".json", dir_fd=directory))
-            actual = self.capture(account)
-            if value != asdict(actual):
-                raise HomeEncryptionError("Captured encrypted home identity changed")
-            return actual
         finally:
             os.close(directory)
+        actual, mode = self._inspect(account, require_private=False)
+        if value != asdict(actual):
+            # Device numbers can change across boots, but clones and snapshots
+            # share inode, owner and policy. Never rebind the receipt here.
+            if (isinstance(value, dict) and type(value.get("device")) is int
+                    and dict(value, device=actual.device) == asdict(actual)):
+                raise HomeEncryptionError("Encrypted home device number changed; a matching inode does not "
+                                          "prove the same home, so administrator review is required")
+            raise HomeEncryptionError("Captured encrypted home identity changed")
+        if mode != 0o700:
+            message = (f"Encrypted home for UID {account.uid} has mode {mode:04o} instead of 0700. "
+                       "Closure is pending. Review the change, restore mode 0700, then retry the close")
+            if _reported.get(account.name) != mode:
+                _reported[account.name] = mode
+                print("karyo-encrypted-home: " + message, file=sys.stderr, flush=True)
+            raise HomePermissionsChanged(message)
+        _reported.pop(account.name, None)
+        return actual
 
     def initialize(self, account, password, *, before_lock=None):
         if os.geteuid() != 0:
@@ -214,6 +247,7 @@ class EncryptedHomes:
         return receipt
 
     def close(self, account):
+        """Lock the verified home. HomeBusy means pending: call again to retry."""
         expected = self.expected(account)
         # An open descriptor of the encrypted directory itself pins its key.
         # Inspect the key through the unencrypted parent on the same filesystem.

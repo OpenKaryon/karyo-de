@@ -517,14 +517,13 @@ class SessionRegistry:
                     observer = scope.network_service;scope.network_service = None
                     retire_network_service(self.journal, scope.dns, observer)
                 except (GraphicalPending,ManagerPending,NetworkServicePending,HostBusPending,WorkerPending):continue
-                if scope.chain_forwarder is not None:
-                    # An encrypted home may defer retirement beyond DNS shutdown.
-                    if 'chain_dns' in self.journal.record(scope.token):
-                        scope.chain_forwarder.close()
-                    if 'dns' in self.journal.record(scope.token):
-                        scope.dns.close()
-                else:
+                # Home closure can defer either kind of session past DNS shutdown.
+                if scope.chain_forwarder is not None and 'chain_dns' in self.journal.record(scope.token):
+                    scope.chain_forwarder.close()
+                if 'dns' in self.journal.record(scope.token):
                     scope.dns.close()
+                elif not scope.dns.files.closed:
+                    raise JournalRetained("The private DNS receipt disappeared before shutdown")
                 if self.store.settings(scope.manager.account.name).home_encryption == "fscrypt":
                     from .encrypted_home import EncryptedHomes, HomeBusy
                     try:

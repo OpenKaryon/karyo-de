@@ -15,6 +15,48 @@ from test_journal_session import active,ACCOUNT
 import test_user_manager as fixtures
 
 
+class PendingHomeCloseTest(unittest.TestCase):
+    def test_second_poll_retries_the_home_without_retiring_dns_again(self):
+        from contextlib import nullcontext
+        from karyo_profiles.encrypted_home import HomePermissionsChanged
+        from karyo_profiles.journal_session import SessionRegistry
+
+        token = 'ab' * 16
+        record = {'token': token, 'dns': {}}
+        journal, store = Mock(), Mock()
+        journal.record.return_value = record
+        store.locked.side_effect = nullcontext
+        store.settings.return_value.home_encryption = 'fscrypt'
+        registry = SessionRegistry(journal, store)
+        registry.main = Mock()
+        scope = Mock(token=token, chain_forwarder=None, forwarding=None, provider=None, network_service=None)
+        scope.graph.closed = True
+        scope.manager.account = ACCOUNT
+        scope.dns.files.closed = False
+
+        def finish_dns():
+            record.pop('dns')
+            scope.dns.files.closed = True
+
+        scope.dns.close.side_effect = finish_dns
+        registry.profiles[token] = scope
+        registry.returned.add(token)
+        with patch('karyo_profiles.encrypted_home.EncryptedHomes.close',
+                   side_effect=[HomePermissionsChanged('pending'), None]) as lock:
+            registry.poll()
+            self.assertIn(token, registry.profiles)
+            scope.network.close.assert_not_called()
+            scope.dns.files.closed = False
+            with self.assertRaisesRegex(JournalRetained, 'DNS receipt'):
+                registry.poll()
+            scope.dns.files.closed = True
+            registry.poll()
+        self.assertEqual(lock.call_count, 2)
+        scope.dns.close.assert_called_once_with()
+        scope.network.close.assert_called_once_with()
+        self.assertNotIn(token, registry.profiles)
+
+
 class ClosedGraphTest(unittest.TestCase):
     def fixture(self):
         sessions=Mock();sessions._identifiers.return_value=()
@@ -84,6 +126,30 @@ class ExitedSessionRecoveryTest(unittest.TestCase):
              patch('karyo_profiles.journal_session_cleanup.finish_abandoned_login')as finish:
             self.assertFalse(recover_closed_session(journal,Mock(),record,accounts=accounts,sessions=Mock()))
         journal.change.assert_not_called();finish.assert_not_called()
+
+    def test_home_permissions_keep_the_session_receipt_until_a_retry_succeeds(self):
+        from karyo_profiles.encrypted_home import HomePermissionsChanged
+        from karyo_profiles.user_manager import ManagerPending
+        record={'token':'ab'*16,'account':dict(name=ACCOUNT.name,uid=ACCOUNT.uid,gid=ACCOUNT.gid,home=ACCOUNT.home,shell=ACCOUNT.shell),
+                'session':dict(active(),pending='login-close')}
+        accounts=Mock();accounts.by_uid.return_value=ACCOUNT
+        store=Mock();store.settings.return_value.home_encryption='fscrypt'
+        journal=Mock();journal.record.return_value=record
+        manager=Mock(fd=None,directory='/nonexistent/karyo-manager-policy')
+        module='karyo_profiles.journal_session_cleanup.'
+        for name,value in (('finish_abandoned_login',None),('offline',None),('closed_graph',None),
+                ('restore_network',Mock(fd=None)),('JournalNetwork',Mock()),('UserManagerScope',Mock()),
+                ('restore_offline_services',(Mock(),None,None)),('removing_manager',manager)):
+            item=patch(module+name,return_value=value);item.start();self.addCleanup(item.stop)
+        with patch('karyo_profiles.encrypted_home.EncryptedHomes.expected',
+                   side_effect=[HomePermissionsChanged('restore mode 0700'),Mock()]), \
+             patch('karyo_profiles.encrypted_home.EncryptedHomes.run') as run:
+            with self.assertRaisesRegex(ManagerPending,'0700'):
+                recover_closed_session(journal,store,record,accounts=accounts,sessions=Mock())
+            journal.change.assert_not_called();manager.close.assert_not_called()
+            self.assertTrue(recover_closed_session(journal,store,record,accounts=accounts,sessions=Mock()))
+        manager.close.assert_called_once_with();run.assert_not_called()
+        self.assertNotIn('session',journal.change.call_args.args[1])
 
 
 @unittest.skipUnless(os.geteuid()==0,"real captured manager policy files")

@@ -135,6 +135,15 @@ def recover_closed_session(journal,store,record,*,accounts=None,sessions=None):
             provider=provider is not None,catalog="catalog" in value,host_bus='bus_view' in value,
             network_client=value.get('network_client',False),stock_clients=value.get('stock_clients',False))
         offline(account,accounts,sessions,workers=workers)
+        # Retain the session receipt while home permissions block its closure.
+        # The controller's deferred poll then retries; the lock itself still
+        # follows provider retirement, which may be what keeps a home busy.
+        if store.settings(account.name).home_encryption=="fscrypt":
+            from .encrypted_home import EncryptedHomes,HomePermissionsChanged
+            try:EncryptedHomes().expected(account)
+            except HomePermissionsChanged as error:
+                from .user_manager import ManagerPending
+                raise ManagerPending(str(error)) from None
         closing=dict(record,session=dict(value,pending="manager-close",graphical=None))
         journal.change(record,closing)
         if host_bus is not None:host_bus.close(sessions=sessions)
