@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "defaultapps.h"
+#include <QByteArrayList>
 #include <QDir>
 #include <QFile>
 #include <QRegularExpression>
@@ -24,40 +25,41 @@ bool DefaultApps::set(const QStringList &mimeTypes, const QString &desktopId, QS
     }
     const QString path = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
         + QStringLiteral("/mimeapps.list");
-    QStringList original;
+    // Work on bytes so unrelated lines survive whatever their encoding.
+    QByteArrayList original;
     QFile input(path);
     if (input.open(QIODevice::ReadOnly)) {
-        original = QString::fromUtf8(input.readAll()).split(QLatin1Char('\n'));
+        original = input.readAll().split('\n');
         if (input.error() != QFileDevice::NoError)
             return fail(input.errorString());
     } else if (input.exists()) {
         return fail(input.errorString());
     }
-    QStringList lines;
+    QByteArrayList lines;
     bool inDefaults = false;
     qsizetype insert = -1;
-    for (const QString &line : original) {
-        const QString trimmed = line.trimmed();
-        if (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']'))) {
-            inDefaults = trimmed == QLatin1String("[Default Applications]");
+    for (const QByteArray &line : original) {
+        const QByteArray trimmed = line.trimmed();
+        if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+            inDefaults = trimmed == "[Default Applications]";
             lines.append(line);
             if (inDefaults && insert < 0) insert = lines.size();
             continue;
         }
-        const qsizetype equals = line.indexOf(QLatin1Char('='));
-        if (inDefaults && equals >= 0 && selected.contains(line.left(equals).trimmed()))
+        const qsizetype equals = line.indexOf('=');
+        if (inDefaults && equals >= 0 && selected.contains(QString::fromUtf8(line.left(equals).trimmed())))
             continue;
         lines.append(line);
     }
     if (insert < 0) {
-        if (!lines.isEmpty() && !lines.last().isEmpty()) lines.append(QString());
-        lines.append(QStringLiteral("[Default Applications]"));
+        if (!lines.isEmpty() && !lines.last().isEmpty()) lines.append(QByteArray());
+        lines.append(QByteArrayLiteral("[Default Applications]"));
         insert = lines.size();
     }
     QStringList seen;
     for (const QString &type : mimeTypes) {
         if (!seen.contains(type)) {
-            lines.insert(insert++, type + QLatin1Char('=') + desktopId + QLatin1Char(';'));
+            lines.insert(insert++, type.toUtf8() + '=' + desktopId.toUtf8() + ';');
             seen.append(type);
         }
     }
@@ -66,7 +68,7 @@ bool DefaultApps::set(const QStringList &mimeTypes, const QString &desktopId, QS
         return fail(QStringLiteral("Could not create the application configuration directory."));
     QSaveFile output(path);
     if (!output.open(QIODevice::WriteOnly)) return fail(output.errorString());
-    const QByteArray data = lines.join(QLatin1Char('\n')).toUtf8() + '\n';
+    const QByteArray data = lines.join('\n') + '\n';
     if (output.write(data) != data.size() || !output.commit()) return fail(output.errorString());
     return true;
 }

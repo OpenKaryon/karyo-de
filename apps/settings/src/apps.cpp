@@ -76,8 +76,18 @@ public:
             const QStringList types = kind.mimeTypes;
             connect(combo, &QComboBox::activated, this,
                     [combo, types, previous = combo->currentIndex()](int index) mutable {
+                        const QString id = combo->itemData(index).toString();
+                        // Candidates only need to support the first type of the group.
+                        QStringList supported;
+                        for (const QString &type : types) {
+                            const QList<DesktopEntry> apps = DesktopEntry::forMimeType(type);
+                            if (type == types.first()
+                                || std::any_of(apps.cbegin(), apps.cend(),
+                                               [&id](const DesktopEntry &app) { return app.id == id; }))
+                                supported.append(type);
+                        }
                         QString error;
-                        if (DefaultApps::set(types, combo->itemData(index).toString(), &error)) {
+                        if (DefaultApps::set(supported, id, &error)) {
                             previous = index;
                             return;
                         }

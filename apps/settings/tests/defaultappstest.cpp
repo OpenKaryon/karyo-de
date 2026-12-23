@@ -42,6 +42,14 @@ private Q_SLOTS:
         QVERIFY(QFile::remove(path)); QVERIFY(QDir().mkdir(path));
         QVERIFY(!DefaultApps::set({"text/plain"}, "new.desktop", &error)); QVERIFY(!error.isEmpty());
     }
+    void unrelatedBytesSurvive() {
+        QTemporaryDir root; qputenv("XDG_CONFIG_HOME", root.path().toUtf8());
+        const QString path = root.filePath("mimeapps.list");
+        put(path, "# caf\xe9\n[Default Applications]\ntext/plain=old.desktop;\n\n[Added Associations]\ntext/plain=\xff.desktop;\n");
+        QString error;
+        QVERIFY2(DefaultApps::set({"text/plain"}, "new.desktop", &error), qPrintable(error));
+        QCOMPARE(read(path), QByteArray("# caf\xe9\n[Default Applications]\ntext/plain=new.desktop;\n\n[Added Associations]\ntext/plain=\xff.desktop;\n"));
+    }
     void accountProtectionIgnoresUserEnvironment() {
         const bool wasSet = qEnvironmentVariableIsSet("OPENKARYON_DESKTOP_PASSWORD");
         const QByteArray previous = qgetenv("OPENKARYON_DESKTOP_PASSWORD");
@@ -129,6 +137,39 @@ print(json.dumps({'user':'work','current':'block','next':'direct-inner-only'}))
         const auto profile = read(config + "/mimeapps.list");
         QVERIFY(profile.contains("x-scheme-handler/https=Beta.desktop;")); QVERIFY(profile.contains("text/html=Beta.desktop;"));
         std::unique_ptr<SettingsPage> accounts(createAccountsPage(nullptr)); QVERIFY(!accounts->findChildren<FactsCard *>().isEmpty());
+    }
+    void groupSwitchKeepsUnsupportedTypes() {
+        QTemporaryDir root; const QString config = root.filePath("config"), data = root.filePath("data");
+        qputenv("XDG_CONFIG_HOME", config.toUtf8()); qputenv("XDG_DATA_HOME", data.toUtf8()); qputenv("XDG_DATA_DIRS", data.toUtf8());
+        put(data + "/applications/Vector.desktop", "[Desktop Entry]\nType=Application\nName=Vector\nExec=/bin/true %f\n"
+            "MimeType=image/png;image/jpeg;image/gif;image/webp;image/svg+xml;\n");
+        put(data + "/applications/Pixel.desktop", "[Desktop Entry]\nType=Application\nName=Pixel\nExec=/bin/true %f\n"
+            "MimeType=image/png;image/jpeg;\n");
+        const QString path = config + "/mimeapps.list";
+        put(path, "# viewers\n[Default Applications]\nimage/png=Vector.desktop;\nimage/jpeg=Vector.desktop;\n"
+            "image/svg+xml=Vector.desktop;\ntext/plain=editor.desktop;\n\n[Added Associations]\nimage/png=Vector.desktop;\n");
+        const auto viewer = [](SettingsPage *page) -> QComboBox * {
+            for (auto *row : page->findChildren<SettingRow *>())
+                if (row->property("settingTitle").toString() == "Image viewer") return row->findChild<QComboBox *>();
+            return nullptr;
+        };
+        std::unique_ptr<SettingsPage> page(createAppsPage(nullptr));
+        auto *choices = viewer(page.get()); QVERIFY(choices);
+        QCOMPARE(choices->currentData().toString(), "Vector.desktop");
+        const int pixel = choices->findData("Pixel.desktop"); QVERIFY(pixel >= 0);
+        choices->setCurrentIndex(pixel); choices->activated(pixel);
+        QCOMPARE(read(path), QByteArray("# viewers\n[Default Applications]\nimage/png=Pixel.desktop;\nimage/jpeg=Pixel.desktop;\n"
+            "image/svg+xml=Vector.desktop;\ntext/plain=editor.desktop;\n\n[Added Associations]\nimage/png=Vector.desktop;\n"));
+
+        page.reset(createAppsPage(nullptr));
+        choices = viewer(page.get()); QVERIFY(choices);
+        QCOMPARE(choices->currentData().toString(), "Pixel.desktop");
+        const int vector = choices->findData("Vector.desktop"); QVERIFY(vector >= 0);
+        choices->setCurrentIndex(vector); choices->activated(vector);
+        const auto restored = read(path);
+        QVERIFY(!restored.contains("Pixel.desktop"));
+        for (const char *type : {"image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"})
+            QVERIFY(restored.contains('\n' + QByteArray(type) + "=Vector.desktop;\n"));
     }
 };
 QTEST_MAIN(DefaultAppsTest)
