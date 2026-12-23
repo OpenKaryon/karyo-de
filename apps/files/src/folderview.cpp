@@ -410,7 +410,14 @@ FolderView::FolderView(QWidget *parent)
     m_icons->setSpacing(4);
     m_icons->setWordWrap(true);
 
-    auto relay = [this] { Q_EMIT selectionChanged(); };
+    auto relay = [this](const QItemSelection &selected) {
+        // A selection made meanwhile replaces one still waiting for the model.
+        if (!selected.isEmpty()) {
+            m_pendingSelect.clear();
+            m_pendingEdit = false;
+        }
+        Q_EMIT selectionChanged();
+    };
     connect(m_details->selectionModel(), &QItemSelectionModel::selectionChanged, this, relay);
     connect(m_icons->selectionModel(), &QItemSelectionModel::selectionChanged, this, relay);
     connect(m_model, &QFileSystemModel::fileRenamed, this,
@@ -422,6 +429,10 @@ FolderView::FolderView(QWidget *parent)
         m_loadedFolders.insert(dir);
         if (dir != m_path)
             return;
+        // The model's watch ends with the folder, so look for its return:
+        // a volume plugged in again or a folder created anew.
+        if (!QFileInfo(dir).isDir() && !m_returnTimer.isActive())
+            m_returnTimer.start(1000);
         if (!m_pendingSelect.isEmpty()) {
             const QStringList target = m_pendingSelect;
             m_pendingSelect.clear();
@@ -442,6 +453,7 @@ FolderView::FolderView(QWidget *parent)
             selectPaths(target, edit);
         }, Qt::QueuedConnection);
     });
+    connect(&m_returnTimer, &QTimer::timeout, this, &FolderView::checkReturned);
 }
 
 void FolderView::requestKeyboardMenu(QAbstractItemView *view)
@@ -497,12 +509,15 @@ void FolderView::setPath(const QString &path, bool record)
     }
     m_pendingSelect.clear();
     m_pendingEdit = false;
+    m_returnTimer.stop();
+    const bool reopened = clean == m_path;
     m_path = clean;
     m_proxy->setRootPath(clean);
-    m_proxy->setNameFilter(QString());
-    const QModelIndex root = m_proxy->mapFromSource(m_model->setRootPath(clean));
-    m_details->setRootIndex(root);
-    m_icons->setRootIndex(root);
+    setFilter(QString());
+    showRoot();
+    // The model ignores a request for its current root, even after losing its watch.
+    if (reopened)
+        reload();
     m_details->clearSelection();
     m_icons->clearSelection();
     currentView()->setFocus();
@@ -510,24 +525,70 @@ void FolderView::setPath(const QString &path, bool record)
     Q_EMIT selectionChanged();
 }
 
-void FolderView::back()
+void FolderView::showRoot()
 {
-    if (m_back.isEmpty())
-        return;
-    m_forward.append(m_path);
-    const QString previous = m_back.takeLast();
-    const QString child = m_path;
-    setPath(previous, false);
-    selectPath(child);
+    const QModelIndex root = m_proxy->mapFromSource(m_model->setRootPath(m_path));
+    m_details->setRootIndex(root);
+    m_icons->setRootIndex(root);
 }
 
-void FolderView::forward()
+void FolderView::reload()
 {
-    if (m_forward.isEmpty())
+    // An unfinished listing is current already.
+    if (!m_loadedFolders.remove(m_path))
         return;
-    m_back.append(m_path);
-    setPath(m_forward.takeLast(), false);
+    // QFileSystemModel watches folders; a root reset re-reads one that changed unwatched.
+    m_model->setRootPath(QString());
+    showRoot();
 }
+
+void FolderView::checkReturned()
+{
+    // A disconnected volume may stay absent for the lifetime of this tab.
+    if (m_returnTimer.interval() < 16000)
+        m_returnTimer.setInterval(m_returnTimer.interval() * 2);
+    const QDir dir(m_path);
+    if (!dir.exists() || !m_loadedFolders.contains(m_path))
+        return;
+    // A mount point can appear before its volume is mounted: keep looking while it is empty.
+    if (!dir.isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System))
+        m_returnTimer.stop();
+    else if (itemCount() == 0)
+        return;
+    reload();
+}
+
+QString FolderView::existingFolder(const QString &path)
+{
+    QString folder = path;
+    while (!folder.isEmpty() && !QFileInfo(folder).isDir())
+        folder = QFileInfo(folder).absolutePath();
+    return folder.isEmpty() ? QDir::homePath() : folder;
+}
+
+// Passes over folders that are missing now, keeping them in the history for their return.
+bool FolderView::travel(QStringList &from, QStringList &to)
+{
+    qsizetype target = from.size() - 1;
+    while (target >= 0 && !QFileInfo(from.at(target)).isDir())
+        --target;
+    if (target < 0)
+        return false;
+    to.append(m_path);
+    while (from.size() > target + 1)
+        to.append(from.takeLast());
+    setPath(from.takeLast(), false);
+    return true;
+}
+
+void FolderView::back()
+{
+    const QString child = m_path;
+    if (travel(m_back, m_forward))
+        selectPath(child);
+}
+
+void FolderView::forward() { travel(m_forward, m_back); }
 
 void FolderView::up()
 {
@@ -535,21 +596,21 @@ void FolderView::up()
     if (dir.isRoot())
         return;
     const QString child = m_path;
-    setPath(QFileInfo(m_path).absolutePath());
+    setPath(existingFolder(QFileInfo(m_path).absolutePath()));
     selectPath(child);
 }
 
 void FolderView::refresh()
 {
     Q_EMIT refreshRequested();
-    // QFileSystemModel watches folders; a root reset re-reads one that changed unwatched.
-    const QString path = m_path;
-    m_loadedFolders.remove(path);
-    m_model->setRootPath(QString());
-    setPath(path, false);
+    setPath(m_path, false);
 }
 
-void FolderView::setFilter(const QString &text) { m_proxy->setNameFilter(text); }
+void FolderView::setFilter(const QString &text)
+{
+    m_filter = text;
+    m_proxy->setNameFilter(text);
+}
 
 void FolderView::setShowHidden(bool show)
 {
@@ -622,7 +683,13 @@ void FolderView::selectPaths(const QStringList &paths, bool edit)
     for (const QString &path : paths) {
         const QModelIndex source = m_model->index(path);
         const QModelIndex index = m_proxy->mapFromSource(source);
-        if (!source.isValid() || !index.isValid() || QFileInfo(path).absolutePath() != m_path) {
+        const QFileInfo item(path);
+        if (item.absolutePath() != m_path)
+            continue;
+        if (!source.isValid() || !index.isValid()) {
+            // Deleted before it was shown: the other items can still be selected.
+            if (!item.exists() && !item.isSymLink())
+                continue;
             m_pendingSelect = paths;
             m_pendingEdit = edit;
             return;

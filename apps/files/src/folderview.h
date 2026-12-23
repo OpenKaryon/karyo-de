@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QStringList>
 #include <QSet>
+#include <QTimer>
 #include <QWidget>
 
 class QAbstractItemView;
@@ -31,8 +32,13 @@ public:
     void forward();
     void up();
     void refresh();
+    // Lists and watches the folder again, keeping the selection.
+    void reload();
+    // The path itself, or its nearest parent folder that still exists.
+    static QString existingFolder(const QString &path);
 
     void setFilter(const QString &text);
+    QString filter() const { return m_filter; }
     void setShowHidden(bool show);
     bool showHidden() const;
     void setMode(Mode mode);
@@ -69,6 +75,9 @@ private:
     void requestKeyboardMenu(QAbstractItemView *view);
     QModelIndex sourceIndex(const QModelIndex &proxyIndex) const;
     void activate(const QModelIndex &proxyIndex);
+    void showRoot();
+    void checkReturned();
+    bool travel(QStringList &from, QStringList &to);
 
     QFileSystemModel *m_model;
     FolderProxy *m_proxy;
@@ -76,6 +85,8 @@ private:
     QTreeView *m_details;
     QListView *m_icons;
     QString m_path;
+    QString m_filter;
+    QTimer m_returnTimer; // Runs only while the current folder is missing.
     QStringList m_back;
     QStringList m_forward;
     Mode m_mode = Mode::Details;

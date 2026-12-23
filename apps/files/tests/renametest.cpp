@@ -15,6 +15,11 @@
 class RenameTest : public QObject
 {
     Q_OBJECT
+    static bool touch(const QString &path)
+    {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly);
+    }
 private Q_SLOTS:
     void initTestCase() { Karyo::Ui::applyStyle(); }
 
@@ -113,6 +118,114 @@ private Q_SLOTS:
         QTest::keyClick(view, Qt::Key_F2);
         folder.renameSelected();
         QVERIFY(!folder.findChild<QLineEdit *>(QStringLiteral("fileRenameEditor")));
+    }
+
+    void laterSelectionReplacesPendingOne()
+    {
+        QTemporaryDir directory;
+        const QString a = directory.filePath(QStringLiteral("a.txt"));
+        const QString b = directory.filePath(QStringLiteral("b.txt"));
+        QVERIFY(touch(a) && touch(b));
+        FolderView folder;
+        folder.show(); folder.setPath(directory.path());
+        QTRY_COMPARE(folder.itemCount(), 2);
+        folder.setFilter(QStringLiteral("a.txt"));
+        QTRY_COMPARE(folder.itemCount(), 1);
+        folder.selectPath(b, true); // hidden by the filter, so it has to wait
+        folder.selectAll();
+        QTRY_COMPARE(folder.selectedPaths(), QStringList{a});
+        folder.setFilter(QString());
+        QVERIFY(touch(directory.filePath(QStringLiteral("c.txt"))));
+        QTRY_COMPARE(folder.itemCount(), 3);
+        QTest::qWait(50); // let the queued insertion handler run
+        QCOMPARE(folder.selectedPaths(), QStringList{a});
+        QVERIFY(!folder.findChild<QLineEdit *>(QStringLiteral("fileRenameEditor")));
+    }
+
+    void missingItemKeepsOthersSelectable()
+    {
+        QTemporaryDir directory;
+        const QString file = directory.filePath(QStringLiteral("kept.txt"));
+        QVERIFY(touch(file));
+        FolderView folder;
+        folder.show(); folder.setPath(directory.path());
+        QTemporaryDir other;
+        const QString outside = other.filePath(QStringLiteral("other.txt"));
+        QVERIFY(touch(outside));
+        folder.selectPaths({directory.filePath(QStringLiteral("gone.part")), outside, file});
+        QTRY_COMPARE(folder.selectedPaths(), QStringList{file});
+    }
+
+    void returnedFolderIsListedAndWatchedAgain()
+    {
+        QTemporaryDir directory;
+        const QString volume = directory.filePath(QStringLiteral("volume"));
+        const QString away = directory.filePath(QStringLiteral("away"));
+        QVERIFY(QDir().mkpath(volume));
+        QVERIFY(touch(volume + QStringLiteral("/old.txt")));
+        FolderView folder;
+        folder.show(); folder.setPath(volume);
+        auto *tree = folder.findChild<QTreeView *>();
+        const auto names = [tree] {
+            QStringList result;
+            const QModelIndex root = tree->rootIndex();
+            for (int row = 0; row < tree->model()->rowCount(root); ++row)
+                result.append(tree->model()->index(row, 0, root).data().toString());
+            return result;
+        };
+        QTRY_COMPARE(names(), QStringList{QStringLiteral("old.txt")});
+        QVERIFY(QDir().rename(volume, away));
+        QTest::qWait(500); // let the model notice the removal
+        QVERIFY(QFile::remove(away + QStringLiteral("/old.txt")));
+        QVERIFY(touch(away + QStringLiteral("/new.txt")));
+        QVERIFY(QDir().rename(away, volume));
+        QTRY_COMPARE(names(), QStringList{QStringLiteral("new.txt")});
+        QCOMPARE(folder.path(), volume);
+        QVERIFY(touch(volume + QStringLiteral("/newer.txt")));
+        QTRY_COMPARE(names().size(), 2);
+    }
+
+    void historyKeepsMissingFolders()
+    {
+        QTemporaryDir directory;
+        const QString first = directory.filePath(QStringLiteral("first"));
+        const QString gone = directory.filePath(QStringLiteral("gone"));
+        const QString last = directory.filePath(QStringLiteral("last"));
+        for (const QString &path : {first, gone, last})
+            QVERIFY(QDir().mkpath(path));
+        FolderView folder;
+        folder.setPath(first); folder.setPath(gone); folder.setPath(last);
+        QVERIFY(QDir().rmdir(gone));
+        folder.back();
+        QCOMPARE(folder.path(), first);
+        QVERIFY(!folder.canGoBack());
+        folder.forward();
+        QCOMPARE(folder.path(), last);
+        QVERIFY(!folder.canGoForward());
+        QVERIFY(QDir().mkpath(gone));
+        folder.back();
+        QCOMPARE(folder.path(), gone);
+
+        // Nothing to go back to: the place and the history stay as they are.
+        FolderView other;
+        other.setPath(gone); other.setPath(last);
+        QVERIFY(QDir().rmdir(gone));
+        other.back();
+        QCOMPARE(other.path(), last);
+        QVERIFY(other.canGoBack());
+        QVERIFY(!other.canGoForward());
+    }
+
+    void upLeavesRemovedTree()
+    {
+        QTemporaryDir directory;
+        const QString nested = directory.filePath(QStringLiteral("volume/a/b"));
+        QVERIFY(QDir().mkpath(nested));
+        FolderView folder;
+        folder.setPath(nested);
+        QVERIFY(QDir(directory.filePath(QStringLiteral("volume"))).removeRecursively());
+        folder.up();
+        QCOMPARE(folder.path(), directory.path());
     }
 
     void folderAndDotfileSelection()

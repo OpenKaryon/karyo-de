@@ -4,6 +4,8 @@
 #include "fileswindow.h"
 #include "folderview.h"
 
+#include <karyo/ui/window.h>
+
 #include <QApplication>
 #include <QDBusConnection>
 #include <QDBusInterface>
@@ -11,8 +13,10 @@
 #include <QDBusPendingCallWatcher>
 #include <QDir>
 #include <QFile>
+#include <QLineEdit>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QShortcut>
 #include <QStackedWidget>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -207,6 +211,71 @@ private Q_SLOTS:
         m_files.Open({root.path()}, false, true, {});
         QCOMPARE(windows().size(), 2);
         QVERIFY(windows().contains(first));
+    }
+    void newWindowSharesOneTabPerFolder()
+    {
+        QTemporaryDir root;
+        const QString other = root.filePath(QStringLiteral("other"));
+        const QString first = root.filePath(QStringLiteral("first.txt"));
+        const QString second = root.filePath(QStringLiteral("second.txt"));
+        QVERIFY(QDir().mkpath(other) && touch(first) && touch(second));
+        m_files.Open({first, second, other, root.filePath(QStringLiteral("missing/file.txt"))}, false, true, {});
+        QCOMPARE(windows().size(), 1);
+        auto *stack = windows().first()->findChild<QStackedWidget *>();
+        QCOMPARE(stack->count(), 2);
+        QCOMPARE(current(windows().first())->path(), other);
+        auto *view = qobject_cast<FolderView *>(stack->widget(0));
+        QCOMPARE(view->path(), root.path());
+        QTRY_COMPARE(view->selectedPaths().size(), 2);
+        QVERIFY(view->selectedPaths().contains(first));
+        QVERIFY(view->selectedPaths().contains(second));
+    }
+    void tabForARemovedFolderOpensItsParent()
+    {
+        QTemporaryDir root;
+        const QString gone = root.filePath(QStringLiteral("gone"));
+        QVERIFY(QDir().mkpath(gone));
+        m_files.Open({gone}, false, false, {});
+        auto *window = windows().first();
+        QVERIFY(QDir().rmdir(gone));
+        window->openTab(current(window)->path());
+        QCOMPARE(window->findChild<QStackedWidget *>()->count(), 2);
+        QCOMPARE(current(window)->path(), root.path());
+    }
+    void searchTextFollowsItsTab()
+    {
+        QTemporaryDir root;
+        const QString other = root.filePath(QStringLiteral("other"));
+        QVERIFY(QDir().mkpath(other));
+        QVERIFY(touch(root.filePath(QStringLiteral("a.txt"))) && touch(root.filePath(QStringLiteral("b.txt"))));
+        m_files.Open({root.path()}, false, false, {});
+        auto *window = windows().first();
+        auto *view = current(window);
+        QTRY_COMPARE(view->itemCount(), 3);
+        auto *search = window->findChild<Karyo::Ui::SearchField *>()->lineEdit();
+        search->setText(QStringLiteral("a.txt"));
+        QTRY_COMPARE(view->itemCount(), 1);
+        window->openTab(other);
+        QVERIFY(search->text().isEmpty());
+        m_files.Open({root.path()}, false, false, {});
+        QCOMPARE(current(window), view);
+        QCOMPARE(search->text(), QStringLiteral("a.txt"));
+        search->clear();
+        QTRY_COMPARE(view->itemCount(), 3);
+    }
+    void newFolderIsShownDespiteASearch()
+    {
+        QTemporaryDir root;
+        m_files.Open({root.path()}, false, false, {});
+        auto *window = windows().first();
+        auto *search = window->findChild<Karyo::Ui::SearchField *>()->lineEdit();
+        search->setText(QStringLiteral("no-match"));
+        for (auto *shortcut : window->findChildren<QShortcut *>())
+            if (shortcut->key() == QKeySequence(QStringLiteral("Ctrl+Shift+N")))
+                Q_EMIT shortcut->activated();
+        QVERIFY(search->text().isEmpty());
+        QTRY_COMPARE(current(window)->selectedPaths().size(), 1);
+        QCOMPARE(QFileInfo(current(window)->selectedPaths().first()).absolutePath(), root.path());
     }
     void sharedRequestsOpenAndSelectPathsWithSpaces()
     {

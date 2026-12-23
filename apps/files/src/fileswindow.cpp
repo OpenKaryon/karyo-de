@@ -408,7 +408,8 @@ void FilesWindow::openTab(const QString &path, const QString &select)
     connect(view, &FolderView::filesDropped, this, [this](const QStringList &sources, const QString &target, bool move) {
         runJob(int(move ? FileJob::Kind::Move : FileJob::Kind::Copy), sources, target);
     });
-    view->setPath(path);
+    // A tab always needs a folder: an empty path would act on the working directory.
+    view->setPath(FolderView::existingFolder(path));
     if (!select.isEmpty())
         view->selectPath(select);
     m_tabs->setCurrentIndex(index);
@@ -428,6 +429,8 @@ bool FilesWindow::revealFolder(const QString &path, const QStringList &items)
             continue;
         m_tabs->setCurrentIndex(i);
         m_stack->setCurrentIndex(i);
+        // The tab may predate a remount or show a volume without change events.
+        view->reload();
         if (!items.isEmpty()) {
             m_search->lineEdit()->clear();
             view->setFilter(QString());
@@ -484,6 +487,9 @@ void FilesWindow::syncChrome()
     m_forward->setEnabled(view->canGoForward());
     m_up->setEnabled(!QDir(path).isRoot());
     m_paste->setEnabled(FileClipboard::hasFiles());
+    // Each tab keeps its own filter; the shared field shows the current one.
+    if (m_search->lineEdit()->text() != view->filter())
+        m_search->lineEdit()->setText(view->filter());
     m_search->lineEdit()->setPlaceholderText(tr("Search %1").arg(tabTitle(path)));
     m_trashBar->setVisible(inTrash());
     const QStorageInfo storage(path);
@@ -754,8 +760,10 @@ void FilesWindow::newFolder()
 {
     const QString dir = current()->path();
     const QString name = FileJob::freeName(dir, tr("New folder"));
-    if (!name.isEmpty() && QDir(dir).mkdir(name))
+    if (!name.isEmpty() && QDir(dir).mkdir(name)) {
+        m_search->lineEdit()->clear(); // The filter would hide the new item and its editor.
         current()->selectPath(QDir(dir).filePath(name), true);
+    }
 }
 
 void FilesWindow::newTextFile()
@@ -767,6 +775,7 @@ void FilesWindow::newTextFile()
     QFile file(QDir(dir).filePath(name));
     if (file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
         file.close();
+        m_search->lineEdit()->clear();
         current()->selectPath(file.fileName(), true);
     }
 }

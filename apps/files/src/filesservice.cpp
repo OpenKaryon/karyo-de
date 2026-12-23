@@ -106,17 +106,34 @@ void FilesService::Open(const QStringList &paths, bool reveal, bool newWindow, c
         showItems(paths, activationToken);
         return;
     }
-    FilesWindow *created = nullptr;
+    // As in showItems(), items of one folder share a tab and a selection.
+    QStringList keys;
+    QStringList folders;
+    QList<QStringList> items;
     for (const QString &path : paths) {
         const QFileInfo info(path);
         const bool select = reveal || !info.isDir();
         const QString folder = select ? info.absolutePath() : info.absoluteFilePath();
-        const QStringList items = select ? QStringList{path} : QStringList{};
-        if (newWindow && created) {
-            created->openTab(folder);
-            created->revealFolder(folder, items);
+        if (!QFileInfo(folder).isDir())
+            continue;
+        const QString key = QFileInfo(folder).canonicalFilePath();
+        qsizetype index = keys.indexOf(key);
+        if (index < 0) {
+            index = keys.size();
+            keys.append(key);
+            folders.append(folder);
+            items.append(QStringList());
+        }
+        if (select)
+            items[index].append(path);
+    }
+    FilesWindow *created = nullptr;
+    for (qsizetype i = 0; i < folders.size(); ++i) {
+        if (created) {
+            created->openTab(folders.at(i));
+            created->revealFolder(folders.at(i), items.at(i));
         } else {
-            auto *window = openFolder(folder, items, newWindow, activationToken);
+            auto *window = openFolder(folders.at(i), items.at(i), newWindow, activationToken);
             if (newWindow)
                 created = window;
         }
