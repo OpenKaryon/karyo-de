@@ -33,7 +33,9 @@ public:
     // Quarter turns, shown at once; rotation() != 0 means saving would change the file.
     void rotate(int quarterTurns);
     int rotation() const { return m_rotation; }
-    // Writes the turned picture over the file.
+    // Writes the turned picture over the file; a JPEG is turned without
+    // compressing it again where its EXIF allows. Fails, leaving the file alone,
+    // when it changed since open() or holds more than one picture.
     bool saveRotation(QString *error);
 
 Q_SIGNALS:
@@ -54,8 +56,15 @@ private:
     void zoomAround(qreal scale, const QPointF &anchor);
     void clampPan();
     void ensureResolution();
+    bool fileChanged() const;
+    struct FileStamp {
+        quint64 device, inode;
+        qint64 size, changed, nanos;
+    };
+    FileStamp fileStamp() const;
 
     QString m_path;
+    FileStamp m_stamp {};
     QString m_error;
     QImage m_image;       // decoded, at most the picture's size
     QSize m_original;

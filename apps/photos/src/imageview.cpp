@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "imageview.h"
 
+#include <QBuffer>
+#include <QFile>
 #include <QImageReader>
 #include <QImageWriter>
 #include <QMouseEvent>
@@ -10,11 +12,83 @@
 #include <QWheelEvent>
 
 #include <cmath>
+#include <sys/stat.h>
 
 namespace {
 
 // Pictures larger than this along an edge are first decoded smaller.
 constexpr int PreviewEdge = 2560;
+
+// The same JPEG with its EXIF orientation turned, so the pixels are not
+// compressed again and the other metadata stays. A file without EXIF gets a
+// minimal one. Empty when the EXIF has no orientation to change or is damaged.
+QByteArray turnedJpeg(QByteArray jpeg, int quarterTurns)
+{
+    const auto number = [&jpeg](qsizetype at, int bytes, bool little) {
+        quint32 value = 0;
+        for (int i = 0; i < bytes; ++i)
+            value = value << 8 | uchar(jpeg.at(little ? at + bytes - 1 - i : at + i));
+        return value;
+    };
+    qsizetype at = 2;
+    qsizetype insertAt = 2;
+    while (at + 4 <= jpeg.size() && number(at, 1, false) == 0xff) {
+        const quint32 marker = number(at + 1, 1, false);
+        if (marker == 0xda) {
+            // The pixels start and no EXIF came before: add an upright one.
+            jpeg.insert(insertAt, QByteArray::fromHex("ffe100224578696600004d4d002a00000008"
+                                                      "0001011200030000000100010000"
+                                                      "00000000"));
+            at = insertAt;
+            continue;
+        }
+        const qsizetype end = at + 2 + qsizetype(number(at + 2, 2, false));
+        if (end < at + 4 || end > jpeg.size())
+            return {};
+        if (marker == 0xe0)
+            insertAt = end; // JFIF stays first.
+        if (marker == 0xe1 && jpeg.mid(at + 4, 6) == QByteArray("Exif\0\0", 6)) {
+            const qsizetype tiff = at + 10;
+            if (tiff + 8 > end)
+                return {};
+            const bool little = jpeg.mid(tiff, 2) == "II";
+            if ((!little && jpeg.mid(tiff, 2) != "MM") || number(tiff + 2, 2, little) != 42)
+                return {};
+            const qsizetype directory = tiff + qsizetype(number(tiff + 4, 4, little));
+            if (directory < tiff + 8 || directory + 2 > end)
+                return {};
+            const int entries = int(number(directory, 2, little));
+            for (int i = 0; i < entries; ++i) {
+                const qsizetype entry = directory + 2 + 12 * i;
+                if (entry + 12 > end)
+                    return {};
+                if (number(entry, 2, little) != 0x0112)
+                    continue;
+                // Each half is one full turn clockwise, plain and mirrored.
+                const QByteArray turns("\1\6\3\10\2\7\4\5");
+                const auto orientation = number(entry + 8, 2, little);
+                if (number(entry + 2, 2, little) != 3 || number(entry + 4, 4, little) != 1
+                    || orientation < 1 || orientation > 8)
+                    return {};
+                const int now = int(turns.indexOf(char(orientation)));
+                jpeg[entry + (little ? 8 : 9)] = turns.at((now & 4) | ((now + quarterTurns) & 3));
+                return jpeg;
+            }
+            return {};
+        }
+        at = end;
+    }
+    return {};
+}
+
+QImage decodedJpeg(QByteArray jpeg)
+{
+    QBuffer buffer(&jpeg);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer, "jpeg");
+    reader.setAutoTransform(true);
+    return reader.read();
+}
 
 } // namespace
 
@@ -29,6 +103,7 @@ bool ImageView::open(const QString &path)
 {
     delete m_movie;
     m_path = path;
+    m_stamp = fileStamp();
     m_error.clear();
     m_image = QImage();
     m_rotation = 0;
@@ -62,7 +137,8 @@ bool ImageView::open(const QString &path)
         m_image = reader.read();
         if (m_image.isNull()) {
             m_error = reader.errorString();
-            update();
+            m_original = QSize();
+            fit();
             return false;
         }
         if (!m_original.isValid())
@@ -84,12 +160,14 @@ void ImageView::fit()
         m_scale = 1.0;
     } else {
         // Small pictures stay at their own size, as Windows Photos shows them.
-        const qreal sx = qreal(width() - 32) / size.width();
-        const qreal sy = qreal(height() - 32) / size.height();
+        // A view smaller than the margins must not turn the scale negative.
+        const qreal sx = qreal(qMax(1, width() - 32)) / size.width();
+        const qreal sy = qreal(qMax(1, height() - 32)) / size.height();
         m_scale = qMin(1.0, qMin(sx, sy));
     }
     m_fitted = true;
     m_pan = {};
+    ensureResolution();
     update();
     Q_EMIT zoomChanged(m_scale);
 }
@@ -120,7 +198,10 @@ void ImageView::ensureResolution()
     if (m_full || m_movie || m_image.isNull())
         return;
     // More screen pixels than decoded ones: read the whole picture now.
-    if (m_scale * m_original.width() > m_image.width() * 1.05) {
+    if (m_scale * devicePixelRatioF() * m_original.width() > m_image.width() * 1.05) {
+        // Another picture's pixels must not appear under this one's size.
+        if (fileChanged())
+            return;
         QImageReader reader(m_path);
         reader.setAutoTransform(true);
         const QImage full = reader.read();
@@ -129,6 +210,22 @@ void ImageView::ensureResolution()
             m_full = true;
         }
     }
+}
+
+ImageView::FileStamp ImageView::fileStamp() const
+{
+    struct stat info {};
+    if (::stat(QFile::encodeName(m_path).constData(), &info) != 0)
+        return {};
+    return {info.st_dev, info.st_ino, info.st_size, info.st_ctim.tv_sec, info.st_ctim.tv_nsec};
+}
+
+bool ImageView::fileChanged() const
+{
+    // Replacing a file can preserve both its length and modification time.
+    const auto now = fileStamp();
+    return !now.inode || now.device != m_stamp.device || now.inode != m_stamp.inode
+        || now.size != m_stamp.size || now.changed != m_stamp.changed || now.nanos != m_stamp.nanos;
 }
 
 void ImageView::clampPan()
@@ -148,33 +245,72 @@ void ImageView::rotate(int quarterTurns)
 
 bool ImageView::saveRotation(QString *error)
 {
-    if (m_rotation == 0 || m_movie)
+    if (m_rotation == 0)
         return true;
     QImageReader reader(m_path);
     reader.setAutoTransform(true);
+    // Asked before reading: at the end of the file some handlers deny their format.
+    const QByteArray format = reader.format();
+    if (reader.imageCount() > 1) {
+        *error = tr("The file holds several pictures and only one of them would be kept.");
+        return false;
+    }
     QImage full = reader.read();
     if (full.isNull()) {
         *error = reader.errorString();
         return false;
     }
     full = full.transformed(QTransform().rotate(90 * m_rotation), Qt::SmoothTransformation);
+    QByteArray turned;
+    if (format == "jpeg") {
+        QFile input(m_path);
+        if (input.open(QIODevice::ReadOnly))
+            turned = turnedJpeg(input.readAll(), m_rotation);
+        // Only used when it reads back as exactly the turned picture.
+        if (!turned.isEmpty() && decodedJpeg(turned) != full)
+            turned.clear();
+    }
+    // Checked after the last read, so what was read is what was shown.
+    if (fileChanged()) {
+        *error = tr("The file changed after it was opened. Open it again to turn it.");
+        return false;
+    }
     QSaveFile output(m_path);
     if (!output.open(QIODevice::WriteOnly)) {
         *error = output.errorString();
         return false;
     }
-    QImageWriter writer(&output, reader.format());
-    writer.setQuality(95);
-    if (!writer.write(full)) {
-        *error = writer.errorString();
-        output.cancelWriting();
+    if (!turned.isEmpty()) {
+        if (output.write(turned) != turned.size()) {
+            *error = output.errorString();
+            return false;
+        }
+    } else {
+        QImageWriter writer(&output, format);
+        // For PNG quality only means less compression; WebP is lossless at 100 alone.
+        if (format == "webp")
+            writer.setQuality(100);
+        else if (format != "png")
+            writer.setQuality(95);
+        if (!writer.write(full)) {
+            *error = writer.errorString();
+            output.cancelWriting();
+            return false;
+        }
+    }
+    if (fileChanged()) {
+        *error = tr("The file changed after it was opened. Open it again to turn it.");
         return false;
     }
     if (!output.commit()) {
         *error = output.errorString();
         return false;
     }
-    return open(m_path);
+    if (!open(m_path)) {
+        *error = m_error;
+        return false;
+    }
+    return true;
 }
 
 void ImageView::resizeEvent(QResizeEvent *)

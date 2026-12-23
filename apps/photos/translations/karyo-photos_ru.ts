@@ -2,6 +2,17 @@
 <!DOCTYPE TS>
 <TS version="2.1" language="ru_RU">
 <context>
+    <name>ImageView</name>
+    <message>
+        <source>The file holds several pictures and only one of them would be kept.</source>
+        <translation>В файле несколько изображений. При сохранении останется только одно.</translation>
+    </message>
+    <message>
+        <source>The file changed after it was opened. Open it again to turn it.</source>
+        <translation>После открытия файл изменился. Откройте его заново, чтобы повернуть изображение.</translation>
+    </message>
+</context>
+<context>
     <name>PhotosWindow</name>
     <message>
         <source>Photos</source>
