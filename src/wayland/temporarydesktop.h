@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QString>
+#include <QTimer>
 
 class QWindow;
 struct wl_display;
@@ -28,12 +29,13 @@ public:
 Q_SIGNALS:
     void availableChanged();
     void enteredDesktop();
+    // Also emitted, before failed(), when control of an entered desktop is lost.
     void returnedToWindow(bool desktopRetained);
     void failed(const QString &message);
 private:
     friend struct TemporaryDesktopListeners;
-    void release();
-    void armTimeout();
+    // Returns whether the window was on its temporary desktop.
+    bool release();
     wl_display *m_display = nullptr;
     wl_registry *m_registry = nullptr;
     karyo_temporary_desktop_manager_v1 *m_manager = nullptr;
@@ -42,7 +44,7 @@ private:
     QMetaObject::Connection m_windowDestroyed;
     QString m_desktopId;
     QString m_originId;
-    quint64 m_serial = 0;
+    QTimer m_timeout{this};
     quint32 m_managerName = 0;
     bool m_entered = false;
     bool m_pending = false;

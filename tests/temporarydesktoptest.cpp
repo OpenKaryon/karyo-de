@@ -181,6 +181,44 @@ private Q_SLOTS:
         QCOMPARE(fallback.originId(), spaces.entries().first().id);
         QTRY_VERIFY(visible(QStringLiteral("removed-origin-fallback"), green));
     }
+    void leaveTimeoutReportsReturn() {
+        DesktopSpaces spaces(nullptr, qEnvironmentVariable("KARYO_TEST_DESKTOPS_HELPER"));
+        TemporaryDesktop remote;
+        QTRY_VERIFY_WITH_TIMEOUT(spaces.available() && remote.available(), 5000);
+        QWidget window;
+        color(window, QColor(20, 105, 191));
+        window.show();
+        QTRY_VERIFY_WITH_TIMEOUT(window.windowHandle()->isExposed(), 3000);
+        const auto before = spaces.entries().size();
+        QSignalSpy entered(&remote, &TemporaryDesktop::enteredDesktop);
+        QSignalSpy left(&remote, &TemporaryDesktop::returnedToWindow);
+        QSignalSpy failure(&remote, &TemporaryDesktop::failed);
+        QVERIFY(remote.enter(window.windowHandle(), QStringLiteral("Unanswered leave")));
+        QTRY_COMPARE_WITH_TIMEOUT(entered.size(), 1, 5000);
+        QTRY_COMPARE(spaces.entries().size(), before + 1);
+        QVERIFY(remote.leave());
+        // Expire the request before the event loop can dispatch its reply.
+        auto *timer = remote.findChild<QTimer *>();
+        QVERIFY(timer && timer->isActive());
+        QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+        QCOMPARE(failure.size(), 1);
+        QCOMPARE(left.size(), 1);
+        QVERIFY(!left.last().at(0).toBool());
+        QVERIFY(!remote.entered() && !remote.pending());
+        QVERIFY(remote.desktopId().isEmpty());
+        QVERIFY(!remote.leave());
+        // The compositor now handles both the late leave and the released
+        // controller; only the one temporary desktop may disappear.
+        QTRY_COMPARE_WITH_TIMEOUT(spaces.entries().size(), before, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(window.windowHandle()->isExposed(), 3000);
+        QVERIFY(remote.enter(window.windowHandle(), QStringLiteral("After timeout")));
+        QTRY_COMPARE_WITH_TIMEOUT(entered.size(), 2, 5000);
+        QTRY_COMPARE(spaces.entries().size(), before + 1);
+        QVERIFY(remote.leave());
+        QTRY_COMPARE_WITH_TIMEOUT(left.size(), 2, 5000);
+        QTRY_COMPARE(spaces.entries().size(), before);
+        QCOMPARE(failure.size(), 1);
+    }
 };
 int main(int argc, char **argv) {
     QApplication app(argc, argv);

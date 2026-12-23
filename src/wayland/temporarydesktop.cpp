@@ -23,10 +23,11 @@ struct TemporaryDesktopListeners {
     static void removed(void *data, wl_registry *, uint32_t name) {
         auto *self = static_cast<TemporaryDesktop *>(data);
         if (name != self->m_managerName) return;
-        self->release();
+        const bool wasEntered = self->release();
         karyo_temporary_desktop_manager_v1_destroy(self->m_manager);
         self->m_manager = nullptr;
         Q_EMIT self->availableChanged();
+        if (wasEntered) Q_EMIT self->returnedToWindow(false);
         Q_EMIT self->failed(TemporaryDesktop::tr("The desktop controller is no longer available."));
     }
     static void snapshotBegin(void *, karyo_temporary_desktop_manager_v1 *) {}
@@ -38,7 +39,7 @@ struct TemporaryDesktopListeners {
         self->m_originId = QString::fromUtf8(origin);
         self->m_pending = false;
         self->m_entered = true;
-        ++self->m_serial;
+        self->m_timeout.stop();
         Q_EMIT self->enteredDesktop();
     }
     static void left(void *data, karyo_temporary_desktop_v1 *, const char *destination, uint32_t retained) {
@@ -46,14 +47,14 @@ struct TemporaryDesktopListeners {
         self->m_originId = QString::fromUtf8(destination);
         self->m_pending = false;
         self->m_entered = false;
-        ++self->m_serial;
+        self->m_timeout.stop();
         if (!retained) self->m_desktopId.clear();
         Q_EMIT self->returnedToWindow(retained != 0);
     }
     static void failed(void *data, karyo_temporary_desktop_v1 *, uint32_t reason) {
         auto *self = static_cast<TemporaryDesktop *>(data);
         self->m_pending = false;
-        ++self->m_serial;
+        self->m_timeout.stop();
         const QString message = reason == KARYO_TEMPORARY_DESKTOP_V1_FAILURE_LOCKED
             ? TemporaryDesktop::tr("Unlock the workspace before changing the display mode.")
             : reason == KARYO_TEMPORARY_DESKTOP_V1_FAILURE_LIMIT
@@ -76,13 +77,23 @@ TemporaryDesktop::TemporaryDesktop(QObject *parent) : QObject(parent) {
     m_display = native->display();
     m_registry = wl_display_get_registry(m_display);
     wl_registry_add_listener(m_registry, &TemporaryDesktopListeners::registry, this);
+    m_timeout.setSingleShot(true);
+    m_timeout.setInterval(5000);
+    connect(&m_timeout, &QTimer::timeout, this, [this] {
+        if (!m_pending) return;
+        // Destroying the controller asks the compositor to return the same
+        // window and release only its owned temporary desktop.
+        if (release()) Q_EMIT returnedToWindow(false);
+        Q_EMIT failed(tr("The compositor did not confirm the display change."));
+    });
 }
 TemporaryDesktop::~TemporaryDesktop() {
     release();
     if (m_manager) karyo_temporary_desktop_manager_v1_destroy(m_manager);
     if (m_registry) wl_registry_destroy(m_registry);
 }
-void TemporaryDesktop::release() {
+bool TemporaryDesktop::release() {
+    const bool wasEntered = m_entered;
     disconnect(m_windowDestroyed);
     if (m_controller) {
         karyo_temporary_desktop_v1_destroy(m_controller);
@@ -90,19 +101,11 @@ void TemporaryDesktop::release() {
         wl_display_flush(m_display);
     }
     m_window.clear();
+    m_desktopId.clear();
     m_pending = false;
     m_entered = false;
-    ++m_serial;
-}
-void TemporaryDesktop::armTimeout() {
-    const auto serial = ++m_serial;
-    QTimer::singleShot(5000, this, [this, serial] {
-        if (!m_pending || serial != m_serial) return;
-        // Destroying the controller asks the compositor to return the same
-        // window and release only its owned temporary desktop.
-        release();
-        Q_EMIT failed(tr("The compositor did not confirm the display change."));
-    });
+    m_timeout.stop();
+    return wasEntered;
 }
 bool TemporaryDesktop::enter(QWindow *window, const QString &name) {
     if (!available() || m_pending || !window || !window->isExposed()
@@ -120,7 +123,7 @@ bool TemporaryDesktop::enter(QWindow *window, const QString &name) {
         m_windowDestroyed = connect(window, &QObject::destroyed, this, [this] { release(); });
     }
     m_pending = true;
-    armTimeout();
+    m_timeout.start();
     karyo_temporary_desktop_v1_enter(m_controller);
     wl_display_flush(m_display);
     return true;
@@ -128,7 +131,7 @@ bool TemporaryDesktop::enter(QWindow *window, const QString &name) {
 bool TemporaryDesktop::leave() {
     if (!m_controller || !m_entered || m_pending) return false;
     m_pending = true;
-    armTimeout();
+    m_timeout.start();
     karyo_temporary_desktop_v1_leave(m_controller);
     wl_display_flush(m_display);
     return true;

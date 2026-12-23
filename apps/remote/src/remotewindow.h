@@ -4,7 +4,9 @@
 #include "temporarydesktop.h"
 #include <karyo/ui/window.h>
 #include <QTimer>
+#include <QPointer>
 
+class QMimeData;
 class QComboBox;
 class QLineEdit;
 class QSpinBox;
@@ -67,6 +69,7 @@ private:
     QTimer m_hideControls;
     QByteArray m_windowGeometry;
     QString m_clipboardText;
+    QPointer<const QMimeData> m_initialClipboard;
     bool m_requestedDesktop = false;
     bool m_closePending = false;
     bool m_windowFilter = false;

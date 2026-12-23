@@ -32,7 +32,8 @@ public:
     void pointer(const QPoint &position, int buttons);
     void key(quint32 symbol, bool down);
     void releaseInput();
-    void sendClipboard(const QString &text);
+    // Returns false when the text was dropped; it is never kept for a later connection.
+    bool sendClipboard(const QString &text);
 Q_SIGNALS:
     void stateChanged();
     void frameChanged(const QImage &frame);

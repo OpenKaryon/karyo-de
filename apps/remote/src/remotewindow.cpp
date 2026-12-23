@@ -7,6 +7,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QMimeData>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QFormLayout>
@@ -108,8 +109,14 @@ RemoteWindow::RemoteWindow() {
     auto *escape = new QShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_F12), this);
     connect(escape, &QShortcut::activated, this, &RemoteWindow::returnToWindow);
     connect(&m_session, &RemoteSession::frameChanged, m_canvas, &RemoteCanvas::setFrame);
-    connect(&m_session, &RemoteSession::stateChanged, this, &RemoteWindow::refresh);
+    connect(&m_session, &RemoteSession::stateChanged, this, [this] {
+        if (m_options.shareClipboard && m_session.state() == RemoteSession::State::Connected)
+            m_initialClipboard = QApplication::clipboard()->mimeData();
+        refresh();
+    });
     connect(&m_session, &RemoteSession::stopped, this, [this] {
+        m_clipboardText.clear(); // The next connection has not seen this text.
+        m_initialClipboard.clear();
         refresh();
         if (m_closePending) QTimer::singleShot(0, this, &QWidget::close);
     });
@@ -118,10 +125,14 @@ RemoteWindow::RemoteWindow() {
         QApplication::clipboard()->setText(text);
     });
     connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
-        const auto text = QApplication::clipboard()->text();
+        if (!m_options.shareClipboard || m_session.state() != RemoteSession::State::Connected) return;
+        // Focus changes can announce the same clipboard offer again. A new copy
+        // of the same text has its own offer and should reach this connection.
+        const auto *offer = QApplication::clipboard()->mimeData();
+        if (!offer || offer == m_initialClipboard.data() || !offer->hasText()) return;
+        const auto text = offer->text();
         if (text == m_clipboardText) return;
-        m_clipboardText = text;
-        m_session.sendClipboard(text);
+        if (m_session.sendClipboard(text)) m_clipboardText = text;
     });
     connect(&m_desktop, &TemporaryDesktop::availableChanged, this, [this] { refresh(); attemptDesktop(); });
     connect(&m_desktop, &TemporaryDesktop::enteredDesktop, this, [this] {

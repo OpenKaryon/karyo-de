@@ -7,9 +7,11 @@
 #include <karyo/ui/style.h>
 #include <QApplication>
 #include <QAbstractButton>
+#include <QClipboard>
 #include <QDeadlineTimer>
 #include <QFile>
 #include <QFrame>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QProcess>
@@ -40,6 +42,14 @@ private:
             for (int x = 0; x < image.width(); ++x)
                 if (image.pixelColor(x, y).rgb() == color.rgb()) bounds |= QRect(x, y, 1, 1);
         return bounds;
+    }
+    static RemoteOptions options(const TestVncServer &server) {
+        RemoteOptions value;
+        value.host = QStringLiteral("127.0.0.1");
+        value.port = server.port;
+        value.password = QStringLiteral("vnc-test");
+        value.shareClipboard = true;
+        return value;
     }
 private Q_SLOTS:
     void nativeConnectedPresentation() {
@@ -190,6 +200,62 @@ private Q_SLOTS:
         pointer.write("quit\n");
         QVERIFY(pointer.waitForFinished(2000));
         QCOMPARE(pointer.exitCode(), 0);
+    }
+    void sameClipboardTextReachesEachConnection() {
+        RemoteWindow window;
+        window.show();
+        QTRY_VERIFY(window.windowHandle()->isExposed());
+        const auto text = QStringLiteral("Copied before connecting");
+        for (int connection = 0; connection < 2; ++connection) {
+            TestVncServer server; // A new peer that has not seen the text.
+            server.start();
+            QTRY_VERIFY(server.ready.load());
+            QApplication::clipboard()->setText(text);
+            QVERIFY(window.connectTo(options(server)));
+            QTRY_COMPARE_WITH_TIMEOUT(window.session()->state(), RemoteSession::State::Connected, 8000);
+            Q_EMIT QApplication::clipboard()->dataChanged();
+            window.session()->key(0x61, true);
+            QTRY_COMPARE(server.keyDown.load(), 1);
+            QVERIFY(server.clipboard().isEmpty());
+            QApplication::clipboard()->setText(text);
+            QTRY_COMPARE(server.clipboard(), text);
+            window.disconnectRemote();
+            QTRY_VERIFY_WITH_TIMEOUT(!window.session()->active(), 3000);
+        }
+    }
+    void desktopLossRestoresControlsAndKeepsConnection() {
+        TestVncServer server;
+        server.start();
+        QTRY_VERIFY(server.ready.load());
+        RemoteWindow window;
+        window.show();
+        QTRY_VERIFY(window.windowHandle()->isExposed());
+        QVERIFY(window.connectTo(options(server)));
+        QTRY_COMPARE_WITH_TIMEOUT(window.session()->state(), RemoteSession::State::Connected, 8000);
+        auto *regular = window.findChild<QAbstractButton *>(QStringLiteral("remote-disconnect"));
+        auto *overlay = window.findChild<QFrame *>(QStringLiteral("remote-local-controls"));
+        QVERIFY(regular && overlay);
+        auto *desktop = window.desktopController();
+        QTRY_VERIFY(desktop->available());
+        QVERIFY(window.showOnDesktop());
+        QTRY_VERIFY(desktop->entered() && window.isFullScreen() && !regular->isVisible());
+        QSignalSpy failure(desktop, &TemporaryDesktop::failed);
+        QVERIFY(window.returnToWindow());
+        auto *timer = desktop->findChild<QTimer *>();
+        QVERIFY(timer && timer->isActive());
+        QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+        QCOMPARE(failure.size(), 1);
+        const auto message = failure.first().first().toString();
+        QVERIFY(!message.isEmpty());
+        QTRY_VERIFY(!window.isFullScreen() && regular->isVisible());
+        QVERIFY(!overlay->isVisible());
+        bool shown = false;
+        for (auto *label : window.findChildren<QLabel *>()) shown |= label->isVisible() && label->text() == message;
+        QVERIFY(shown);
+        QCOMPARE(window.session()->state(), RemoteSession::State::Connected);
+        QCOMPARE(server.connections.load(), 1);
+        window.disconnectRemote();
+        QTRY_VERIFY_WITH_TIMEOUT(!window.session()->active(), 3000);
     }
     void closeDuringHandshake() {
         QTcpServer server;

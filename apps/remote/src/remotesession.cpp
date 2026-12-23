@@ -53,8 +53,9 @@ public:
         // This is a pinned duplicate, never a possibly reused library FD.
         if (cancelSocket >= 0) ::shutdown(cancelSocket, SHUT_RDWR);
     }
-    void enqueue(Input input) {
+    bool enqueue(Input input) {
         QMutexLocker lock(&inputMutex);
+        if (cancelled.load() || inputOverflow) return false;
         if (input.kind == Input::Pointer && !inputs.isEmpty()
                 && inputs.last().kind == Input::Pointer && inputs.last().buttons == input.buttons) {
             inputs.last() = std::move(input);
@@ -62,7 +63,9 @@ public:
             inputs.append(std::move(input));
         } else {
             inputOverflow = true;
+            return false;
         }
+        return true;
     }
     QImage takeFrame() {
         QMutexLocker lock(&frameMutex);
@@ -109,9 +112,15 @@ private:
     }
     static void frameComplete(rfbClient *client) {
         auto *worker = self(client);
+        if (worker->cancelled.load()) return;
+        // The library keeps writing into worker->frame, so publish a deep copy.
+        // Only the newest one waits for the owner; a replaced copy is freed
+        // after the lock is released.
+        QImage latest = worker->frame.copy();
+        if (latest.isNull()) return;
         QMutexLocker lock(&worker->frameMutex);
-        if (worker->framePending || worker->cancelled.load()) return;
-        worker->pendingFrame = worker->frame.copy();
+        worker->pendingFrame.swap(latest);
+        if (worker->framePending) return;
         worker->framePending = true;
         QMetaObject::invokeMethod(worker->owner, [worker, owner=worker->owner, epoch=worker->epoch] {
             owner->publishFrame(worker, epoch);
@@ -326,9 +335,9 @@ void RemoteSession::key(quint32 symbol, bool down) {
 void RemoteSession::releaseInput() {
     if (m_worker && m_state == State::Connected) m_worker->enqueue({RfbWorker::Input::Release});
 }
-void RemoteSession::sendClipboard(const QString &text) {
-    if (!m_worker || m_state != State::Connected || !m_shareClipboard || text.size() > 256 * 1024) return;
+bool RemoteSession::sendClipboard(const QString &text) {
+    if (!m_worker || m_state != State::Connected || !m_shareClipboard || text.size() > 256 * 1024) return false;
     RfbWorker::Input input{RfbWorker::Input::Clipboard};
     input.text = text.toUtf8();
-    m_worker->enqueue(std::move(input));
+    return m_worker->enqueue(std::move(input));
 }
