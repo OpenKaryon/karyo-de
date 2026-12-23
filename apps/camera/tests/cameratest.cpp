@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "camerawindow.h"
+#include <QApplication>
 #include <QLabel>
 #include <QtTest>
 
@@ -7,9 +8,15 @@ class CameraTest : public QObject
 {
     Q_OBJECT
 private Q_SLOTS:
-    void unavailableDevicesRemainUsable()
+    void initTestCase()
     {
         QVERIFY2(QMediaDevices::videoInputs().isEmpty(), "Run only in the disposable no-camera fixture");
+        // Closing one test window must not post a quit that closes the next one.
+        QApplication::setQuitOnLastWindowClosed(false);
+    }
+
+    void unavailableDevicesRemainUsable()
+    {
         CameraWindow window;
         window.show();
         bool message = false;
@@ -27,6 +34,82 @@ private Q_SLOTS:
         }
         QCOMPARE(unavailable, 3);
         QVERIFY(window.close());
+    }
+
+    void closeWaitsForPendingPhoto()
+    {
+        CameraWindow window;
+        window.show();
+        window.m_photoPending = true;
+        QVERIFY(!window.close());
+        QVERIFY(window.isVisible());
+
+        const QString path = QStringLiteral("/synthetic/photo.jpg");
+        Q_EMIT window.m_photo.imageSaved(1, path);
+        QCOMPARE(window.m_lastCapture, path);
+        QTRY_VERIFY(!window.isVisible());
+    }
+
+    void closeContinuesAfterFailedPhoto()
+    {
+        CameraWindow window;
+        window.show();
+        window.m_photoPending = true;
+        QVERIFY(!window.close());
+        Q_EMIT window.m_photo.errorOccurred(1, QImageCapture::ResourceError, QStringLiteral("disk full"));
+        QVERIFY(window.m_lastCapture.isEmpty());
+        QTRY_VERIFY(!window.isVisible());
+    }
+
+    void secondCloseDoesNotWaitForPhoto()
+    {
+        CameraWindow window;
+        window.show();
+        window.m_photoPending = true;
+        QVERIFY(!window.close());
+        QVERIFY(window.close());
+    }
+
+    void inactiveCameraReleasesPendingPhoto()
+    {
+        CameraWindow window;
+        window.show();
+        window.m_photoPending = true;
+        Q_EMIT window.m_camera.activeChanged(false);
+        QVERIFY(!window.m_photoPending);
+        QCOMPARE(window.m_status->text(),
+                 QStringLiteral("Could not take the photo: The camera was disconnected."));
+        QVERIFY(window.close());
+    }
+
+    void deviceLossDuringFinalizationKeepsResult()
+    {
+        CameraWindow window;
+        window.show();
+        window.m_recording = true;
+        window.m_finalizing = true;
+        QVERIFY(!window.close());
+
+        window.updateCamera();
+        window.updateMicrophone();
+        Q_EMIT window.m_camera.errorOccurred(QCamera::CameraError, QStringLiteral("late error"));
+        QVERIFY(window.m_recordingError.isEmpty());
+
+        Q_EMIT window.m_recorder.recorderStateChanged(QMediaRecorder::StoppedState);
+        QVERIFY(!window.m_recording);
+        // The synthetic recorder has no output, so the file check decides the result.
+        QCOMPARE(window.m_status->text(), QStringLiteral("The video could not be saved."));
+        QTRY_VERIFY(!window.isVisible());
+    }
+
+    void deviceLossDuringRecordingIsReported()
+    {
+        CameraWindow window;
+        window.m_recording = true;
+        window.updateCamera();
+        Q_EMIT window.m_recorder.recorderStateChanged(QMediaRecorder::StoppedState);
+        QCOMPARE(window.m_status->text(),
+                 QStringLiteral("Could not record video: The camera was disconnected."));
     }
 };
 QTEST_MAIN(CameraTest)

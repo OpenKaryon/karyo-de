@@ -92,28 +92,27 @@ CameraWindow::CameraWindow()
     connect(&m_devices, &QMediaDevices::audioInputsChanged, this, &CameraWindow::updateMicrophone);
     connect(&m_camera, &QCamera::activeChanged, this, [this](bool active) {
         m_preview->setCurrentWidget(active ? static_cast<QWidget *>(m_video) : m_placeholder);
+        if (!active && m_photoPending) {
+            m_status->setText(tr("Could not take the photo: %1").arg(tr("The camera was disconnected.")));
+            photoFinished();
+        }
         updateControls();
     });
     connect(&m_camera, &QCamera::errorOccurred, this, [this](QCamera::Error, const QString &error) {
         m_placeholder->setText(tr("Camera unavailable: %1").arg(error));
         m_preview->setCurrentWidget(m_placeholder);
-        if (m_recording) {
-            m_recordingError = error;
-            m_recorder.stop();
-        }
+        interruptRecording(error);
         updateControls();
     });
     connect(&m_photo, &QImageCapture::readyForCaptureChanged, this, &CameraWindow::updateControls);
     connect(&m_photo, &QImageCapture::imageSaved, this, [this](int, const QString &path) {
-        m_photoPending = false;
         showSaved(path);
-        updateControls();
+        photoFinished();
     });
     connect(&m_photo, &QImageCapture::errorOccurred, this,
             [this](int, QImageCapture::Error, const QString &error) {
-        m_photoPending = false;
         m_status->setText(tr("Could not take the photo: %1").arg(error));
-        updateControls();
+        photoFinished();
     });
     connect(&m_recorder, &QMediaRecorder::recorderStateChanged, this,
             [this](QMediaRecorder::RecorderState state) {
@@ -152,10 +151,7 @@ void CameraWindow::updateCamera()
     const auto cameras = QMediaDevices::videoInputs();
     if (m_camera.isActive() && cameras.contains(m_camera.cameraDevice()))
         return;
-    if (m_recording) {
-        m_recordingError = tr("The camera was disconnected.");
-        m_recorder.stop();
-    }
+    interruptRecording(tr("The camera was disconnected."));
     m_camera.stop();
     const auto camera = QMediaDevices::defaultVideoInput();
     m_placeholder->setText(camera.isNull() ? tr("No camera detected.") : tr("Starting camera…"));
@@ -173,8 +169,7 @@ void CameraWindow::updateMicrophone()
     if (m_recording) {
         if (microphones.contains(m_microphone.device()))
             return;
-        m_recordingError = tr("The microphone was disconnected.");
-        m_recorder.stop();
+        interruptRecording(tr("The microphone was disconnected."));
     }
     const auto microphone = QMediaDevices::defaultAudioInput();
     m_microphone.setDevice(microphone);
@@ -227,6 +222,23 @@ void CameraWindow::takePhoto()
     m_photo.setFileFormat(QImageCapture::JPEG);
     m_photo.captureToFile(path);
     updateControls();
+}
+
+void CameraWindow::photoFinished()
+{
+    m_photoPending = false;
+    updateControls();
+    if (m_closePending)
+        QTimer::singleShot(0, this, &QWidget::close);
+}
+
+void CameraWindow::interruptRecording(const QString &error)
+{
+    // Once a stop was requested, losing a device no longer affects the captured video.
+    if (!m_recording || m_finalizing)
+        return;
+    m_recordingError = error;
+    m_recorder.stop();
 }
 
 void CameraWindow::toggleRecording()
@@ -290,6 +302,12 @@ void CameraWindow::showSaved(const QString &path)
 
 void CameraWindow::closeEvent(QCloseEvent *event)
 {
+    if (m_photoPending && !m_closePending) {
+        // Wait for the photo; a second close still works if the backend never answers.
+        event->ignore();
+        m_closePending = true;
+        return;
+    }
     if (!m_recording) {
         KaryoWindow::closeEvent(event);
         return;

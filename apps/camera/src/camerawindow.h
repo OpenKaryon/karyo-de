@@ -25,11 +25,15 @@ protected:
     void closeEvent(QCloseEvent *event) override;
 
 private:
+    friend class CameraTest;
+
     void updateCamera();
     void updateMicrophone();
     void updateControls();
     void takePhoto();
+    void photoFinished();
     void toggleRecording();
+    void interruptRecording(const QString &error);
     void recordingFinished();
     QString capturePath(QStandardPaths::StandardLocation location, const QString &suffix);
     void showSaved(const QString &path);
