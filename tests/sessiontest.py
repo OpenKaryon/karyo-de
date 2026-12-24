@@ -145,6 +145,33 @@ exit 7
         self.assertEqual((self.root / "autostart-runs").read_text().splitlines(),
                          ["--autostart --environment Karyo"])
 
+    def test_wallet_handoff_only_after_unlock_and_before_clients(self):
+        script = self.root / 'share/karyo/session/labwc/autostart'
+        helper = self.bin / 'wallet'
+        script.write_text(script.read_text().replace('/usr/libexec/karyo-linux/home-wallet', str(helper)))
+        self.program('karyo-lock', '#!/bin/sh\necho unlock >> "$PROBE"\nexit "$LOCK_STATUS"\n')
+        self.program('labwc', '#!/bin/sh\nexit 0\n')
+        self.program('karyo-shell', '#!/bin/sh\nexit 1\n')
+        self.program('date', '#!/bin/sh\necho 100\n')
+        self.program('sleep', '#!/bin/sh\nexit 0\n')
+        self.program('dex', '#!/bin/sh\necho "client:$PAM_KWALLET5_LOGIN" >> "$PROBE"\n')
+        self.env.pop('PAM_KWALLET5_LOGIN', None)
+        probe = Path(self.env['PROBE'])
+
+        def run(status='0'):
+            probe.write_text('')
+            subprocess.run([str(script)], env=dict(self.env, LOCK_STATUS=status),
+                           capture_output=True, timeout=5)
+            return probe.read_text().splitlines()
+
+        self.env['PAM_KWALLET5_LOGIN'] = 'fixture'
+        self.assertEqual(run(), ['unlock', 'client:fixture'])
+        self.program('wallet', '#!/bin/sh\necho "helper:$PAM_KWALLET5_LOGIN" >> "$PROBE"\nexit 1\n')
+        self.assertEqual(run('1'), ['unlock'])
+        self.assertEqual(run(), ['unlock', 'helper:fixture', 'client:'])
+        del self.env['PAM_KWALLET5_LOGIN']
+        self.assertEqual(run(), ['unlock', 'client:'])
+
     def test_standard_directories_are_ready_before_session_clients(self):
         self.env['DIRECTORY_PROBE'] = str(self.root / 'directory-order')
         self.program('xdg-user-dirs-update', '#!/bin/sh\n'

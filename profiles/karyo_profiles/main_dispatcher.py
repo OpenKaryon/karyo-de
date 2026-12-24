@@ -28,7 +28,9 @@ from .storage import trusted_directory
 from .underlay import discover_underlay
 
 POLICY = Path("/etc/karyo/main_login.conf")
-SERVICES = ("lightdm", "lightdm-autologin")
+# The distribution's password stack includes lightdm and keeps its own
+# PAM service name throughout prepare, logind registration and attach.
+SERVICES = ("lightdm", "lightdm-autologin", "karyo-lightdm")
 MAGIC = 0x4b4e4554
 
 

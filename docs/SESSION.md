@@ -426,3 +426,17 @@ failure is reported without replacing user configuration or refusing the whole
 graphical session, including when the home directory is not writable. This step
 runs as the authenticated desktop user and never creates another user's folders
 through a privileged profile controller.
+
+## Optional wallet handoff
+
+After startup authentication and publication of the Wayland environment,
+the session checks for a PAM wallet socket and the distribution helper
+`/usr/libexec/karyo-linux/home-wallet`. When both are present the helper runs
+as the session user before ordinary desktop clients. The session then unsets
+`PAM_KWALLET5_LOGIN` for its children so the XDG autostart entry cannot
+repeat the handoff. A failed or timed out helper leaves the session usable.
+
+Without that helper the distribution's existing autostart policy still applies.
+The DE installs no wallet provider or wallet PAM rules. The optional profile
+host recognizes `karyo-lightdm` as a regular LightDM service and retains its
+actual name for all login and cleanup checks.

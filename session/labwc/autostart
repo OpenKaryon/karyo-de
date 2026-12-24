@@ -73,6 +73,15 @@ if command -v dbus-update-activation-environment >/dev/null 2>&1; then
         QT_QPA_PLATFORM QT_STYLE_OVERRIDE ${catalog_environment:+$catalog_environment} \
         ${network_environment:+$network_environment} >/dev/null 2>&1 || true
 fi
+# A distribution may complete an existing PAM handoff now that Wayland and
+# the session bus are ready. Keep the vendor autostart from repeating it.
+wallet_init=/usr/libexec/karyo-linux/home-wallet
+if [ -n "${PAM_KWALLET5_LOGIN:-}" ] && [ -x "$wallet_init" ]; then
+    if ! /usr/bin/timeout -k 1 4 "$wallet_init"; then
+        echo "karyo-session: automatic wallet unlock unavailable" >&2
+    fi
+    unset PAM_KWALLET5_LOGIN
+fi
 # Optional family sharing runs as this ordinary user, only after startup PAM.
 if command -v karyo-profile-clipboard >/dev/null 2>&1; then
     karyo-profile-clipboard &

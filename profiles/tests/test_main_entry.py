@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from karyo_profiles.journal_main import MainEntry, finish_main_session
 from karyo_profiles.journal_main_record import validate_main
 from karyo_profiles.main_registry import MainRegistry
+from karyo_profiles.main_dispatcher import MainDispatcher
 from karyo_profiles.user_manager import ManagerPending
 from test_journal_session import ACCOUNT, LOGIN, active, prepared
 
@@ -25,6 +26,18 @@ def receipt():
 
 
 class MainEntryRecordTest(unittest.TestCase):
+    def test_distribution_password_service_keeps_its_logind_identity(self):
+        dispatcher = MainDispatcher(Mock(), Mock(), Mock())
+        self.assertIn('karyo-lightdm', dispatcher.services)
+        self.assertNotIn('karyo-desktop', dispatcher.services)
+        value = receipt()
+        for field in (value['origin'], value['login'], value['manager']['live']['login']):
+            field['service'] = 'karyo-lightdm'
+        validate_main(value, ACCOUNT)
+        value['origin']['service'] = 'lightdm'
+        with self.assertRaises(ValueError):
+            validate_main(value, ACCOUNT)
+
     def test_prepare_attach_cancel_and_close_are_distinct_receipts(self):
         value = receipt()
         for candidate in (dict(value, pending="manager-prepare", manager=None, login=None),
