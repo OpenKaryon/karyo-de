@@ -4,6 +4,7 @@
 #include "snipwindow.h"
 #include <karyo/ui/style.h>
 #include <QInputMethodEvent>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 
 #include <QSignalSpy>
@@ -20,6 +21,64 @@ private:
         QTest::mouseMove(&canvas, to);
         QTest::mouseRelease(&canvas, Qt::LeftButton, {}, to);
     }
+    static bool write(const QString &path, const QByteArray &data) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+    }
+    static QByteArray read(const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    }
+    static QImage picture(const QString &path) {
+        return QImage(path).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+    }
+    static QImage blank() {
+        QImage image(400,300,QImage::Format_ARGB32_Premultiplied); image.fill(Qt::white);
+        return image;
+    }
+    static void clickCopy(SnipWindow &window) {
+        QAbstractButton *copy=nullptr;
+        for (auto *button: window.findChildren<QAbstractButton *>())
+            if (button->text()==QStringLiteral("Copy")) copy=button;
+        QVERIFY(copy && copy->isVisible() && copy->isEnabled());
+        QTest::mouseClick(copy,Qt::LeftButton);
+    }
+    // A Pictures folder and a wl-copy of the test's own, not the user's.
+    struct Desk {
+        QTemporaryDir root;
+        const QByteArray searchPath=qgetenv("PATH");
+        const QString shots=root.filePath(QStringLiteral("Pictures/Screenshots"));
+        const QString copied=root.filePath(QStringLiteral("clipboard.png"));
+        QString userDirs;
+        bool prepare(const QString &config) {
+            userDirs=config+QStringLiteral("/user-dirs.dirs");
+            const QString pictures=root.filePath(QStringLiteral("Pictures"));
+            const QString command=root.filePath(QStringLiteral("wl-copy"));
+            if (!QDir().mkpath(pictures) || !write(userDirs,"XDG_PICTURES_DIR=\""+pictures.toUtf8()+"\"\n")
+                || !write(command,"#!/bin/sh\nexec /bin/cat > \"$KARYO_QA_CAPTURE_PATH\"\n")
+                || !QFile::setPermissions(command,QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner))
+                return false;
+            qputenv("PATH",root.path().toUtf8()+":"+searchPath);
+            qputenv("KARYO_QA_CAPTURE_PATH",copied.toUtf8());
+            return QStandardPaths::writableLocation(QStandardPaths::PicturesLocation)==pictures;
+        }
+        QStringList files() const { return QDir(shots).entryList(QDir::Files); }
+        ~Desk() { qputenv("PATH",searchPath); QFile::remove(userDirs); }
+    };
+    // Dismisses message boxes, which would otherwise block the test, and keeps their texts.
+    struct Dialogs {
+        QStringList texts;
+        QTimer timer;
+        Dialogs() {
+            QObject::connect(&timer,&QTimer::timeout,&timer,[this] {
+                if (auto *box=qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                    texts.append(box->text());
+                    box->reject();
+                }
+            });
+            timer.start(10);
+        }
+    };
 private Q_SLOTS:
     void initTestCase() {
         QVERIFY(m_settings.isValid());
@@ -133,6 +192,89 @@ private Q_SLOTS:
         QVERIFY(canvas->image()!=base);
         QCOMPARE(QImage(path).convertToFormat(canvas->image().format()),canvas->image());
         QVERIFY(window.close());
+    }
+    void captureCopySavesCopiesAndCloses() {
+        Desk desk; QVERIFY(desk.prepare(m_settings.path()));
+        Dialogs dialogs;
+        const QString path=Capture::newPath();
+        SnipWindow window; window.closeOnCopy(); window.resize(1100,720);
+        window.showCapture(blank(),path,false);
+        window.show(); window.activateWindow(); QTest::qWait(20);
+        QVERIFY(desk.files().isEmpty());
+        // Another capture took the name while this one was being marked up.
+        QVERIFY(write(path,"other"));
+        auto *canvas=window.findChild<Canvas *>();
+        QTest::keyClick(&window,Qt::Key_T);
+        QTest::mouseClick(canvas,Qt::LeftButton,{},canvas->rect().center());
+        auto *editor=canvas->findChild<QPlainTextEdit *>();
+        QVERIFY(editor->isVisible());
+        QTest::keyClicks(editor,"Unfinished text");
+        clickCopy(window);
+        QVERIFY(!window.isVisible());
+        QCOMPARE(dialogs.texts,QStringList());
+        const QImage marked=canvas->image();
+        QVERIFY(marked!=blank());
+        QCOMPARE(picture(desk.copied),marked);
+        QCOMPARE(read(path),QByteArray("other"));
+        QStringList files=desk.files();
+        QCOMPARE(files.size(),2);
+        QVERIFY(files.removeOne(QFileInfo(path).fileName()));
+        QCOMPARE(picture(desk.shots+QLatin1Char('/')+files.first()),marked);
+    }
+    void captureCopyKeepsTheQuickCapture() {
+        // The editor opened from the notice: the unedited picture is saved already.
+        Desk desk; QVERIFY(desk.prepare(m_settings.path()));
+        Dialogs dialogs;
+        const QString path=Capture::newPath();
+        QString error;
+        QVERIFY2(Capture::save(blank(),path,&error),qPrintable(error));
+        const QByteArray original=read(path);
+        for (const bool edited : {false,true}) {
+            SnipWindow window; window.closeOnCopy();
+            window.showCapture(blank(),path); window.show();
+            auto *canvas=window.findChild<Canvas *>();
+            if (edited) canvas->addText({40,40},QStringLiteral("Note"));
+            clickCopy(window);
+            QVERIFY(!window.isVisible());
+            QCOMPARE(picture(desk.copied),canvas->image());
+            QCOMPARE(desk.files().size(),edited ? 2 : 1);
+            QCOMPARE(read(path),original);
+        }
+        QCOMPARE(dialogs.texts,QStringList());
+    }
+    void captureCopyFailureKeepsTheEditor() {
+        Desk desk; QVERIFY(desk.prepare(m_settings.path()));
+        Dialogs dialogs;
+        QVERIFY(write(desk.shots,"in the way")); // A file where the folder belongs.
+        SnipWindow window; window.closeOnCopy();
+        window.showCapture(blank(),Capture::newPath(),false); window.show();
+        auto *canvas=window.findChild<Canvas *>();
+        canvas->addText({40,40},QStringLiteral("Note"));
+        const QImage marked=canvas->image();
+        clickCopy(window);
+        QVERIFY(window.isVisible());
+        QCOMPARE(dialogs.texts.size(),1);
+        QVERIFY2(dialogs.texts.first().contains(QStringLiteral("could not be written")),qPrintable(dialogs.texts.first()));
+        QCOMPARE(canvas->image(),marked);
+        QVERIFY(canvas->canUndo());
+        QCOMPARE(picture(desk.copied),marked);
+        QVERIFY(!window.close()); // Still unsaved, so closing asks.
+        QCOMPARE(dialogs.texts.size(),2);
+        QVERIFY(QFile::remove(desk.shots));
+        clickCopy(window);
+        QVERIFY(!window.isVisible());
+        QCOMPARE(dialogs.texts.size(),2);
+        QCOMPARE(desk.files().size(),1);
+        QCOMPARE(picture(desk.shots+QLatin1Char('/')+desk.files().first()),marked);
+    }
+    void ordinaryCopyOnlyCopies() {
+        Desk desk; QVERIFY(desk.prepare(m_settings.path()));
+        SnipWindow window;
+        window.showCapture(blank(),Capture::newPath(),false); window.show();
+        clickCopy(window);
+        QVERIFY(window.isVisible());
+        QCOMPARE(picture(desk.copied),blank());
+        QCOMPARE(desk.files(),QStringList());
     }
     void blurIsExportedAndUndoable() {
         Canvas canvas;

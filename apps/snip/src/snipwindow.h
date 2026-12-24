@@ -27,6 +27,8 @@ public:
     void showCapture(const QImage &image, const QString &path, bool saved = true);
     bool openFile(const QString &path);
     void newSnip();
+    // For the editor a capture opens: Copy also saves to Screenshots and closes.
+    void closeOnCopy();
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -35,6 +37,7 @@ private:
     void takeSnip();
     void selectTool(int index);
     void copy();
+    bool saveCapture(QString *error);
     bool save();
     bool saveAs();
     void updateState();
@@ -46,6 +49,7 @@ private:
     QLabel *m_path;
     Karyo::Ui::PillButton *m_mode;
     Karyo::Ui::PillButton *m_delay;
+    Karyo::Ui::PillButton *m_copy;
     QList<Karyo::Ui::IconButton *> m_tools;
     QList<QAbstractButton *> m_swatches;
     Karyo::Ui::IconButton *m_undo;
@@ -60,5 +64,6 @@ private:
     int m_captureMode = 0;
     int m_delaySeconds = 0;
     bool m_dirty = false;
+    bool m_closeOnCopy = false;
     QImage m_savedImage;
 };

@@ -12,6 +12,7 @@
 #include <QGuiApplication>
 #include <QImageWriter>
 #include <QClipboard>
+#include <QMimeData>
 #include <QProcess>
 #include <QScreen>
 #include <QStandardPaths>
@@ -133,6 +134,12 @@ void copy(const QImage &image)
         }
     }
     QGuiApplication::clipboard()->setImage(image);
+}
+
+bool holdsClipboard()
+{
+    const QClipboard *clipboard = QGuiApplication::clipboard();
+    return clipboard->ownsClipboard() && clipboard->mimeData() && clipboard->mimeData()->hasImage();
 }
 
 } // namespace Capture

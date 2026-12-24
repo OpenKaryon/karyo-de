@@ -25,6 +25,9 @@ QString newPath();
 bool save(const QImage &image, const QString &path, QString *error);
 // Puts the picture on the clipboard.
 void copy(const QImage &image);
+// True while a copied picture is served by this process (wl-copy was not
+// available, as on X11) and would leave the clipboard with it.
+bool holdsClipboard();
 }
 
 // "Screenshot copied": a notification with the picture; clicking it asks

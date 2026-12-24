@@ -182,6 +182,10 @@
         <translation>Копировать</translation>
     </message>
     <message>
+        <source>Save to Screenshots, copy and close (Ctrl+C)</source>
+        <translation>Сохранить в «Снимки экрана», скопировать и закрыть (Ctrl+C)</translation>
+    </message>
+    <message>
         <source>Save</source>
         <translation>Сохранить</translation>
     </message>

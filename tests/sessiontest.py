@@ -62,7 +62,7 @@ exit 7
                     for item in root.findall("keyboard/keybind")}
         expected = {"C-S-1": "--region", "C-S-2": "--region --edit",
                     "C-S-3": "--screen --edit", "C-S-4": "--window --edit",
-                    "Print": "--region", "W-S-s": "--region", "C-Print": "--screen"}
+                    "Print": "--region --edit", "W-S-s": "--region", "C-Print": "--screen"}
         for key, mode in expected.items():
             self.assertEqual(bindings[key], "karyo-snip " + mode)
 

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // karyo-snip: Karyo Snipping Tool.
 //   karyo-snip            the window: New, markup, Save
-//   karyo-snip --region   the overlay (Print Screen, Super+Shift+S)
+//   karyo-snip --region --edit   select and edit (Print Screen)
+//   karyo-snip --region   quick capture (Super+Shift+S)
 //   karyo-snip --screen   every screen at once (Ctrl+Print Screen)
 //   karyo-snip PICTURE    marks up a picture
 // --edit opens the editor without saving or copying the unedited image.
 // Quick captures are copied, saved and announced; the notice can open them.
+// In an editor opened by a capture, Copy also saves and closes.
 #include "capture.h"
 #include "overlay.h"
 #include "snipwindow.h"
@@ -13,6 +15,7 @@
 #include <karyo/ui/style.h>
 
 #include <QApplication>
+#include <QClipboard>
 #include <QLibraryInfo>
 #include <QLocale>
 #include <QPointer>
@@ -27,14 +30,38 @@
 
 namespace {
 
+// Ends a capture's process unless its editor is open or the copied picture still
+// depends on it; then the next copy made elsewhere lets it go.
+void quitWhenIdle()
+{
+    for (QWidget *widget : QApplication::topLevelWidgets()) {
+        if (qobject_cast<SnipWindow *>(widget))
+            return; // Its destruction asks again.
+    }
+    if (!Capture::holdsClipboard()) {
+        QCoreApplication::quit();
+        return;
+    }
+    // Queued: the clipboard may announce a change before it gives up ownership.
+    QObject::connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, qApp, quitWhenIdle,
+                     static_cast<Qt::ConnectionType>(Qt::QueuedConnection | Qt::SingleShotConnection));
+}
+
+SnipWindow *newCaptureEditor()
+{
+    auto *window = new SnipWindow;
+    window->setAttribute(Qt::WA_DeleteOnClose);
+    window->closeOnCopy();
+    QObject::connect(window, &QObject::destroyed, qApp, quitWhenIdle);
+    return window;
+}
+
 // After the overlay: copy, save, announce, and wait for the notice.
 void deliver(const QImage &image, bool edit)
 {
     const QString path = Capture::newPath();
     if (edit) {
-        auto *window = new SnipWindow;
-        window->setAttribute(Qt::WA_DeleteOnClose);
-        QObject::connect(window, &QObject::destroyed, qApp, &QCoreApplication::quit);
+        SnipWindow *window = newCaptureEditor();
         window->showCapture(image, path, false);
         window->show();
         return;
@@ -48,19 +75,12 @@ void deliver(const QImage &image, bool edit)
     auto *notice = new ScreenshotNotice(path, qApp);
     auto window = std::make_shared<QPointer<SnipWindow>>();
     QObject::connect(notice, &ScreenshotNotice::markupRequested, qApp, [window, image, path] {
-        if (!*window) {
-            *window = new SnipWindow;
-            (*window)->setAttribute(Qt::WA_DeleteOnClose);
-            QObject::connect(*window, &QObject::destroyed, qApp, &QCoreApplication::quit);
-        }
+        if (!*window)
+            *window = newCaptureEditor();
         (*window)->showCapture(image, path);
         (*window)->show();
     });
-    // The process ends with the notice unless the window is open.
-    QObject::connect(notice, &ScreenshotNotice::finished, qApp, [window] {
-        if (!*window)
-            QCoreApplication::quit();
-    });
+    QObject::connect(notice, &ScreenshotNotice::finished, qApp, quitWhenIdle);
 }
 
 } // namespace

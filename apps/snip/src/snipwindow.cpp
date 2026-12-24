@@ -283,6 +283,7 @@ SnipWindow::SnipWindow(QWidget *parent)
     edit->addStretch(1);
     auto *copyButton = new Ui::PillButton(QStringLiteral("copy"), tr("Copy"), m_editTools);
     copyButton->setKind(Ui::PillButton::Kind::Secondary);
+    m_copy = copyButton;
     connect(copyButton, &QAbstractButton::clicked, this, &SnipWindow::copy);
     auto *saveButton = new Ui::PillButton(QStringLiteral("save"), tr("Save"), m_editTools);
     saveButton->setKind(Ui::PillButton::Kind::Secondary);
@@ -499,11 +500,51 @@ void SnipWindow::takeSnip()
     }
 }
 
+void SnipWindow::closeOnCopy()
+{
+    m_closeOnCopy = true;
+    m_copy->setKind(Ui::PillButton::Kind::Primary);
+    m_copy->setToolTip(tr("Save to Screenshots, copy and close (Ctrl+C)"));
+    m_copy->updateGeometry();
+}
+
 void SnipWindow::copy()
 {
     m_canvas->finishEditing();
-    if (!m_canvas->isEmpty())
-        Capture::copy(m_canvas->image());
+    if (m_canvas->isEmpty())
+        return;
+    QString error;
+    const bool saved = m_closeOnCopy && saveCapture(&error);
+    // Copied even when it could not be saved: one more way to keep the picture.
+    Capture::copy(m_canvas->image());
+    if (saved)
+        close();
+    else if (m_closeOnCopy)
+        QMessageBox::warning(this, tr("Snipping Tool"), error);
+}
+
+// Puts the picture as it is now into Screenshots, unless it is there already.
+// Never over another file, not even the unedited capture.
+bool SnipWindow::saveCapture(QString *error)
+{
+    const QString fresh = Capture::newPath();
+    const QFileInfo current(m_file);
+    const bool inScreenshots = !m_file.isEmpty() && current.absolutePath() == QFileInfo(fresh).absolutePath();
+    if (!current.exists()) {
+        // Not written yet, or removed since: until it is, closing has to ask.
+        m_savedImage = {};
+        m_dirty = true;
+    } else if (inScreenshots && !m_dirty) {
+        return true;
+    }
+    const QString path = inScreenshots && !current.exists() ? m_file : fresh;
+    if (!Capture::save(m_canvas->image(), path, error))
+        return false;
+    m_file = path;
+    m_savedImage = m_canvas->image();
+    m_dirty = false;
+    updateState();
+    return true;
 }
 
 bool SnipWindow::save()
