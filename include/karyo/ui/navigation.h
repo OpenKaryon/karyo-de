@@ -9,7 +9,9 @@
 namespace Karyo::Ui {
 
 // Vertical list of pill rows: glyph, label, optional badge or trailing text.
-// The selected row uses --k-sel with an accent glyph.
+// The selected row uses --k-sel with an accent glyph. Up, Down, Home and End move
+// a focus ring over visible items without selecting them. Space and Return
+// activate the ringed row. Right and Left open and close its expander.
 class NavList : public QWidget
 {
     Q_OBJECT
@@ -32,6 +34,7 @@ public:
     void setTextSize(qreal px) { m_textSize = px; update(); }
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
+    QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
 
 Q_SIGNALS:
     void currentChanged(int index);
@@ -40,11 +43,14 @@ Q_SIGNALS:
     void contextMenuRequested(int index, const QPoint &globalPos);
 
 protected:
+    bool event(QEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void leaveEvent(QEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+    void focusInEvent(QFocusEvent *event) override;
 
 private:
     struct Row
@@ -62,10 +68,17 @@ private:
     QList<int> layoutRows() const;  // y of each row, -1 when hidden
     int rowHeight(const Row &row) const;
     int rowAt(const QPoint &pos) const;
+    int itemFrom(int row, int step) const;  // first visible item from row on, or -1
+    int keyboardRow() const;  // the ringed row, without a ring the current one, or -1
+    int rowForKey(const QKeyEvent *event) const;  // where a key leads, -1 when it is not the list's
+    void moveRing(int row);
+    void activateItem(int row);
+    quint64 m_revision = 0;
 
     QList<Row> m_rows;
     int m_current = -1;
     int m_hover = -1;
+    int m_ring = -1;  // row with the focus ring; -1 until the keyboard is used and after a click
     int m_rowHeight = 36;
     qreal m_textSize = 13;
 };

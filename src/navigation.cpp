@@ -6,8 +6,12 @@
 #include "karyo/ui/theme.h"
 
 #include <QContextMenuEvent>
+#include <QFocusEvent>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPointer>
+#include <QScrollArea>
 
 #include <algorithm>
 
@@ -35,6 +39,8 @@ int NavList::addItem(const QString &glyph, const QString &label)
 
 void NavList::clear()
 {
+    // The ring stays: Files refills its list in place, even while a key is handled.
+    ++m_revision;
     m_rows.clear();
     m_current = -1;
     m_hover = -1;
@@ -174,6 +180,91 @@ int NavList::rowAt(const QPoint &pos) const
     return -1;
 }
 
+int NavList::itemFrom(int row, int step) const
+{
+    for (; row >= 0 && row < m_rows.size(); row += step) {
+        if (m_rows.at(row).visible && m_rows.at(row).kind == Row::Item)
+            return row;
+    }
+    return -1;
+}
+
+int NavList::keyboardRow() const
+{
+    if (m_ring < 0)
+        return itemFrom(m_current, 1) == m_current ? m_current : -1;
+    // A ringed row that was hidden or removed leaves the ring to its neighbor.
+    const int row = itemFrom(qMin(m_ring, int(m_rows.size()) - 1), -1);
+    return row < 0 ? itemFrom(m_ring, 1) : row;
+}
+
+int NavList::rowForKey(const QKeyEvent *event) const
+{
+    if (event->modifiers() & ~Qt::KeypadModifier)
+        return -1;
+    const int row = keyboardRow();
+    int target = row;
+    switch (event->key()) {
+    case Qt::Key_Up:
+        target = row < 0 ? itemFrom(0, 1) : itemFrom(row - 1, -1);
+        break;
+    case Qt::Key_Down:
+        target = itemFrom(row + 1, 1);
+        break;
+    case Qt::Key_Home:
+        target = itemFrom(0, 1);
+        break;
+    case Qt::Key_End:
+        target = itemFrom(int(m_rows.size()) - 1, -1);
+        break;
+    case Qt::Key_Left:
+    case Qt::Key_Right:
+        // Left only closes and Right only opens, so neither undoes itself.
+        if (row < 0 || !m_rows.at(row).expandable || m_rows.at(row).expanded != (event->key() == Qt::Key_Left))
+            return -1;
+        break;
+    case Qt::Key_Space:
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        break;
+    default:
+        return -1;
+    }
+    // Beyond either end the ring stays where it is.
+    return target < 0 ? row : target;
+}
+
+void NavList::moveRing(int row)
+{
+    m_ring = row;
+    update();
+    for (QWidget *parent = parentWidget(); parent; parent = parent->parentWidget()) {
+        if (auto *area = qobject_cast<QScrollArea *>(parent))
+            area->ensureWidgetVisible(this, 0, 0);
+    }
+}
+
+// Scroll areas keep this rectangle in view and the Menu key opens at it.
+QVariant NavList::inputMethodQuery(Qt::InputMethodQuery query) const
+{
+    const int row = query == Qt::ImCursorRectangle ? keyboardRow() : -1;
+    if (row < 0)
+        return QWidget::inputMethodQuery(query);
+    return QRect(0, layoutRows().at(row), width(), rowHeight(m_rows.at(row)));
+}
+
+bool NavList::event(QEvent *event)
+{
+    // Only a visible ring takes its keys from the window's shortcuts. After a click
+    // they keep working, like Space and the arrows in Player.
+    if (event->type() == QEvent::ShortcutOverride && m_ring >= 0
+        && rowForKey(static_cast<QKeyEvent *>(event)) >= 0) {
+        event->accept();
+        return true;
+    }
+    return QWidget::event(event);
+}
+
 void NavList::paintEvent(QPaintEvent *)
 {
     const Theme &t = Theme::current();
@@ -182,6 +273,7 @@ void NavList::paintEvent(QPaintEvent *)
     const qreal dpr = devicePixelRatioF();
     const QList<int> ys = layoutRows();
     const bool expanders = std::any_of(m_rows.cbegin(), m_rows.cend(), [](const Row &r) { return r.expandable; });
+    const int ringed = m_ring >= 0 && hasFocus() ? keyboardRow() : -1;
     for (int i = 0; i < m_rows.size(); ++i) {
         const Row &row = m_rows.at(i);
         const int y = ys.at(i);
@@ -204,6 +296,12 @@ void NavList::paintEvent(QPaintEvent *)
             fillRounded(painter, pill, pill.height() / 2.0, t.sel);
         else if (i == m_hover)
             fillRounded(painter, pill, pill.height() / 2.0, t.hover);
+        if (i == ringed) {
+            painter.setPen(QPen(t.accent, 2));
+            painter.setBrush(Qt::NoBrush);
+            const QRectF ring = pill.adjusted(1, 1, -1, -1);
+            painter.drawRoundedRect(ring, ring.height() / 2.0, ring.height() / 2.0);
+        }
 
         int x = 16 + row.indent * 20;
         if (row.expandable) {
@@ -247,6 +345,8 @@ void NavList::paintEvent(QPaintEvent *)
 
 void NavList::mousePressEvent(QMouseEvent *event)
 {
+    m_ring = -1;
+    update();
     const QPoint pos = event->position().toPoint();
     const int row = rowAt(pos);
     if (row < 0 || event->button() != Qt::LeftButton)
@@ -256,8 +356,17 @@ void NavList::mousePressEvent(QMouseEvent *event)
         Q_EMIT expanderToggled(row);
         return;
     }
+    activateItem(row);
+}
+
+void NavList::activateItem(int row)
+{
+    // A currentChanged handler can replace the whole list, even at the same index.
+    QPointer<NavList> alive(this);
+    const auto revision = m_revision;
     setCurrentIndex(row);
-    Q_EMIT activated(row);
+    if (alive && revision == m_revision && m_current == row && isItemVisible(row))
+        Q_EMIT activated(row);
 }
 
 void NavList::mouseMoveEvent(QMouseEvent *event)
@@ -280,6 +389,44 @@ void NavList::contextMenuEvent(QContextMenuEvent *event)
     const int row = rowAt(event->pos());
     if (row >= 0)
         Q_EMIT contextMenuRequested(row, event->globalPos());
+}
+
+void NavList::keyPressEvent(QKeyEvent *event)
+{
+    const int row = rowForKey(event);
+    if (row < 0) {
+        QWidget::keyPressEvent(event);
+        return;
+    }
+    moveRing(row);
+    // A held key keeps moving the ring, but acts only once.
+    if (event->isAutoRepeat())
+        return;
+    switch (event->key()) {
+    case Qt::Key_Left:
+    case Qt::Key_Right:
+        Q_EMIT expanderToggled(row);
+        break;
+    case Qt::Key_Space:
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+        activateItem(row);
+        break;
+    default:
+        break;
+    }
+}
+
+void NavList::focusInEvent(QFocusEvent *event)
+{
+    // The ring appears for the keyboard only, first on the current row.
+    if (event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason
+        || event->reason() == Qt::ShortcutFocusReason) {
+        m_ring = -1;
+        const int row = keyboardRow();
+        moveRing(row < 0 ? itemFrom(0, 1) : row);
+    }
+    QWidget::focusInEvent(event);
 }
 
 InsetPanel::InsetPanel(QWidget *parent)
