@@ -7,11 +7,13 @@
 #include <polkitqt1-details.h>
 #include <polkitqt1-subject.h>
 
+#include <QEvent>
 #include <QGuiApplication>
 #include <QScreen>
 
 #include <pwd.h>
 #include <unistd.h>
+#include <utility>
 
 namespace {
 
@@ -47,6 +49,17 @@ void PolkitAgent::initiateAuthentication(const QString &actionId, const QString 
                                          const PolkitQt1::Identity::List &identities,
                                          PolkitQt1::Agent::AsyncResult *result)
 {
+    m_prompt.begin(actionId, message, details, cookie, identities, result);
+}
+
+bool PolkitAgent::initiateAuthenticationFinish() { return m_prompt.gained(); }
+
+void PolkitAgent::cancelAuthentication() { m_prompt.cancel(); }
+
+void PolkitPrompt::begin(const QString &actionId, const QString &message, const PolkitQt1::Details &details,
+                         const QString &cookie, const PolkitQt1::Identity::List &identities,
+                         PolkitQt1::Agent::AsyncResult *result)
+{
     if (m_result) {
         // One at a time; polkit queues the rest.
         result->setError(QStringLiteral("Another authentication is in progress"));
@@ -79,29 +92,35 @@ void PolkitAgent::initiateAuthentication(const QString &actionId, const QString 
 
     QScreen *screen = QGuiApplication::primaryScreen();
     m_dialog = new AuthDialog(message, detail, labels, screen);
+    m_dialog->installEventFilter(this);
+    connect(m_dialog, &QObject::destroyed, this, [this] { finish(false); });
     connect(m_dialog, &AuthDialog::submitted, this, [this] {
         if (!m_session)
             return;
         m_dialog->setBusy(true);
         m_session->setResponse(m_dialog->password());
     });
-    connect(m_dialog, &AuthDialog::identityChanged, this, &PolkitAgent::startSession);
-    connect(m_dialog, &AuthDialog::cancelled, this, [this] {
-        if (m_session)
-            m_session->cancel();
-        finish();
-    });
+    connect(m_dialog, &AuthDialog::identityChanged, this, &PolkitPrompt::startSession);
+    connect(m_dialog, &AuthDialog::cancelled, this, [this] { finish(false); });
     m_dialog->show();
     startSession();
 }
 
-void PolkitAgent::startSession()
+bool PolkitPrompt::eventFilter(QObject *watched, QEvent *event)
 {
-    if (m_session) {
-        m_session->cancel();
-        m_session->deleteLater();
-    }
-    const PolkitQt1::Identity identity = m_identities.value(m_dialog ? m_dialog->identityIndex() : 0);
+    // A surface can close without the user pressing Cancel. Ignore temporary
+    // unmapping by the window system during a session switch.
+    if (watched == m_dialog.data() && event->type() == QEvent::Hide && !event->spontaneous())
+        finish(false);
+    return QObject::eventFilter(watched, event);
+}
+
+void PolkitPrompt::startSession()
+{
+    dropSession();
+    if (!m_dialog)
+        return;
+    const PolkitQt1::Identity identity = m_identities.value(m_dialog->identityIndex());
     // No result here: polkit's request stays open across wrong passwords,
     // and finish() completes it once.
     m_session = new PolkitQt1::Agent::Session(identity, m_cookie, nullptr, this);
@@ -118,39 +137,53 @@ void PolkitAgent::startSession()
             m_dialog->showInfo(text);
     });
     connect(m_session, &PolkitQt1::Agent::Session::completed, this, [this](bool gained) {
-        if (gained) {
-            m_gained = true;
-            finish();
+        dropSession(false); // It ended by itself.
+        if (gained || m_starting) {
+            finish(gained);
             return;
         }
         // A wrong password: say so and ask again.
         if (m_dialog) {
-            m_dialog->showError(tr("That password didn't work. Try again."));
+            m_dialog->showError(PolkitAgent::tr("That password didn't work. Try again."));
             startSession();
         }
     });
+    // A helper that cannot start reports completed(false) from inside
+    // initiate(). The next one would fail the same way, so do not ask again.
+    m_starting = true;
     m_session->initiate();
+    m_starting = false;
 }
 
-void PolkitAgent::finish()
+void PolkitPrompt::dropSession(bool cancel)
 {
-    if (m_session) {
-        m_session->deleteLater();
-        m_session = nullptr;
-    }
-    if (m_dialog)
-        m_dialog->close();
-    if (m_result) {
-        m_result->setCompleted();
-        m_result = nullptr;
-    }
+    PolkitQt1::Agent::Session *session = m_session;
+    if (!session)
+        return;
+    // Stop listening first: cancel() reports completed(false) before it
+    // returns, and that is not a wrong password.
+    m_session = nullptr;
+    session->disconnect(this);
+    if (cancel)
+        session->cancel();
+    session->deleteLater();
 }
 
-bool PolkitAgent::initiateAuthenticationFinish() { return m_gained; }
-
-void PolkitAgent::cancelAuthentication()
+void PolkitPrompt::finish(bool gained)
 {
-    if (m_session)
-        m_session->cancel();
-    finish();
+    dropSession();
+    // The dialog outlives this call until the event loop deletes it. Its
+    // signals must not reach a prompt that opens before that.
+    if (AuthDialog *dialog = m_dialog) {
+        m_dialog = nullptr;
+        dialog->disconnect(this);
+        dialog->close();
+    }
+    if (PolkitQt1::Agent::AsyncResult *result = std::exchange(m_result, nullptr)) {
+        m_gained = gained;
+        // polkit expects an error along with a refusal.
+        if (!gained)
+            result->setError(QStringLiteral("Authentication was not completed"));
+        result->setCompleted();
+    }
 }

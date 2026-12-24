@@ -16,6 +16,35 @@ class Session;
 
 class AuthDialog;
 
+// Keep the lifetime of a single prompt separate from listener registration.
+class PolkitPrompt : public QObject
+{
+public:
+    void begin(const QString &actionId, const QString &message, const PolkitQt1::Details &details,
+               const QString &cookie, const PolkitQt1::Identity::List &identities,
+               PolkitQt1::Agent::AsyncResult *result);
+    bool gained() const { return m_gained; }
+    void cancel() { finish(false); }
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+    void startSession();
+    void dropSession(bool cancel = true);
+    // Closes the prompt and completes polkit's request, once.
+    void finish(bool gained);
+
+    // These three belong to the open prompt; finish() clears them together.
+    QPointer<AuthDialog> m_dialog;
+    QPointer<PolkitQt1::Agent::Session> m_session;
+    PolkitQt1::Agent::AsyncResult *m_result = nullptr;
+    PolkitQt1::Identity::List m_identities;
+    QString m_cookie;
+    bool m_starting = false;
+    bool m_gained = false;
+};
+
 class PolkitAgent : public PolkitQt1::Agent::Listener
 {
     Q_OBJECT
@@ -33,13 +62,5 @@ public Q_SLOTS:
     void cancelAuthentication() override;
 
 private:
-    void startSession();
-    void finish();
-
-    QPointer<AuthDialog> m_dialog;
-    QPointer<PolkitQt1::Agent::Session> m_session;
-    PolkitQt1::Agent::AsyncResult *m_result = nullptr;
-    PolkitQt1::Identity::List m_identities;
-    QString m_cookie;
-    bool m_gained = false;
+    PolkitPrompt m_prompt;
 };
