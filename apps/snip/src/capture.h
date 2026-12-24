@@ -21,6 +21,7 @@ QImage slice(const QList<Frame> &frames, const QRect &geometry);
 QImage grab(QScreen *screen, QString *error);
 // ~/Pictures/Screenshots/Screenshot 2026-10-23 054210.png
 QString newPath();
+// In the format the suffix names. On failure an existing file is unchanged.
 bool save(const QImage &image, const QString &path, QString *error);
 // Puts the picture on the clipboard.
 void copy(const QImage &image);

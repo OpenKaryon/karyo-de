@@ -26,6 +26,10 @@
         <source>“%1” could not be written</source>
         <translation>Не удалось записать «%1»</translation>
     </message>
+    <message>
+        <source>“%1” could not be written: this system cannot save %2 pictures</source>
+        <translation>Не удалось записать «%1»: сохранение изображений %2 не поддерживается</translation>
+    </message>
 </context>
 <context>
     <name>ScreenshotNotice</name>

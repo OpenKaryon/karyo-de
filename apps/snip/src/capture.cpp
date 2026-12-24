@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QImageWriter>
 #include <QClipboard>
 #include <QProcess>
 #include <QScreen>
@@ -94,9 +95,16 @@ QString newPath()
 
 bool save(const QImage &image, const QString &path, QString *error)
 {
+    // The suffix names the format; a name without one is a PNG. Checked before
+    // the file is touched: a missing codec must not replace it.
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    const QByteArray format = suffix.isEmpty() ? QByteArray("png") : suffix.toLatin1();
+    if (!QImageWriter::supportedImageFormats().contains(format)) {
+        *error = CaptureText::tr("“%1” could not be written: this system cannot save %2 pictures")
+                     .arg(QDir::toNativeSeparators(path), suffix.toUpper());
+        return false;
+    }
     QSaveFile file(path);
-    const QByteArray format = QFileInfo(path).suffix().compare(QLatin1String("jpg"), Qt::CaseInsensitive) == 0
-                            ? QByteArray("JPG") : QByteArray("PNG");
     if (file.open(QIODevice::WriteOnly) && image.save(&file, format.constData()) && file.commit())
         return true;
     *error = CaptureText::tr("“%1” could not be written").arg(QDir::toNativeSeparators(path));
