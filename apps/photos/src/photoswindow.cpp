@@ -305,7 +305,16 @@ PhotosWindow::PhotosWindow(QWidget *parent)
     setCentralWidget(body);
 
     m_slideshow->setInterval(4000);
-    connect(m_slideshow, &QTimer::timeout, this, [this] { step(1); });
+    connect(m_slideshow, &QTimer::timeout, this, [this] {
+        // A pending menu or confirmation belongs to the current picture.
+        if (QApplication::activeModalWidget() || QApplication::activePopupWidget())
+            return;
+        if (m_paths.size() > 1 && m_view->rotation() != 0) {
+            stopSlideshow();
+            return;
+        }
+        step(1);
+    });
 
     auto shortcut = [this](const QKeySequence &keys, auto slot) {
         auto *s = new QShortcut(keys, this);
@@ -314,8 +323,11 @@ PhotosWindow::PhotosWindow(QWidget *parent)
     auto viewing = [this] { return m_pages->currentWidget() == m_viewer; };
     shortcut(QKeySequence(Qt::Key_Left), [this, viewing] { if (viewing()) step(-1); });
     shortcut(QKeySequence(Qt::Key_Right), [this, viewing] { if (viewing()) step(1); });
-    shortcut(QKeySequence(Qt::Key_Home), [this, viewing] { if (viewing()) showPicture(0); });
-    shortcut(QKeySequence(Qt::Key_End), [this, viewing] { if (viewing()) showPicture(int(m_paths.size()) - 1); });
+    shortcut(QKeySequence(Qt::Key_Home), [this, viewing] { if (viewing()) step(-m_current); });
+    shortcut(QKeySequence(Qt::Key_End), [this, viewing] {
+        if (viewing())
+            step(int(m_paths.size()) - 1 - m_current);
+    });
     shortcut(QKeySequence(Qt::Key_Delete), [this, viewing] { if (viewing()) deleteCurrent(); });
     shortcut(QKeySequence(QStringLiteral("Ctrl+=")), [this] { m_view->zoomBy(1.25); });
     shortcut(QKeySequence(QStringLiteral("Ctrl++")), [this] { m_view->zoomBy(1.25); });
@@ -348,6 +360,8 @@ PhotosWindow::PhotosWindow(QWidget *parent)
 void PhotosWindow::showGallery()
 {
     m_pages->setCurrentIndex(0);
+    // Hide the viewer before restoring details when its last picture was deleted.
+    stopSlideshow();
     m_galleryTitle->show();
     m_viewerTitle->hide();
     setWindowTitle(tr("Photos"));
@@ -401,6 +415,7 @@ void PhotosWindow::chooseFolder()
 
 void PhotosWindow::openFile(const QString &path)
 {
+    stopSlideshow();
     const QString absolute = QFileInfo(path).absoluteFilePath();
     m_paths = Pictures::inFolder(QFileInfo(absolute).absolutePath());
     if (!m_paths.contains(absolute))
@@ -426,8 +441,7 @@ void PhotosWindow::showPicture(int index)
     m_counter->setText(tr("%1 of %2").arg(index + 1).arg(m_paths.size()));
     m_saveRotation->hide();
     m_filmstrip->setCurrent(index);
-    m_previous->setVisible(index > 0);
-    m_next->setVisible(index + 1 < m_paths.size());
+    updateArrows();
     setWindowTitle(QFileInfo(path).fileName() + QStringLiteral(" — ") + tr("Photos"));
     updateInfo();
     updateZoomLabel();
@@ -443,7 +457,9 @@ void PhotosWindow::step(int delta)
     // The slideshow goes round; the arrows stop at the ends.
     if (m_slideshow->isActive())
         index = (index + int(m_paths.size())) % int(m_paths.size());
-    showPicture(index);
+    // A single picture comes round to itself and keeps its rotation and zoom.
+    if (index != m_current)
+        showPicture(index);
 }
 
 void PhotosWindow::leaveViewer()
@@ -464,7 +480,7 @@ void PhotosWindow::deleteCurrent()
     QAbstractButton *move = box.addButton(tr("Move to Trash"), QMessageBox::DestructiveRole);
     box.addButton(tr("Cancel"), QMessageBox::RejectRole);
     box.exec();
-    if (box.clickedButton() != move)
+    if (box.clickedButton() != move || m_paths.value(m_current) != path)
         return;
     if (!QFile::moveToTrash(path)) {
         QMessageBox::warning(this, tr("Photos"), tr("“%1” could not be moved to the Trash.").arg(QFileInfo(path).fileName()));
@@ -477,6 +493,7 @@ void PhotosWindow::deleteCurrent()
                     remaining.end());
     m_grid->setPictures(remaining);
     if (m_paths.isEmpty()) {
+        m_current = -1;
         leaveViewer();
         return;
     }
@@ -554,33 +571,38 @@ void PhotosWindow::toggleInfo()
 
 void PhotosWindow::toggleFullScreen()
 {
-    if (isFullScreen())
-        showNormal();
-    else
-        showFullScreen();
+    // Keep the maximized flag when leaving full screen.
+    setWindowState(windowState() ^ Qt::WindowFullScreen);
 }
 
 void PhotosWindow::startSlideshow()
 {
     if (m_paths.isEmpty())
         return;
-    m_wasFullScreen = isFullScreen();
+    // Holding F5 can trigger several starts.
+    if (!m_slideshow->isActive())
+        m_wasFullScreen = isFullScreen();
     m_filmstrip->hide();
     m_info->hide();
     m_previous->hide();
     m_next->hide();
-    showFullScreen();
+    setWindowState(windowState() | Qt::WindowFullScreen);
     m_slideshow->start();
 }
 
 void PhotosWindow::stopSlideshow()
 {
+    if (!m_slideshow->isActive())
+        return;
     m_slideshow->stop();
     m_filmstrip->show();
     m_info->setVisible(photosSettings().value(QStringLiteral("details"), false).toBool());
     if (!m_wasFullScreen)
-        showNormal();
-    showPicture(m_current);
+        setWindowState(windowState() & ~Qt::WindowFullScreen);
+    // Reopening the image would discard its zoom and unsaved rotation.
+    updateArrows();
+    updateInfo();
+    QTimer::singleShot(0, this, &PhotosWindow::placeArrows);
 }
 
 void PhotosWindow::updateInfo()
@@ -614,6 +636,14 @@ void PhotosWindow::updateZoomLabel()
 {
     m_zoomLabel->setText(QStringLiteral("%1%").arg(qRound(m_view->scale() * 100)));
     m_zoomLabel->update();
+}
+
+void PhotosWindow::updateArrows()
+{
+    // None while the slideshow runs.
+    const bool browsing = !m_slideshow->isActive();
+    m_previous->setVisible(browsing && m_current > 0);
+    m_next->setVisible(browsing && m_current + 1 < m_paths.size());
 }
 
 void PhotosWindow::placeArrows()

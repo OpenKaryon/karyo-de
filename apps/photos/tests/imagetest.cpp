@@ -1,13 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "imageview.h"
+#include "photoswindow.h"
+#include <QAbstractButton>
+#include <QApplication>
 #include <QFile>
 #include <QImageReader>
 #include <QImageWriter>
 #include <QDateTime>
 #include <QFileInfo>
+#include <QLabel>
+#include <QMessageBox>
+#include <QSettings>
 #include <QTemporaryDir>
+#include <QThreadPool>
+#include <QTimer>
 #include <QtEndian>
 #include <QtTest>
+
+#include <memory>
 
 namespace {
 
@@ -61,7 +71,67 @@ QByteArray exif(quint16 tag, quint16 value)
 class ImageTest : public QObject
 {
     Q_OBJECT
+    QTemporaryDir m_home;
+    std::unique_ptr<PhotosWindow> m_window;
+
+    // 1.png, 2.png and so on.
+    static QStringList pictures(const QTemporaryDir &dir, int count)
+    {
+        QStringList paths;
+        for (int n = 1; n <= count; ++n) {
+            const QString path = dir.filePath(QString::number(n) + ".png");
+            if (detailed({64, 48}).save(path))
+                paths.append(path);
+        }
+        return paths;
+    }
+    // Active, so that its shortcuts work; the slides wait for nextSlide().
+    bool openWindow(const QString &path)
+    {
+        m_window = std::make_unique<PhotosWindow>();
+        m_window->m_slideshow->setInterval(60 * 60 * 1000);
+        m_window->openFile(path);
+        m_window->show();
+        if (!m_window->m_info->isVisible())
+            m_window->toggleInfo();
+        m_window->activateWindow();
+        return QTest::qWaitForWindowActive(m_window.get());
+    }
+    void press(Qt::Key key, Qt::KeyboardModifiers modifiers = Qt::NoModifier)
+    {
+        QTest::keyClick(m_window->windowHandle(), key, modifiers);
+    }
+    void nextSlide()
+    {
+        QMetaObject::invokeMethod(m_window->m_slideshow, "timeout", Qt::DirectConnection);
+        QCoreApplication::processEvents();
+    }
+    int visibleControls() const
+    {
+        const QList<QWidget *> controls{m_window->m_previous, m_window->m_next, m_window->m_filmstrip,
+                                        m_window->m_info};
+        int visible = 0;
+        for (const QWidget *control : controls)
+            visible += control->isVisible();
+        return visible;
+    }
 private Q_SLOTS:
+    void initTestCase()
+    {
+        QVERIFY(m_home.isValid());
+        // The window's settings, gallery folder and Trash stay in here.
+        for (const char *variable : {"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"})
+            qputenv(variable, m_home.path().toUtf8());
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, m_home.path());
+        // Closing one test window must not post a quit that closes the next one.
+        QApplication::setQuitOnLastWindowClosed(false);
+    }
+    void cleanup()
+    {
+        // Thumbnails still being decoded report back to the window.
+        QThreadPool::globalInstance()->waitForDone();
+        m_window.reset();
+    }
     void rotationPublishesReadablePixels()
     {
         QTemporaryDir dir;
@@ -338,6 +408,176 @@ private Q_SLOTS:
         view.resize(20, 20);
         QVERIFY(view.open(path));
         QVERIFY(view.scale() > 0);
+    }
+    void slideshowHidesControlsUntilItEnds()
+    {
+        QTemporaryDir dir;
+        const QStringList paths = pictures(dir, 3);
+        QCOMPARE(paths.size(), 3);
+        QVERIFY(openWindow(paths.at(1)));
+        QCOMPARE(visibleControls(), 4);
+        press(Qt::Key_F5);
+        QVERIFY(m_window->isFullScreen());
+        QCOMPARE(visibleControls(), 0);
+        for (int index : {2, 0, 1}) {
+            nextSlide();
+            QCOMPARE(m_window->m_current, index);
+            QCOMPARE(visibleControls(), 0);
+        }
+        for (Qt::Key key : {Qt::Key_Left, Qt::Key_Right, Qt::Key_Home, Qt::Key_End}) {
+            press(key);
+            QCOMPARE(visibleControls(), 0);
+        }
+        press(Qt::Key_Escape);
+        QVERIFY(!m_window->isFullScreen());
+        // The last picture has no next arrow.
+        QCOMPARE(visibleControls(), 3);
+        QVERIFY(!m_window->m_next->isVisible());
+        QVERIFY(m_window->m_infoText->text().contains("3.png"));
+        press(Qt::Key_Right);
+        QCOMPARE(m_window->m_current, 2);
+        press(Qt::Key_Left);
+        QCOMPARE(m_window->m_current, 1);
+        QCOMPARE(visibleControls(), 4);
+    }
+    void slideshowReturnsToWindowState_data()
+    {
+        QTest::addColumn<bool>("maximized");
+        QTest::addColumn<bool>("fullScreen");
+        QTest::newRow("normal") << false << false;
+        QTest::newRow("maximized") << true << false;
+        QTest::newRow("full-screen") << false << true;
+        QTest::newRow("full-screen-from-maximized") << true << true;
+    }
+    void slideshowReturnsToWindowState()
+    {
+        QFETCH(bool, maximized);
+        QFETCH(bool, fullScreen);
+        QTemporaryDir dir;
+        QVERIFY(openWindow(pictures(dir, 2).value(0)));
+        if (maximized)
+            m_window->showMaximized();
+        if (fullScreen)
+            press(Qt::Key_F11);
+        // Holding F5 starts it repeatedly.
+        press(Qt::Key_F5);
+        press(Qt::Key_F5);
+        nextSlide();
+        QVERIFY(m_window->isFullScreen());
+        press(Qt::Key_Escape);
+        QVERIFY(!m_window->m_slideshow->isActive());
+        QCOMPARE(m_window->isMaximized(), maximized);
+        QCOMPARE(m_window->isFullScreen(), fullScreen);
+        QTRY_COMPARE(m_window->m_next->y(), (m_window->m_stage->height() - m_window->m_next->height()) / 2);
+
+        // F11 leaves full screen. Esc then ends the slideshow in the window.
+        press(Qt::Key_F5);
+        press(Qt::Key_F11);
+        nextSlide();
+        QVERIFY(m_window->m_slideshow->isActive());
+        QCOMPARE(visibleControls(), 0);
+        press(Qt::Key_Escape);
+        QVERIFY(!m_window->m_slideshow->isActive());
+        QVERIFY(m_window->m_filmstrip->isVisible());
+        QCOMPARE(m_window->isMaximized(), maximized);
+        QVERIFY(!m_window->isFullScreen());
+    }
+    void slideshowKeepsUnsavedRotation()
+    {
+        QTemporaryDir dir;
+        QVERIFY(openWindow(pictures(dir, 1).value(0)));
+        const auto *view = m_window->m_view;
+        press(Qt::Key_R, Qt::ControlModifier);
+        press(Qt::Key_F5);
+        nextSlide(); // The only picture again.
+        QCOMPARE(view->rotation(), 3);
+        press(Qt::Key_R, Qt::ControlModifier);
+        m_window->m_view->zoomTo(2.0);
+        press(Qt::Key_Escape);
+        QVERIFY(!m_window->isFullScreen());
+        QCOMPARE(view->rotation(), 2);
+        QCOMPARE(view->scale(), 2.0);
+        QVERIFY(m_window->m_saveRotation->isVisible());
+    }
+    void automaticAdvanceDoesNotDiscardARotation()
+    {
+        QTemporaryDir dir;
+        const auto paths = pictures(dir, 2);
+        QCOMPARE(paths.size(), 2);
+        QVERIFY(openWindow(paths.first()));
+        press(Qt::Key_F5);
+        press(Qt::Key_R, Qt::ControlModifier);
+        press(Qt::Key_Home);
+        nextSlide();
+        QVERIFY(!m_window->m_slideshow->isActive());
+        QCOMPARE(m_window->m_view->path(), paths.first());
+        QCOMPARE(m_window->m_view->rotation(), 3);
+        QVERIFY(m_window->m_saveRotation->isVisible());
+    }
+
+    void leavingThePictureEndsSlideshow_data()
+    {
+        QTest::addColumn<bool>("gallery");
+        QTest::newRow("gallery") << true;
+        QTest::newRow("another-file") << false;
+    }
+    void leavingThePictureEndsSlideshow()
+    {
+        QFETCH(bool, gallery);
+        QTemporaryDir dir, other;
+        const QString next = pictures(other, 2).value(1);
+        QVERIFY(openWindow(pictures(dir, 2).value(0)));
+        m_window->showMaximized();
+        press(Qt::Key_F5);
+        if (gallery) {
+            // The title strip stays within reach during the slideshow.
+            for (auto *button : m_window->m_viewerTitle->findChildren<QAbstractButton *>()) {
+                if (button->accessibleName() == "Gallery (Esc)")
+                    button->click();
+            }
+            QVERIFY(!m_window->m_viewer->isVisible());
+        } else {
+            m_window->openFile(next);
+        }
+        QVERIFY(!m_window->m_slideshow->isActive());
+        QVERIFY(m_window->isMaximized());
+        QVERIFY(!m_window->isFullScreen());
+        if (gallery)
+            m_window->openFile(next);
+        QCOMPARE(m_window->m_view->path(), next);
+        QCOMPARE(visibleControls(), 3);
+        QVERIFY(!m_window->m_next->isVisible());
+    }
+    void deletingDuringSlideshowKeepsTheList()
+    {
+        QTemporaryDir dir;
+        const QStringList paths = pictures(dir, 2);
+        QVERIFY(openWindow(paths.value(0)));
+        press(Qt::Key_F5);
+        QTimer answer;
+        connect(&answer, &QTimer::timeout, this, [this] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box)
+                return;
+            nextSlide(); // Due while the question is open.
+            for (auto *button : box->buttons()) {
+                if (box->buttonRole(button) == QMessageBox::DestructiveRole) {
+                    button->click();
+                    return;
+                }
+            }
+            box->reject();
+        });
+        answer.start(10);
+        m_window->deleteCurrent();
+        QCOMPARE(m_window->m_paths, paths.mid(1));
+        QVERIFY(m_window->m_slideshow->isActive());
+        // Without pictures there is only the gallery, in the ordinary window.
+        m_window->deleteCurrent();
+        QVERIFY(m_window->m_paths.isEmpty());
+        QVERIFY(!m_window->m_slideshow->isActive());
+        QVERIFY(!m_window->m_viewer->isVisible());
+        QVERIFY(!m_window->isFullScreen());
     }
 };
 QTEST_MAIN(ImageTest)

@@ -29,6 +29,8 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
+    friend class ImageTest;
+
     void scanGallery();
     void chooseFolder();
     void showPicture(int index);
@@ -45,6 +47,7 @@ private:
     void leaveViewer();
     void updateInfo();
     void updateZoomLabel();
+    void updateArrows();
     void placeArrows();
     void showMoreMenu();
 
@@ -78,5 +81,5 @@ private:
     QStringList m_paths;
     int m_current = -1;
     QTimer *m_slideshow;
-    bool m_wasFullScreen = false;
+    bool m_wasFullScreen = false;  // before the slideshow
 };
