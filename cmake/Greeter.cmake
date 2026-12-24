@@ -2,7 +2,7 @@ if(NOT KARYO_BUILD_GREETER)
     return()
 endif()
 find_package(Qt6 REQUIRED COMPONENTS Network)
-add_library(karyo-greetd STATIC greeter/greetd.cpp greeter/greetd.h)
+add_library(karyo-greetd STATIC greeter/greetd.cpp greeter/greetd.h greeter/transport.h)
 target_include_directories(karyo-greetd PUBLIC ${PROJECT_SOURCE_DIR}/greeter)
 target_link_libraries(karyo-greetd PUBLIC Qt6::Network)
 if(BUILD_TESTING)
@@ -56,6 +56,26 @@ include(${PROJECT_SOURCE_DIR}/cmake/Translations.cmake)
 qt_add_executable(karyo-greeter greeter/main.cpp)
 target_link_libraries(karyo-greeter PRIVATE karyo-greeter-window)
 karyo_add_translation(karyo-greeter "${PROJECT_SOURCE_DIR}/greeter/translations/karyo-greeter_ru.ts")
+# The optional X greeter shares the UI and PAM conversation state machine.
+# Packaging it separately keeps the Wayland-only greetd installation inert.
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+    pkg_check_modules(LightDM QUIET IMPORTED_TARGET liblightdm-gobject-1 gobject-2.0)
+endif()
+if(TARGET PkgConfig::LightDM)
+    qt_add_executable(karyo-lightdm-greeter greeter/main.cpp
+        greeter/lightdmtransport.cpp greeter/lightdmtransport.h)
+    target_compile_definitions(karyo-lightdm-greeter PRIVATE KARYO_LIGHTDM)
+    target_link_libraries(karyo-lightdm-greeter PRIVATE karyo-greeter-window PkgConfig::LightDM)
+    qt_add_resources(karyo-lightdm-greeter "karyo-lightdm-i18n" PREFIX /i18n
+        BASE "${CMAKE_CURRENT_BINARY_DIR}" FILES "${CMAKE_CURRENT_BINARY_DIR}/karyo-greeter_ru.qm")
+    install(TARGETS karyo-lightdm-greeter RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT lightdm-greeter-runtime)
+    install(FILES greeter/data/karyo-lightdm-greeter.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/xgreeters COMPONENT lightdm-greeter-runtime)
+    install(FILES LICENSE docs/PROVENANCE.md docs/GREETER.md
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/karyo-lightdm-greeter COMPONENT lightdm-greeter-runtime)
+endif()
+
 install(TARGETS karyo-greeter RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT greeter-runtime)
 install(FILES greeter/data/karyo-greeter.desktop
     DESTINATION ${CMAKE_INSTALL_DATADIR}/applications COMPONENT greeter-runtime)

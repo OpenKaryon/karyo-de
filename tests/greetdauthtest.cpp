@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "greetd.h"
 #include "authentication.h"
 #include <QJsonArray>
 #include <QJsonDocument>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "greetd.h"
+#include "transport.h"
 #include <QPointer>
 #include <QStringList>
 
@@ -21,7 +21,7 @@ public:
         Failed
     };
     Q_ENUM(State)
-    explicit GreeterAuthentication(Greetd *transport, QObject *parent = nullptr);
+    explicit GreeterAuthentication(GreeterTransport *transport, QObject *parent = nullptr);
     State state() const { return m_state; }
     bool begin(const QString &user, const QStringList &command, const QStringList &environment,
         const QString &firstAnswer);
@@ -40,7 +40,7 @@ private:
     void reset();
     void eraseFirstAnswer();
     void fatal(const QString &message);
-    QPointer<Greetd> m_transport;
+    QPointer<GreeterTransport> m_transport;
     State m_state = State::Idle;
     QString m_user, m_firstAnswer;
     QStringList m_command, m_environment;

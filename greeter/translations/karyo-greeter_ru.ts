@@ -3,6 +3,7 @@
 <TS version="2.1" language="ru_RU">
     <context>
         <name>GreeterWindow</name>
+        <message><source>Username</source><translation>Имя пользователя</translation></message>
         <message>
             <source>Cancel</source>
             <translation>Отмена</translation>
@@ -151,5 +152,9 @@
             <source>Shut down</source>
             <translation>Завершение работы</translation>
         </message>
+    </context>
+    <context>
+        <name>LightdmTransport</name>
+        <message><source>Could not start the session.</source><translation>Не удалось запустить сеанс.</translation></message>
     </context>
 </TS>

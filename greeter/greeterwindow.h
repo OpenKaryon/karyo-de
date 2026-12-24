@@ -8,8 +8,9 @@ class GreeterWindow : public SignInView
 {
     Q_OBJECT
 public:
-    GreeterWindow(Greetd *transport, QList<GreeterUser> users, QList<GreeterSession> sessions,
+    GreeterWindow(GreeterTransport *transport, QList<GreeterUser> users, QList<GreeterSession> sessions,
         const GreeterSelection &selected, const QString &preferencesRoot = { }, QWidget *parent = nullptr);
+    void requestLogin();
 Q_SIGNALS:
     void accepted(const QString &user, const QString &session);
     void preferenceError(const QString &message);
@@ -30,4 +31,7 @@ private:
     QAbstractButton *m_other = nullptr, *m_sessionLink = nullptr, *m_cancel = nullptr;
     QString m_preferencesRoot, m_status;
     bool m_cancelled = false;
+    bool m_hideUsers = false;
+    bool m_typingLogin = false;
+    QString m_typedName;
 };

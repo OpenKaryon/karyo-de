@@ -1,4 +1,21 @@
-# Optional greetd front end
+# Karyo sign-in
+
+## LightDM
+
+With the liblightdm-gobject development files installed, CMake also builds
+`karyo-lightdm-greeter`. The `lightdm-greeter-runtime` component installs a
+separate X greeter. It reuses the Karyo sign-in view, account filtering and
+prompt handling. LightDM performs authentication and starts the chosen
+Wayland session by its installed ID. The greeter respects hidden users by
+requesting a login name first. Child workspaces remain unavailable at login.
+
+Installing the greeter alone does not select it. Distribution policy can
+set `greeter-session=karyo-lightdm-greeter` in a LightDM seat drop-in.
+Keep a working fallback greeter and an administrator console for initial
+testing. Test incorrect passwords, retries, session entry and sign-out on
+the target system. Existing PAM and wallet configuration stays in place.
+
+## Optional greetd front end
 
 `karyo-greeter` is a greetd client for a Wayland kiosk compositor. It does not
 replace a display manager, install PAM policy, create an account, enable a

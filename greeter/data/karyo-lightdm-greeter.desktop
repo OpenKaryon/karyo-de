@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Karyo
+Exec=/usr/bin/karyo-lightdm-greeter
+TryExec=/usr/bin/karyo-lightdm-greeter

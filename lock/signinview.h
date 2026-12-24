@@ -23,7 +23,7 @@ public:
     // decorationOnly: the backdrop alone, for screens other than the main one.
     explicit SignInView(bool decorationOnly = false, QWidget *parent = nullptr);
 
-    void setUser(const QString &name, const QString &detail);
+    void setUser(const QString &name, const QString &detail, bool anonymous = false);
     Karyo::Ui::PasswordField *password() const { return m_password; }
     // Links under the password: "Other user", the session.
     QAbstractButton *addLink(const QString &text);
@@ -46,6 +46,7 @@ private:
     void closeChoices();
 
     bool m_decorationOnly;
+    bool m_anonymous = false;
     QString m_name;
     QString m_time;
     QString m_date;

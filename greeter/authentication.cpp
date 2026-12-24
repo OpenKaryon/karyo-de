@@ -2,14 +2,14 @@
 #include "authentication.h"
 #include <algorithm>
 
-GreeterAuthentication::GreeterAuthentication(Greetd *transport, QObject *parent)
+GreeterAuthentication::GreeterAuthentication(GreeterTransport *transport, QObject *parent)
     : QObject(parent)
     , m_transport(transport)
 {
     Q_ASSERT(transport);
-    connect(transport, &Greetd::response, this, &GreeterAuthentication::handle);
-    connect(transport, &Greetd::failed, this, &GreeterAuthentication::fatal);
-    connect(transport, &Greetd::disconnected, this,
+    connect(transport, &GreeterTransport::response, this, &GreeterAuthentication::handle);
+    connect(transport, &GreeterTransport::failed, this, &GreeterAuthentication::fatal);
+    connect(transport, &GreeterTransport::disconnected, this,
         [this]
         {
             if (m_state != State::Finished && m_state != State::Failed)

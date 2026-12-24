@@ -197,8 +197,9 @@ SignInView::SignInView(bool decorationOnly, QWidget *parent)
     connect(m_power, &QAbstractButton::clicked, this, &SignInView::showPowerMenu);
 }
 
-void SignInView::setUser(const QString &name, const QString &detail)
+void SignInView::setUser(const QString &name, const QString &detail, bool anonymous)
 {
+    m_anonymous = anonymous;
     m_name = name;
     if (m_nameLabel) {
         m_nameLabel->setText(name);
@@ -374,7 +375,11 @@ void SignInView::paintEvent(QPaintEvent *)
             initials += word.at(0).toUpper();
         p.setFont(Ui::bodyFont(30, QFont::DemiBold));
         p.setPen(Ui::neutral(100));
-        p.drawText(avatar, Qt::AlignCenter, initials);
+        if (m_anonymous)
+            p.drawPixmap(avatar.center() - QPointF(20, 20),
+                         Ui::icon(QStringLiteral("circle-user-round"), 40, Ui::neutral(100), devicePixelRatioF()));
+        else
+            p.drawText(avatar, Qt::AlignCenter, initials);
     }
 
     // Version line and the glass pill.

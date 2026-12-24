@@ -10,7 +10,7 @@
 #include <cstring>
 
 Greetd::Greetd(QObject *parent)
-    : QObject(parent)
+    : GreeterTransport(parent)
     , m_socket(new QLocalSocket(this))
 {
     m_socket->setReadBufferSize(1024 * 1024 + 4);

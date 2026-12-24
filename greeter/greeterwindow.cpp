@@ -5,9 +5,11 @@
 #include <QLineEdit>
 #include <karyo/ui/password.h>
 #include <karyo/ui/theme.h>
+#include <algorithm>
+#include <QCoreApplication>
 #include <utility>
 
-GreeterWindow::GreeterWindow(Greetd *transport, QList<GreeterUser> users, QList<GreeterSession> sessions,
+GreeterWindow::GreeterWindow(GreeterTransport *transport, QList<GreeterUser> users, QList<GreeterSession> sessions,
     const GreeterSelection &selected, const QString &preferencesRoot, QWidget *parent)
     : SignInView(false, parent)
     , m_auth(new GreeterAuthentication(transport, this))
@@ -24,9 +26,10 @@ GreeterWindow::GreeterWindow(Greetd *transport, QList<GreeterUser> users, QList<
     for (int i = 0; i < m_sessions.size(); ++i)
         if (m_sessions.at(i).id == selected.session)
             m_session = i;
-    if (m_users.size() > 1)
+    if (!m_users.isEmpty())
     {
         m_other = addLink(tr("Other user"));
+        m_other->setVisible(m_users.size() > 1);
         m_other->setObjectName("greeterOtherUser");
         connect(m_other, &QAbstractButton::clicked, this, &GreeterWindow::chooseUser);
     }
@@ -41,9 +44,10 @@ GreeterWindow::GreeterWindow(Greetd *transport, QList<GreeterUser> users, QList<
     connect(m_cancel, &QAbstractButton::clicked, this,
         [this]
         {
-            if (m_auth->cancel())
-            {
-                m_cancelled = true;
+            m_cancelled = true;
+            if (!m_auth->cancel())
+                m_cancelled = false;
+            else if (m_cancelled) {
                 m_cancel->setEnabled(false);
                 status(tr("Cancelling sign-in…"));
             }
@@ -148,11 +152,29 @@ void GreeterWindow::showSession()
     }
 }
 
+void GreeterWindow::requestLogin()
+{
+    m_hideUsers = m_typingLogin = true;
+    m_typedName.clear();
+    if (m_other)
+        m_other->hide();
+    setUser(tr("Sign in to Karyo"), {}, true);
+    password()->clear();
+    password()->lineEdit()->setEchoMode(QLineEdit::Normal);
+    password()->setPlaceholder(tr("Username"));
+    password()->setFocus();
+}
+
 void GreeterWindow::chooseUser()
 {
     if (m_auth->state() != GreeterAuthentication::State::Idle)
         return;
     QList<QPair<QString, QString>> choices;
+    if (m_hideUsers) {
+        requestLogin();
+        status({});
+        return;
+    }
     for (const auto &user : std::as_const(m_users))
         choices.append({ QStringLiteral("circle-user-round"), user.name.isEmpty() ? user.login : user.name });
     showChoices(m_other, choices,
@@ -199,6 +221,27 @@ void GreeterWindow::submit()
     const QString response = password()->text();
     password()->clear();
     status(QString());
+    if (m_typingLogin) {
+        m_typedName = response.trimmed();
+        if (m_typedName.isEmpty() || m_typedName.size() > 64)
+            return;
+        // Never reveal the account inventory during the username step.
+        m_typingLogin = false;
+        m_other->show();
+        setUser(m_typedName, {});
+        sync();
+        return;
+    }
+    if (m_hideUsers && state == State::Idle) {
+        const auto it = std::find_if(m_users.cbegin(), m_users.cend(),
+            [this](const GreeterUser &user) { return user.login == m_typedName; });
+        if (it == m_users.cend()) {
+            password()->showError();
+            status(QCoreApplication::translate("GreeterAuthentication", "That password didn't work. Try again."));
+            return;
+        }
+        m_user = int(it - m_users.cbegin());
+    }
     if (state == State::Prompt)
         m_auth->answer(response);
     else

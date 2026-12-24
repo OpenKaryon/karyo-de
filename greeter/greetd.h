@@ -3,31 +3,24 @@
 // 32-bit length over the socket in $GREETD_SOCK.
 #pragma once
 
-#include <QJsonObject>
-#include <QObject>
+#include "transport.h"
 
 class QLocalSocket;
 
-class Greetd : public QObject
+class Greetd : public GreeterTransport
 {
     Q_OBJECT
 public:
     explicit Greetd(QObject *parent = nullptr);
 
     bool connectToDaemon();
-    bool isConnected() const;
-    void createSession(const QString &user);
-    void answer(const QString &response);
+    bool isConnected() const override;
+    void createSession(const QString &user) override;
+    void answer(const QString &response) override;
     // Acknowledges an info or error message without a response.
-    void acknowledge();
-    void startSession(const QStringList &command, const QStringList &environment);
-    void cancelSession();
-
-Q_SIGNALS:
-    // {"type": "success" | "error" | "auth_message", ...}
-    void response(const QJsonObject &message);
-    void disconnected();
-    void failed(const QString &message);
+    void acknowledge() override;
+    void startSession(const QStringList &command, const QStringList &environment) override;
+    void cancelSession() override;
 
 private:
     void send(const QJsonObject &message);

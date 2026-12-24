@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "greetd.h"
 #include "greeterwindow.h"
 #include <QAbstractButton>
 #include <QDir>
@@ -108,6 +109,31 @@ private Q_SLOTS:
         qunsetenv("GREETD_SOCK");
         qputenv("HOME", m_home);
         qputenv("XDG_CONFIG_HOME", m_config);
+    }
+    void hiddenUsersRequireANameAndDoNotOfferAList()
+    {
+        auto view = window();
+        view->requestLogin();
+        auto *other = view->findChild<QAbstractButton *>("greeterOtherUser");
+        auto *field = view->password();
+        QVERIFY(!other->isVisible());
+        QCOMPARE(field->lineEdit()->echoMode(), QLineEdit::Normal);
+        field->lineEdit()->setText("unknown");
+        field->submitted();
+        QCOMPARE(field->lineEdit()->echoMode(), QLineEdit::Password);
+        field->lineEdit()->setText("fixture");
+        field->submitted();
+        QVERIFY(field->text().isEmpty());
+        QVERIFY(!m_peer->bytesAvailable());
+        other->click();
+        QVERIFY(!button(view.get(), "Owner Account"));
+        field->lineEdit()->setText("other");
+        field->submitted();
+        field->lineEdit()->setText("fixture");
+        field->submitted();
+        QCOMPARE(request().value("username").toString(), QString("other"));
+        prompt("secret", "Password:");
+        QCOMPARE(request().value("response").toString(), QString("fixture"));
     }
     void chooserIsFrozenAndPreferencesWaitForStartAcknowledgement()
     {
