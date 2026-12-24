@@ -32,6 +32,16 @@ void setInk(QLabel *label, const QColor &color)
     label->setPalette(palette);
 }
 
+// Text from outside the shell (the request, its command, the account, PAM) is
+// shown as written: markup in it could hide what is about to run.
+QLabel *literalLabel(const QString &text, QWidget *parent)
+{
+    auto *label = new QLabel(parent);
+    label->setTextFormat(Qt::PlainText);
+    label->setText(text);
+    return label;
+}
+
 // The shield in an accent circle at the top of the card.
 class Badge : public QWidget
 {
@@ -60,7 +70,7 @@ AuthDialog::AuthDialog(const QString &message, const QString &detail, const QStr
     , m_card(new QWidget(this))
     , m_identities(new QComboBox(m_card))
     , m_password(new Ui::PasswordField(m_card))
-    , m_status(new QLabel(m_card))
+    , m_status(literalLabel(QString(), m_card))
 {
     setAttribute(Qt::WA_TranslucentBackground);
     setAttribute(Qt::WA_DeleteOnClose);
@@ -82,13 +92,13 @@ AuthDialog::AuthDialog(const QString &message, const QString &detail, const QStr
     title->setFont(Ui::headingFont(24));
     setInk(title, t.text);
     v->addWidget(title);
-    auto *text = new QLabel(message, m_card);
+    auto *text = literalLabel(message, m_card);
     text->setWordWrap(true);
     text->setFont(Ui::bodyFont(14.5));
     setInk(text, t.text);
     v->addWidget(text);
     if (!detail.isEmpty()) {
-        auto *small = new QLabel(detail, m_card);
+        auto *small = literalLabel(detail, m_card);
         small->setWordWrap(true);
         small->setFont(Ui::monoFont(12));
         setInk(small, t.muted);
@@ -102,7 +112,7 @@ AuthDialog::AuthDialog(const QString &message, const QString &detail, const QStr
     connect(m_identities, &QComboBox::currentIndexChanged, this, &AuthDialog::identityChanged);
     v->addWidget(m_identities);
     if (identities.size() == 1) {
-        auto *who = new QLabel(tr("As %1").arg(identities.first()), m_card);
+        auto *who = literalLabel(tr("As %1").arg(identities.first()), m_card);
         who->setFont(Ui::bodyFont(13, QFont::DemiBold));
         setInk(who, t.muted);
         v->addWidget(who);

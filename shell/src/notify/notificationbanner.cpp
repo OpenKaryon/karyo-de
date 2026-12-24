@@ -34,6 +34,11 @@ NotificationBanner::NotificationBanner(NotificationServer *server, QScreen *scre
     LayerSurface::setMargins(this, QMargins(0, 0, 0, TaskbarHeight));
     m_timer.setSingleShot(true);
     connect(&m_timer, &QTimer::timeout, this, &QWidget::hide);
+    // Its application may close the notification while the banner is still up.
+    connect(m_server, &NotificationServer::NotificationClosed, this, [this](uint id) {
+        if (m_card && m_card->id() == id)
+            hide();
+    });
 }
 
 QRect NotificationBanner::cardRect() const
