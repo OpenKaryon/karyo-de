@@ -8,6 +8,11 @@ if ! karyo-lock --on-start; then
     labwc --exit
     exit 1
 fi
+# Start only after the lock succeeds. The child cover leaves on the first
+# wallpaper + panel frame, independently of slow application autostart.
+if command -v karyo-workspace-context >/dev/null 2>&1; then
+    karyo-shell --opening-workspace &
+fi
 # Home-backed preferences are available only after the actual unlock. Restore
 # the workspace's saved desktop names before its shell and clients start.
 if [ "${KARYO_ENCRYPTED_ENTRY:-0}" = 1 ]; then

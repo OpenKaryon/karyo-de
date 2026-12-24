@@ -15,6 +15,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/ProfileControl.cmake)
 set(shell_dir "${PROJECT_SOURCE_DIR}/shell/src")
 add_library(karyo-shell-core STATIC
     ${shell_dir}/buttons.cpp ${shell_dir}/buttons.h
+    ${shell_dir}/workspaceopening.cpp ${shell_dir}/workspaceopening.h
     ${shell_dir}/workspacemenu.cpp ${shell_dir}/workspacemenu.h
     ${shell_dir}/taskbarfiledrop.cpp ${shell_dir}/taskbarfiledrop.h
     ${shell_dir}/flyout.cpp ${shell_dir}/flyout.h

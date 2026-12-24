@@ -1489,4 +1489,9 @@
         <translation>Переименовать</translation>
     </message>
 </context>
+<context>
+    <name>WorkspaceOpening</name>
+    <message><source>Opening workspace…</source><translation>Открываем воркспейс…</translation></message>
+    <message><source>Opening workspace %1…</source><translation>Открываем воркспейс «%1»…</translation></message>
+</context>
 </TS>

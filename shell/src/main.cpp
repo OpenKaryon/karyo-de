@@ -16,6 +16,10 @@
 #include "toplevels.h"
 #include "tray/trayhost.h"
 #include "wallpaper.h"
+#include "workspaceopening.h"
+#include "desktopaccounts.h"
+#include <pwd.h>
+#include <unistd.h>
 
 #include <karyo/ui/style.h>
 #include <karyo/ui/theme.h>
@@ -74,10 +78,18 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    const bool opening = argc == 2 && qstrcmp(argv[1], "--opening-workspace") == 0;
+    if (opening) {
+        const auto *account = getpwuid(getuid());
+        const auto login = account ? QString::fromLocal8Bit(account->pw_name) : QString();
+        if (login.isEmpty() || !Karyo::Accounts::DesktopAccounts::load().isChild(login))
+            return 0;
+    }
+
     // Layer-shell surfaces only exist on Wayland.
     qputenv("QT_QPA_PLATFORM", "wayland");
     QApplication app(argc, argv);
-    if (QDBusConnection::sessionBus().interface()->isServiceRegistered(
+    if (!opening && QDBusConnection::sessionBus().interface()->isServiceRegistered(
             QString::fromLatin1(ShellService::ServiceName)).value())
         return 0;
     QApplication::setApplicationName(QStringLiteral("karyo-shell"));
@@ -88,18 +100,6 @@ int main(int argc, char **argv)
     Karyo::Ui::applyStyle();
     // Theme, accent, wallpaper and taskbar options change live from Settings.
     Karyo::Ui::Theme::followConfiguration();
-    auto publishAppearance = []
-    {
-        Karyo::Session::publishAppearance(
-            Karyo::Ui::Theme::schemeSetting(), Karyo::Ui::Theme::accentSetting());
-    };
-    publishAppearance();
-    QObject::connect(Karyo::Ui::ThemeNotifier::instance(), &Karyo::Ui::ThemeNotifier::configurationChanged,
-        &app, [publishAppearance](const QString &name)
-        {
-            if (name == QLatin1String("desktop"))
-                publishAppearance();
-        });
     if (QGuiApplication::platformName() != QLatin1String("wayland")) {
         std::fputs("karyo-shell: a Wayland session (labwc) is required\n", stderr);
         return 1;
@@ -114,6 +114,21 @@ int main(int argc, char **argv)
                         QStringLiteral(":/i18n")))
         QApplication::installTranslator(&translator);
 
+    if (opening)
+        return WorkspaceOpening::run(app);
+
+    auto publishAppearance = []
+    {
+        Karyo::Session::publishAppearance(
+            Karyo::Ui::Theme::schemeSetting(), Karyo::Ui::Theme::accentSetting());
+    };
+    publishAppearance();
+    QObject::connect(Karyo::Ui::ThemeNotifier::instance(), &Karyo::Ui::ThemeNotifier::configurationChanged,
+        &app, [publishAppearance](const QString &name)
+        {
+            if (name == QLatin1String("desktop"))
+                publishAppearance();
+        });
     auto *toplevels = new ToplevelManager(&app);
     auto *tray = new TrayHost(&app);
     auto *network = new NetworkStatus(&app);
@@ -188,6 +203,7 @@ int main(int argc, char **argv)
                 taskbar = new Taskbar(primary, toplevels, tray, network, apps, notifications, nightLight, profiles, badges);
                 panelScreen = primary;
                 service->setTaskbar(taskbar);
+                WorkspaceOpening::publishAfterPaint(wallpapers.value(primary), taskbar);
                 taskbar->show();
             }
         }

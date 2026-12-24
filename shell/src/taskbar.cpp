@@ -2,6 +2,7 @@
 #include "integrations.h"
 #include "taskbar.h"
 #include "workspacemenu.h"
+#include "workspaceopening.h"
 #include "taskbarfiledrop.h"
 #include <QRegularExpression>
 #include <QInputDialog>
@@ -663,8 +664,12 @@ void Taskbar::showDesktopsMenu()
                 action->setCheckable(true);
                 action->setChecked(desktop.value(QStringLiteral("current")).toBool());
                 action->setEnabled(!m_profiles->changing());
-                connect(action, &QAction::triggered, this, [this, user] {
+                connect(action, &QAction::triggered, this, [this, user, desktop] {
+                    if (m_profiles->changing())
+                        return;
                     auto *switching = m_profiles->switchTo(user);
+                    if (WorkspaceOpening::needed(desktop))
+                        new WorkspaceOpening::Transition(switching, desktop.value(QStringLiteral("label")).toString());
                     connect(switching, &ProfileCommand::finished, this, [this, switching](ProfileCommand::Result result) {
                         if (result == ProfileCommand::Success)
                             return;

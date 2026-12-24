@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "workspacemenu.h"
+#include "workspaceopening.h"
 
 #include <QApplication>
 #include <QContextMenuEvent>
@@ -11,6 +12,29 @@ class WorkspaceMenuTest : public QObject
 {
     Q_OBJECT
 private Q_SLOTS:
+    void coverOnlyForColdStart()
+    {
+        QVERIFY(WorkspaceOpening::needed({{"running", false}, {"current", false}}));
+        QVERIFY(!WorkspaceOpening::needed({{"running", true}, {"current", false}}));
+        QVERIFY(!WorkspaceOpening::needed({{"running", false}, {"current", true}}));
+        QVERIFY(!WorkspaceOpening::needed({}));
+    }
+
+    void openingProgressChangesButKeepsItsCaption()
+    {
+        WorkspaceOpening::Cover cover("Sample");
+        cover.resize(800, 480);
+        cover.show();
+        const auto first = cover.grab().toImage();
+        QTest::qWait(150);
+        const auto second = cover.grab().toImage();
+        const QRect caption(0, 262, 800, 60);
+        QVERIFY(first != second);
+        QCOMPARE(first.copy(caption), second.copy(caption));
+        cover.setLabel("Another workspace");
+        QVERIFY(cover.grab().toImage().copy(caption) != second.copy(caption));
+    }
+
     void secondaryClickSkipsNonWorkspaceRows()
     {
         WorkspaceMenu menu;
