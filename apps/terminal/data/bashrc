@@ -16,15 +16,20 @@ if [[ $- == *i* && -z ${BASH_COMPLETION_VERSINFO-} && -r /etc/profile.d/bash_com
 fi
 if [ "${KARYO_PROMPT_DISABLE:-0}" != 1 ]; then
     _karyo_workspace_prompt() {
-        local status=$? context owner workspace
+        local status=$? context owner workspace color='' reset=''
         owner=${USER:-?}
         workspace='?'
         if context=$(karyo-workspace-context --prompt 2>/dev/null); then
             IFS=$'\t' read -r owner workspace <<< "$context"
         fi
+        # Debian's prompt green, for the same terminals. Checked at each prompt, so changing
+        # TERM or NO_COLOR in a running shell is enough.
+        if [[ -z ${NO_COLOR-} && ${TERM-} == @(xterm-color|*-256color) ]]; then
+            color=$'\033[1;32m' reset=$'\033[0m'
+        fi
         # Labels are printed as data, not interpolated into shell code or PS1.
         printf '\033]0;%s[%s]: %s\007' "$owner" "$workspace" "$PWD"
-        printf '%s[%s]:' "$owner" "$workspace"
+        printf '%s%s[%s]%s:' "$color" "$owner" "$workspace" "$reset"
         return "$status"
     }
     if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a '* ]]; then

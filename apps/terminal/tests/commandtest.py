@@ -101,6 +101,43 @@ def check_bash_completion(bash, root):
         assert expected in output, (files, expected, output)
 
 
+def check_bash_prompt(bash, root):
+    """The label is colored where color is wanted, stays literal and resets before the input."""
+    home, tools = root.resolve() / "prompt-home", root / "prompt-tools"
+    home.mkdir()
+    tools.mkdir()
+    (home / ".bashrc").write_text("PS1='ready> '\n")
+    workspace = r"$(touch ran)`touch ran`\w%s"
+    helper = tools / "karyo-workspace-context"
+    helper.write_text(f"#!/bin/sh\nprintf '%s\\t%s\\n' sample '{workspace}'\n")
+    helper.chmod(0o755)
+    path = f"{tools}:{os.environ['PATH']}"
+    label = f"sample[{workspace}]".encode()
+    title = b"\x1b]0;" + label + b": " + os.fsencode(home) + b"\x07"
+    color, reset = b"\x1b[1;32m", b"\x1b[0m"
+    prompt = b"~# " if os.geteuid() == 0 else b"~$ "
+
+    cases = [({}, True), ({"NO_COLOR": ""}, True), ({"NO_COLOR": "1"}, False),
+             ({"TERM": "dumb"}, False), ({"TERM": "vt100"}, False)]
+    for variables, colored in cases:
+        expected = title + (color + label + reset if colored else label) + b":"
+        with interactive_bash(bash, RCFILE, home, PATH=path, KARYO_PROMPT_DISABLE="0",
+                              **variables) as terminal:
+            output = read_until(terminal, prompt)
+            assert expected in output, (variables, expected, output)
+            assert colored or color not in output, (variables, output)
+            # The hook leaves the status of the last command alone.
+            os.write(terminal, b"false\r")
+            assert expected in read_until(terminal, prompt)
+            os.write(terminal, b"echo status=$?\r")
+            read_until(terminal, b"status=1\r\n")
+    assert not (home / "ran").exists()
+
+    with interactive_bash(bash, RCFILE, home, PATH=path) as terminal:
+        output = read_until(terminal, b"ready> ")
+        assert label not in output and color not in output, output
+
+
 def check(marker, options, arguments, expected_directory, **kwargs):
     script = 'out=$1; shift; printf "%s\\n" "$PWD" "$@" > "$out"'
     result = subprocess.run([sys.argv[1], *options, "-e", "/bin/sh", "-c", script,
@@ -139,5 +176,6 @@ with tempfile.TemporaryDirectory() as directory:
     if b"enable-active-region" in variables:
         check_bash_paste(bash, root)
         check_bash_completion(bash, root)
+        check_bash_prompt(bash, root)
     else:
         print("skipped: the Bash checks need Bash 5.2 or newer")
