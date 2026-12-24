@@ -328,6 +328,19 @@ QString Places::trashPath()
     return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/Trash/files");
 }
 
+QString Places::trashOf(const QString &path) const
+{
+    const QString home = trashPath();
+    if (path == home || path.startsWith(home + QLatin1Char('/')))
+        return home;
+    // A copy in a backup folder must remain an ordinary folder.
+    for (const QString &root : m_driveTrashes) {
+        if (path == root || path.startsWith(root + QLatin1Char('/')))
+            return root;
+    }
+    return {};
+}
+
 void Places::pin(const QString &path)
 {
     if (m_pinned.contains(path))
@@ -473,6 +486,21 @@ void Places::rebuild()
         fresh->addSeparator();
         paths.append(QString());
     };
+    // Items trashed on a drive stay there, in the user's own Trash at its top.
+    QStringList driveTrashes;
+    auto addTrash = [&](const QString &drive) {
+        for (const QChar joint : {QLatin1Char('-'), QLatin1Char('/')}) {
+            const QString trash = QDir(drive).filePath(
+                QStringLiteral(".Trash%1%2/files").arg(joint).arg(::geteuid()));
+            const QFileInfo files(trash);
+            if (!files.isDir() || files.canonicalFilePath() != trash || files.ownerId() != ::geteuid()
+                || QFileInfo(files.absolutePath()).ownerId() != ::geteuid())
+                continue;
+            driveTrashes.append(trash);
+            if (m_computerOpen)
+                fresh->setIndent(add(QStringLiteral("trash-2"), tr("Trash"), trash), 2);
+        }
+    };
 
     add(QStringLiteral("house"), tr("Home"), QDir::homePath());
     add(QStringLiteral("image"), tr("Gallery"), QStandardPaths::writableLocation(QStandardPaths::PicturesLocation));
@@ -525,8 +553,10 @@ void Places::rebuild()
         if (devices.contains(volume.device()) && volume.rootPath() != QLatin1String("/"))
             continue;
         devices.insert(volume.device());
-        if (!m_computerOpen)
+        if (!m_computerOpen) {
+            addTrash(root);
             continue;
+        }
         const bool removable = root.startsWith(QLatin1String("/media/")) || root.startsWith(QLatin1String("/run/media/"));
         QString label = root == QLatin1String("/") ? tr("System (/)")
                         : removable ? (volume.displayName().isEmpty() ? QFileInfo(root).fileName() : volume.displayName())
@@ -537,15 +567,18 @@ void Places::rebuild()
             const int used = int(100 * (volume.bytesTotal() - volume.bytesAvailable()) / volume.bytesTotal());
             fresh->setTrailing(row, QStringLiteral("%1%").arg(used));
         }
+        addTrash(root);
     }
-    if (m_computerOpen) {
-        for (const UsbVolume &volume : std::as_const(m_usbVolumes)) {
+    for (const UsbVolume &volume : std::as_const(m_usbVolumes)) {
+        if (m_computerOpen) {
             const int row = add(QStringLiteral("usb"), volume.label, volume.mountPoint.isEmpty()
                                 ? MountPrefix + volume.objectPath : volume.mountPoint);
             fresh->setIndent(row, 1);
             if (volume.mountPoint.isEmpty())
                 fresh->setTrailing(row, m_mounting.contains(volume.objectPath) ? tr("Mounting…") : tr("Mount"));
         }
+        if (!volume.mountPoint.isEmpty())
+            addTrash(volume.mountPoint);
     }
     // gvfs mounts (sftp, smb) appear as folders under /run/user/UID/gvfs.
     const QString gvfs = QStringLiteral("/run/user/%1/gvfs").arg(getuid());
@@ -572,4 +605,8 @@ void Places::rebuild()
 
     m_paths = paths;
     setCurrentPath(m_current);
+    if (m_driveTrashes != driveTrashes) {
+        m_driveTrashes = driveTrashes;
+        Q_EMIT trashLocationsChanged();
+    }
 }

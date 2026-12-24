@@ -41,6 +41,7 @@
 #include <QVBoxLayout>
 
 #include <memory>
+#include <unistd.h>
 
 namespace Ui = Karyo::Ui;
 
@@ -64,23 +65,28 @@ QSettings filesSettings()
                      QStringLiteral("files"));
 }
 
-QString tabTitle(const QString &path)
+bool isTrash(const Places *places, const QString &path)
+{
+    return !path.isEmpty() && path == places->trashOf(path);
+}
+
+QString tabTitle(const Places *places, const QString &path)
 {
     if (path == QDir::homePath())
         return QObject::tr("Home");
-    if (path == Places::trashPath())
+    if (isTrash(places, path))
         return QObject::tr("Trash");
     const QString name = QFileInfo(path).fileName();
     return name.isEmpty() ? path : name;
 }
 
-QString tabGlyph(const QString &path)
+QString tabGlyph(const Places *places, const QString &path)
 {
     if (path == QStandardPaths::writableLocation(QStandardPaths::DownloadLocation))
         return QStringLiteral("download");
     if (path == QDir::homePath())
         return QStringLiteral("house");
-    if (path == Places::trashPath())
+    if (isTrash(places, path))
         return QStringLiteral("trash-2");
     return QStringLiteral("folder");
 }
@@ -99,42 +105,70 @@ struct TrashEntry
 {
     QString metadata;
     QString subpath;
+    QString drive; // Its top, with a final slash; empty for the home Trash.
 
-    static TrashEntry fromPath(const QString &path)
+    static TrashEntry fromPath(const Places *places, const QString &path)
     {
-        const QString root = Places::trashPath();
         const QString clean = QDir::cleanPath(path);
-        if (!clean.startsWith(root + QLatin1Char('/')))
+        const QString root = places->trashOf(clean);
+        if (root.isEmpty() || clean == root)
             return {};
         const QString relative = clean.mid(root.size() + 1);
         const QString top = relative.section(QLatin1Char('/'), 0, 0);
         return {QFileInfo(root).absolutePath() + QStringLiteral("/info/") + top + QStringLiteral(".trashinfo"),
-                relative.mid(top.size())};
+                relative.mid(top.size()),
+                root == Places::trashPath() ? QString()
+                                            : root.left(root.lastIndexOf(QLatin1String("/.Trash")) + 1)};
+    }
+
+    bool validDriveEntry(const QString &path) const
+    {
+        if (drive.isEmpty())
+            return true;
+        const QFileInfo info(metadata);
+        const QString parent = QFileInfo(path).absolutePath();
+        return info.isFile() && info.canonicalFilePath() == metadata && info.ownerId() == ::geteuid()
+            && QDir(parent).canonicalPath() == parent;
+    }
+
+    // Check both the requested path and the existing parent before creating folders.
+    bool staysOnDrive(const QString &dir) const
+    {
+        if (drive.isEmpty())
+            return true;
+        const QString target = QDir(FolderView::existingFolder(dir)).canonicalPath();
+        return !target.isEmpty() && (dir + QLatin1Char('/')).startsWith(drive)
+            && (target + QLatin1Char('/')).startsWith(drive);
     }
 
     void removed(const QString &path) const
     {
         const QFileInfo current(path);
-        if (!metadata.isEmpty() && subpath.isEmpty() && !current.exists() && !current.isSymLink())
+        if (!metadata.isEmpty() && subpath.isEmpty() && validDriveEntry(path) && !current.exists() && !current.isSymLink())
             QFile::remove(metadata);
     }
 
     bool restore(const QString &path) const
     {
         QFile info(metadata);
-        if (metadata.isEmpty() || !info.open(QIODevice::ReadOnly | QIODevice::Text))
+        if (metadata.isEmpty() || !validDriveEntry(path) || !info.open(QIODevice::ReadOnly | QIODevice::Text))
             return false;
         QTextStream in(&info);
         while (!in.atEnd()) {
             const QString line = in.readLine();
             if (!line.startsWith(QLatin1String("Path=")))
                 continue;
-            const QString original = QUrl::fromPercentEncoding(line.mid(5).toUtf8());
+            QString original = QUrl::fromPercentEncoding(line.mid(5).toUtf8());
+            if (original.isEmpty() || original.endsWith(QLatin1Char('/'))
+                || original.split(QLatin1Char('/')).contains(QStringLiteral("..")))
+                return false;
+            if (!original.startsWith(QLatin1Char('/')))
+                original.prepend(drive); // Relative to the drive, wherever it is mounted.
             if (!QDir::isAbsolutePath(original) || original.contains(QChar::Null))
                 return false;
             const QFileInfo destination(original + subpath);
             const QString dir = destination.absolutePath();
-            if (!QDir().mkpath(dir))
+            if (!staysOnDrive(dir) || !QDir().mkpath(dir))
                 return false;
             const QString name = FileJob::freeName(dir, destination.fileName());
             if (name.isEmpty() || !QFile::rename(path, QDir(dir).filePath(name)))
@@ -180,6 +214,7 @@ FilesWindow::FilesWindow(QWidget *parent)
     , m_paste(new Ui::IconButton(QStringLiteral("clipboard"), nullptr, {32, 32}, 16))
     , m_detailsToggle(new Ui::PillButton(QStringLiteral("panel-right"), tr("Details")))
     , m_trashBar(new QWidget)
+    , m_emptyTrash(new Ui::PillButton(QStringLiteral("trash-2"), tr("Empty Trash")))
     , m_status(statusLabel())
     , m_free(statusLabel())
     , m_progress(statusLabel())
@@ -249,10 +284,9 @@ FilesWindow::FilesWindow(QWidget *parent)
     auto *trashLayout = new QHBoxLayout(m_trashBar);
     trashLayout->setContentsMargins(10, 0, 0, 0);
     auto *restore = new Ui::PillButton(QStringLiteral("rotate-cw"), tr("Restore"));
-    auto *empty = new Ui::PillButton(QStringLiteral("trash-2"), tr("Empty Trash"));
-    empty->setKind(Ui::PillButton::Kind::Tint);
+    m_emptyTrash->setKind(Ui::PillButton::Kind::Tint);
     trashLayout->addWidget(restore);
-    trashLayout->addWidget(empty);
+    trashLayout->addWidget(m_emptyTrash);
     commands->addWidget(m_trashBar);
     commands->addStretch();
     commands->addWidget(m_detailsToggle);
@@ -297,6 +331,7 @@ FilesWindow::FilesWindow(QWidget *parent)
     connect(m_up, &QAbstractButton::clicked, this, [this] { current()->up(); });
     connect(refresh, &QAbstractButton::clicked, this, [this] { current()->refresh(); });
     connect(m_breadcrumb, &Breadcrumb::navigate, this, [this](const QString &path) { current()->setPath(path); });
+    connect(m_places, &Places::trashLocationsChanged, this, &FilesWindow::syncChrome);
     connect(m_places, &Places::navigate, this, [this](const QString &path) { current()->setPath(path); });
     connect(m_search->lineEdit(), &QLineEdit::textChanged, this, [this](const QString &text) {
         if (current())
@@ -317,7 +352,7 @@ FilesWindow::FilesWindow(QWidget *parent)
     connect(view, &QAbstractButton::clicked, this, &FilesWindow::showViewMenu);
     connect(terminal, &QAbstractButton::clicked, this, [this] { openTerminal(current()->path()); });
     connect(restore, &QAbstractButton::clicked, this, &FilesWindow::restoreFromTrash);
-    connect(empty, &QAbstractButton::clicked, this, &FilesWindow::emptyTrash);
+    connect(m_emptyTrash, &QAbstractButton::clicked, this, &FilesWindow::emptyTrash);
     connect(m_detailsToggle, &QAbstractButton::clicked, this, [this] {
         setDetailsVisible(m_details->isHidden());
     });
@@ -351,7 +386,7 @@ FilesWindow::FilesWindow(QWidget *parent)
     shortcut(QStringLiteral("Ctrl+C"), [this] { copySelection(false); });
     shortcut(QStringLiteral("Ctrl+X"), [this] { copySelection(true); });
     shortcut(QStringLiteral("Ctrl+V"), [this] { paste(); });
-    shortcut(QStringLiteral("Delete"), [this] { inTrash() ? deleteSelection() : trashSelection(); });
+    shortcut(QStringLiteral("Delete"), [this] { inHomeTrash() ? deleteSelection() : trashSelection(); });
     shortcut(QStringLiteral("Shift+Delete"), [this] { deleteSelection(); });
     shortcut(QStringLiteral("F2"), [this] { current()->renameSelected(); });
     shortcut(QStringLiteral("F5"), [this] { current()->refresh(); });
@@ -390,12 +425,12 @@ void FilesWindow::openTab(const QString &path, const QString &select)
     view->setMode(settings.value(QStringLiteral("View/mode")).toString() == QLatin1String("icons")
                       ? FolderView::Mode::Icons : FolderView::Mode::Details);
     view->setShowHidden(settings.value(QStringLiteral("View/hidden"), false).toBool());
-    const int index = m_tabs->addTab(tabGlyph(path), tabTitle(path));
+    const int index = m_tabs->addTab(tabGlyph(m_places, path), tabTitle(m_places, path));
     m_stack->addWidget(view);
     connect(view, &FolderView::pathChanged, this, [this, view](const QString &p) {
         const int i = m_stack->indexOf(view);
-        m_tabs->setTabTitle(i, tabTitle(p));
-        m_tabs->setTabGlyph(i, tabGlyph(p));
+        m_tabs->setTabTitle(i, tabTitle(m_places, p));
+        m_tabs->setTabGlyph(i, tabGlyph(m_places, p));
         if (view == current()) {
             m_search->lineEdit()->clear();
             syncChrome();
@@ -491,8 +526,12 @@ void FilesWindow::closeTab(int index)
 
 bool FilesWindow::inTrash() const
 {
-    return current() && (current()->path() == Places::trashPath()
-                         || current()->path().startsWith(Places::trashPath() + QLatin1Char('/')));
+    return current() && !m_places->trashOf(current()->path()).isEmpty();
+}
+
+bool FilesWindow::inHomeTrash() const
+{
+    return current() && m_places->trashOf(current()->path()) == Places::trashPath();
 }
 
 void FilesWindow::syncChrome()
@@ -501,7 +540,7 @@ void FilesWindow::syncChrome()
     if (!view)
         return;
     const QString path = view->path();
-    setWindowTitle(tabTitle(path));
+    setWindowTitle(tabTitle(m_places, path));
     m_breadcrumb->setPath(path);
     m_places->setCurrentPath(path);
     m_back->setEnabled(view->canGoBack());
@@ -511,8 +550,9 @@ void FilesWindow::syncChrome()
     // Each tab keeps its own filter; the shared field shows the current one.
     if (m_search->lineEdit()->text() != view->filter())
         m_search->lineEdit()->setText(view->filter());
-    m_search->lineEdit()->setPlaceholderText(tr("Search %1").arg(tabTitle(path)));
+    m_search->lineEdit()->setPlaceholderText(tr("Search %1").arg(tabTitle(m_places, path)));
     m_trashBar->setVisible(inTrash());
+    m_emptyTrash->setVisible(inHomeTrash());
     const QStorageInfo storage(path);
     m_free->setText(storage.isValid() ? tr("%1 free of %2").arg(formatSize(storage.bytesAvailable()),
                                                                   formatSize(storage.bytesTotal()))
@@ -675,7 +715,8 @@ void FilesWindow::showContextMenu(const QPoint &globalPos, bool onItem)
         menu->addSeparator();
         if (inTrash()) {
             menu->addAction(tr("Restore"), this, &FilesWindow::restoreFromTrash);
-            menu->addAction(tr("Delete permanently"), this, &FilesWindow::deleteSelection);
+            if (inHomeTrash())
+                menu->addAction(tr("Delete permanently"), this, &FilesWindow::deleteSelection);
         } else {
             menu->addAction(tr("Cut"), this, [this] { copySelection(true); })->setShortcut(QKeySequence::Cut);
             menu->addAction(tr("Copy"), this, [this] { copySelection(false); })->setShortcut(QKeySequence::Copy);
@@ -825,11 +866,19 @@ void FilesWindow::paste()
 
 void FilesWindow::runJob(int kind, const QStringList &sources, const QString &target)
 {
-    // Only the progress is tied to this window: the job may outlive it.
-    FileJob *job = FileJob::start(FileJob::Kind(kind), sources, target);
+    // Capture the metadata while the drive is known. The job may outlive its window.
+    QHash<QString, TrashEntry> cleanup;
     if (kind == int(FileJob::Kind::Delete)) {
-        connect(job, &FileJob::deleted, qApp, [](const QString &path) {
-            TrashEntry::fromPath(path).removed(path);
+        for (const QString &path : sources) {
+            const TrashEntry entry = TrashEntry::fromPath(m_places, path);
+            if (!entry.metadata.isEmpty() && entry.subpath.isEmpty())
+                cleanup.insert(path, entry);
+        }
+    }
+    FileJob *job = FileJob::start(FileJob::Kind(kind), sources, target);
+    if (!cleanup.isEmpty()) {
+        connect(job, &FileJob::deleted, qApp, [cleanup](const QString &path) {
+            cleanup.value(path).removed(path);
         });
     }
     const QString verb = kind == int(FileJob::Kind::Move) ? tr("Moving") : kind == int(FileJob::Kind::Delete) ? tr("Deleting") : tr("Copying");
@@ -924,14 +973,15 @@ void FilesWindow::runArchive(ArchiveJob *job, const QString &verb)
 
 void FilesWindow::trashSelection()
 {
-    if (inTrash()) {
+    if (inHomeTrash()) {
         deleteSelection();
         return;
     }
     QStringList failed;
     for (const QString &path : current()->selectedPaths()) {
         QFile file(path);
-        if (!file.moveToTrash())
+        // Trashed again, an item would name the Trash itself as its original place.
+        if (inTrash() || !file.moveToTrash())
             failed.append(QFileInfo(path).fileName());
     }
     if (!failed.isEmpty())
@@ -955,7 +1005,7 @@ void FilesWindow::restoreFromTrash()
 {
     QStringList failed;
     for (const QString &path : current()->selectedPaths()) {
-        if (!TrashEntry::fromPath(path).restore(path))
+        if (!TrashEntry::fromPath(m_places, path).restore(path))
             failed.append(QFileInfo(path).fileName());
     }
     if (!failed.isEmpty())

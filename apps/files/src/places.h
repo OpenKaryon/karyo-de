@@ -50,6 +50,7 @@ private:
 class Places : public QWidget
 {
     friend class PlacesTest;
+    friend class ArchiveHandlerTest;
     Q_OBJECT
 public:
     explicit Places(QWidget *parent = nullptr);
@@ -59,9 +60,13 @@ public:
     void pin(const QString &path);
     void unpin(const QString &path);
     static QString trashPath();
+    // The folder of trashed items that path is in: the home Trash, or the user's
+    // own at the top of another drive. Empty when path is in neither.
+    QString trashOf(const QString &path) const;
 
 Q_SIGNALS:
     void navigate(const QString &path);
+    void trashLocationsChanged();
 
 private Q_SLOTS:
     void refreshUsb();
@@ -82,6 +87,7 @@ private:
     QList<QString> m_paths;  // per row; empty for separators and headings
     QStringList m_pinned;
     QList<UsbVolume> m_usbVolumes;
+    QStringList m_driveTrashes;
     QSet<QString> m_mounting;
     bool m_usbRefreshPending = false;
     bool m_usbRefreshAgain = false;

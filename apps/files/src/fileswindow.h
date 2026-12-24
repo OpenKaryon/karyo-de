@@ -60,7 +60,10 @@ private:
     void runJob(int kind, const QStringList &sources, const QString &target);
     void addArchiveActions(QMenu *menu, const QList<QFileInfo> &selected);
     void runArchive(ArchiveJob *job, const QString &verb);
+    // In the home Trash or in the user's own Trash on another drive. Only the home
+    // one can be emptied, and only there does Delete remove items for good.
     bool inTrash() const;
+    bool inHomeTrash() const;
 
     Karyo::Ui::TitleTabs *m_tabs;
     QStackedWidget *m_stack;
@@ -74,6 +77,7 @@ private:
     Karyo::Ui::IconButton *m_paste;
     Karyo::Ui::PillButton *m_detailsToggle;
     QWidget *m_trashBar;
+    Karyo::Ui::PillButton *m_emptyTrash;
     QLabel *m_status;
     QLabel *m_free;
     QLabel *m_progress;

@@ -14,6 +14,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtTest>
+#include <unistd.h>
 
 using Interfaces = QMap<QString, QVariantMap>;
 using ManagedObjects = QMap<QDBusObjectPath, Interfaces>;
@@ -113,6 +114,32 @@ private Q_SLOTS:
         QVERIFY(places.m_mounting.isEmpty());
         places.findChild<QMessageBox *>()->close();
     }
+    void driveOffersTheUsersOwnTrash() {
+        prepare();
+        const QString drive = m_root.filePath("drive"), uid = QString::number(::geteuid());
+        const QString own = drive + "/.Trash-" + uid + "/files", shared = drive + "/.Trash/" + uid + "/files";
+        QVERIFY(QDir().mkpath(drive + "/.Trash-" + uid + "0/files")); // Another user's.
+        m_objects.objects[QDBusObjectPath(BlockPath)][Base + ".Filesystem"]["MountPoints"] =
+            QVariant::fromValue(QList<QByteArray>{QFile::encodeName(drive) + '\0'});
+        Places places; places.show();
+        QTRY_VERIFY(places.m_paths.contains(drive));
+        QVERIFY(places.m_paths.filter(drive + "/").isEmpty());
+        QVERIFY(!QFileInfo::exists(own)); // Looking for a Trash never creates one.
+        QVERIFY(QDir().mkpath(own)); QVERIFY(QDir().mkpath(shared));
+        places.refreshMounts();
+        QCOMPARE(places.m_paths.mid(places.m_paths.indexOf(drive) + 1, 2), QStringList({own, shared}));
+        QCOMPARE(places.m_paths.last(), Places::trashPath());
+        QCOMPARE(places.trashOf(own), own);
+        QCOMPARE(places.trashOf(shared + "/item"), shared);
+        QCOMPARE(places.trashOf(own + "/folder" + own + "/item"), own);
+        QVERIFY(places.trashOf(own + "2/item").isEmpty());
+        QVERIFY(places.trashOf(drive + "/backup/.Trash-" + uid + "/files").isEmpty());
+        QCOMPARE(places.trashOf(Places::trashPath() + own), Places::trashPath());
+        QSignalSpy navigate(&places, &Places::navigate);
+        places.m_list->activated(places.m_paths.indexOf(own));
+        QCOMPARE(navigate.size(), 1); QCOMPARE(navigate.first().first().toString(), own);
+    }
+
     void breadcrumbAndPinPersistence() {
         Breadcrumb breadcrumb; breadcrumb.resize(500, 34); breadcrumb.show();
         breadcrumb.setPath(m_root.path()); breadcrumb.editPath();
