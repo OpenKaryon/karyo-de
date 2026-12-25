@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "profile-clipboard-broker"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Unprivileged family clipboard broker for Karyo desktop profiles"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Debian and Ubuntu provide both as librust-rustix-dev and librust-sha2-dev.
+[dependencies]
+# Debian 13 has version 0.38, Ubuntu 26.04 has 1.1. sockopt.rs covers the difference.
+rustix = { version = ">=0.38, <2", features = ["fs", "net", "process"] }
+sha2 = "0.10"
+
+# listener.rs has the only exception: it adopts the descriptor from systemd.
+[lints.rust]
+unsafe_code = "deny"
+
+# Debug test runs hash several maximum-size selections.
+[profile.dev.package."*"]
+opt-level = 3
+
+# Stay independent of any Cargo workspace above this directory.
+[workspace]

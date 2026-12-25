@@ -219,13 +219,6 @@ def client():
 
 
 def main():
-    if sys.argv[1:] == ['--serve']:
-        from .clipboard import serve
-        try:serve()
-        except (OSError,ValueError,PermissionError):
-            print('karyo-profile-clipboard: fixed unprivileged listener is unavailable.',file=sys.stderr)
-            return 1
-        return 0
     if (os.getuid()!=os.geteuid() or os.getgid()!=os.getegid() or not 1000<=os.getuid()<65534):
         print('karyo-profile-clipboard: an ordinary desktop account is required.',file=sys.stderr)
         return 1

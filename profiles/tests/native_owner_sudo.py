@@ -1,16 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Explicit real-sudo acceptance in a fresh disposable container; never CTest."""
+"""Explicit real-sudo acceptance in a fresh disposable container; never CTest.
+
+Arguments: --disposable, the built pam_karyo_owner.so and the built karyo-workspace-context.
+"""
 from pathlib import Path
 import hashlib,json,os,pwd,shutil,subprocess,sys,tempfile
 SOURCE=Path(__file__).resolve().parents[2]
-assert sys.argv[1:2]==['--disposable'] and len(sys.argv)==3
+assert sys.argv[1:2]==['--disposable'] and len(sys.argv)==4
 assert os.geteuid()==0 and Path('/.dockerenv').exists(), 'Disposable root container required'
-BUILT_MODULE=Path(sys.argv[2]).resolve(strict=True)
+BUILT_MODULE,BUILT_CONTEXT=(Path(path).resolve(strict=True) for path in sys.argv[2:])
 sys.path.insert(0,str(SOURCE/'profiles'))
 from karyo_profiles.owner_sudo import apply,POLICY,SERVICES
 from karyo_profiles.storage import ConfigStore
 from karyo_profiles.model import Ownership
-from karyo_profiles.context import current
 created=[];config=Path('/etc/karyo');original={p:p.read_bytes() for p in (Path('/etc/pam.d/sudo'),Path('/etc/pam.d/sudo-i'))}
 module=Path('/usr/lib/x86_64-linux-gnu/security/pam_karyo_owner.so')
 assert not config.exists() and not POLICY.exists() and all(not p.exists() for p in SERVICES)
@@ -53,7 +55,7 @@ try:
     bindir=Path(tempfile.mkdtemp(prefix='karyo-prompt-',dir='/usr/local/bin'))
     bindir.chmod(0o755)
     helper=bindir/'karyo-workspace-context'
-    helper.write_text('#!/usr/bin/python3\nimport sys\nsys.path.insert(0,'+repr(str(SOURCE/'profiles'))+')\nfrom karyo_profiles.context import main\nraise SystemExit(main())\n');helper.chmod(0o755)
+    shutil.copyfile(BUILT_CONTEXT,helper);helper.chmod(0o755)
     script='source '+str(SOURCE/'apps/terminal/data/bashrc')+'; false; _karyo_workspace_prompt; result=$?; printf "\\nPROMPT_STATUS=%s USER=%s HOME=%s UID=%s\\n" "$result" "$USER" "$HOME" "$UID"'
     result=command('runuser','-u','kqa-work','--','env','PATH='+str(bindir)+':/usr/bin:/bin','bash','--noprofile','--norc','-c',script)
     assert 'kqa-owner[Lab]:' in result.stdout and 'PROMPT_STATUS=1 USER=kqa-work HOME=/home/kqa-work' in result.stdout,result.stdout

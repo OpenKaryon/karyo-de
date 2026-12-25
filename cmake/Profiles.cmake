@@ -1,7 +1,7 @@
 # Low-level optional accounts component. Installing it does not enable PAM,
 # create users, start sessions or replace a display manager.
 get_filename_component(profile_source "${CMAKE_CURRENT_LIST_DIR}/../profiles" ABSOLUTE)
-# Keep the independent account-only project free of a compiler dependency.
+# Keep the independent account-only project free of a C++ compiler dependency.
 # The full DE opts in to building this separate, inactive install component.
 option(KARYO_BUILD_PROFILE_LOGIN "Build the inactive main-login PAM handoff component" OFF)
 if(KARYO_BUILD_PROFILE_LOGIN)
@@ -165,7 +165,7 @@ if(BUILD_TESTING)
     add_test(NAME profile-carrier-probe COMMAND ${Python3_EXECUTABLE} -B -m unittest discover
         -s ${profile_source}/tests -p test_network_probe_support.py -v)
     set_tests_properties(profile-carrier-probe PROPERTIES TIMEOUT 10)
-    add_test(NAME profile-account-policy COMMAND ${Python3_EXECUTABLE} -m unittest discover
+    add_test(NAME profile-account-policy COMMAND ${Python3_EXECUTABLE} -B -m unittest discover
         -s ${profile_source}/tests -v)
     set_tests_properties(profile-account-policy PROPERTIES TIMEOUT 45)
     add_test(NAME profile-live-dns COMMAND ${Python3_EXECUTABLE} -B -m unittest discover
@@ -223,8 +223,22 @@ configure_file("${profile_source}/application-catalog.in"
 install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-application-catalog"
     DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT profile-accounts-runtime)
 
+# Cargo builds the two Rust programs below. It always works offline, with the
+# crates that the configuration in its home directory selects.
+find_program(KARYO_CARGO cargo REQUIRED DOC "Cargo 1.85 or later")
+if(NOT KARYO_CARGO_HOME)
+    # Look at the environment again after a configuration that stopped below.
+    unset(KARYO_CARGO_HOME CACHE)
+endif()
+set(KARYO_CARGO_HOME "$ENV{CARGO_HOME}" CACHE PATH
+    "Cargo home with a configuration for the distribution's crates")
+if(NOT IS_DIRECTORY "${KARYO_CARGO_HOME}")
+    message(FATAL_ERROR "The Rust programs need CARGO_HOME or -DKARYO_CARGO_HOME with an offline "
+        "crate source. The main README.md describes its configuration.")
+endif()
+
 # Separate opt-in family clipboard. No service starts at package installation.
-configure_file("${profile_source}/clipboard.in"
+configure_file("${profile_source}/rust/clipboard/entrypoint.in"
     "${CMAKE_CURRENT_BINARY_DIR}/karyo-profile-clipboard" @ONLY)
 configure_file("${profile_source}/karyo-profile-clipboard.service.in"
     "${CMAKE_CURRENT_BINARY_DIR}/karyo-profile-clipboard.service" @ONLY)
@@ -238,10 +252,9 @@ install(FILES "${profile_source}/karyo-profile-clipboard.socket"
     DESTINATION ${KARYO_SYSTEMD_SYSTEM_UNIT_DIR} COMPONENT profile-clipboard-runtime)
 install(FILES "${profile_source}/../LICENSE" "${profile_source}/README.md"
     DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/karyo-profile-clipboard COMPONENT profile-clipboard-runtime)
+include("${profile_source}/clipboard-rust.cmake")
 
-configure_file("${profile_source}/workspace-context.in" "${CMAKE_CURRENT_BINARY_DIR}/karyo-workspace-context" @ONLY)
-install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-workspace-context"
-    DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT profile-accounts-runtime)
+include("${profile_source}/context-rust.cmake")
 
 configure_file("${profile_source}/workspace-cycle.in" "${CMAKE_CURRENT_BINARY_DIR}/karyo-workspace-cycle" @ONLY)
 install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/karyo-workspace-cycle"

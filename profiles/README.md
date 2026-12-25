@@ -11,6 +11,22 @@ the runtime and provisions an initial family through the DE account provisioner.
 Package installation is system-wide: different menus and application settings
 do not create independent package databases or restrict every executable.
 
+## Build
+
+This directory is part of the complete desktop and also a standalone CMake project
+without Qt. Two of its programs are written in Rust: the
+[family clipboard broker](rust/clipboard/README.md) and
+[karyo-workspace-context](rust/context/README.md), which shows a shell or session
+its owner and workspace. The [main README](../README.md) lists the packages that
+they need and the configuration in `CARGO_HOME`. Building them writes nothing to
+the source tree:
+
+```sh
+cmake -S profiles -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
 ## Configuration and password protection
 
 The trusted /etc/karyo/desktops.conf identifies account families, with the main

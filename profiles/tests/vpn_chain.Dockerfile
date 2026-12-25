@@ -21,15 +21,18 @@ ARG LOGIN=no
 RUN if [ "$LOGIN" = yes ]; then DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -qq labwc passwd; fi
 FROM guest AS toolchain
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends -qq \
-    build-essential cmake ninja-build qt6-base-dev qt6-base-dev-tools qt6-svg-dev qt6-wayland \
+    build-essential cargo cmake ninja-build qt6-base-dev qt6-base-dev-tools qt6-svg-dev qt6-wayland \
     qt6-wayland-dev qt6-wayland-private-dev qt6-base-private-dev libpam0g-dev \
     liblayershellqtinterface-dev libpolkit-qt6-1-dev qt6-l10n-tools libarchive-dev
 
 FROM toolchain AS desktopbuild
 COPY . /src
-RUN cmake -GNinja -S /src -B /build -DCMAKE_INSTALL_PREFIX=/usr \
+# The configuration requires Cargo and its home. The targets below include no Rust
+# program, so the home can stay empty and no crates are installed.
+RUN mkdir /cargo-home && cmake -GNinja -S /src -B /build -DCMAKE_INSTALL_PREFIX=/usr \
       -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS_RELEASE="-O0 -DNDEBUG" \
       -DBUILD_TESTING=ON -DKARYO_BUILD_APPS=OFF -DKARYO_BUILD_PROFILE_LOGIN=OFF \
+      -DKARYO_CARGO_HOME=/cargo-home \
     && cmake --build /build --parallel 2 --target karyo-desktop-accounts-test \
     && ctest --test-dir /build --no-tests=error --output-on-failure -R '^desktop-account-discovery$' \
     && cmake --build /build --parallel 2 --target karyo-shell karyo-lock karyo-style-plugin \

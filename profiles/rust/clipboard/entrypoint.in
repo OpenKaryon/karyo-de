@@ -1,0 +1,25 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""karyo-profile-clipboard: the Rust broker for --serve, otherwise the Wayland client.
+
+wl-paste starts this file again with the Python interpreter for --notify, so it
+has to stay a Python program.
+"""
+import os
+import sys
+
+BROKER = '@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/profile-clipboard-broker'
+
+if sys.argv[1:] == ['--serve']:
+    # The same process keeps LISTEN_PID and descriptor 3 valid. A broker that
+    # cannot start must stop the service visibly.
+    try:
+        os.execv(BROKER, [BROKER, '--serve'])
+    except OSError as error:
+        raise SystemExit('karyo-profile-clipboard: the broker cannot start: '
+                         + os.strerror(error.errno)) from None
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, '@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/profiles')
+from karyo_profiles.clipboard_client import main
+raise SystemExit(main())

@@ -19,7 +19,31 @@ On Debian 13, build dependencies are CMake 3.21+, Ninja, a C++17 compiler,
 Use Karyo Builder's Debian container for the recorded environment.
 To build only the UI SDK, set `-DKARYO_BUILD_SESSION=OFF`.
 
+The family clipboard broker and `karyo-workspace-context` are Rust programs.
+Every configuration, including the UI SDK alone and the standalone `profiles`
+project, therefore also needs `cargo` with Rust 1.85 or later and the crates in
+`librust-regex-syntax-dev`, `librust-rustix-dev` and `librust-sha2-dev`. Both accept
+rustix 0.38 from Debian 13 and rustix 1.1 from Ubuntu 26.04. The X11 clipboard owner
+in `integrations/clipboard/rust` needs `librust-x11rb-dev` too.
+
+Cargo works offline with the crates of the distribution. `CARGO_HOME`, or the CMake
+variable `KARYO_CARGO_HOME`, names a directory outside the checkout that contains
+this `config.toml`. It is not the registry directory itself:
+
+```toml
+[source.crates-io]
+replace-with = "debian"
+
+[source.debian]
+directory = "/usr/share/cargo/registry"
+```
+
+Cargo only sees copies of the sources in the build directory, where its lock files
+and all of its output stay. It writes nothing to the checkout, which can be
+read-only.
+
 ```sh
+export CARGO_HOME=/path/to/cargo-home
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 2
 QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure

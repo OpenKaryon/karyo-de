@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "karyo-workspace-context"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Read-only presentation of the calling account's Karyo owner and workspace"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Both crates come from the distribution's registry, see README.md.
+[dependencies]
+# General categories of one fixed Unicode version, selected through the Age property.
+regex-syntax = { version = "0.8.5", default-features = false, features = ["std", "unicode-age", "unicode-gencat"] }
+# Safe openat and getuid. Versions 0.38 and 1 share the interface used here.
+rustix = { version = ">=0.38, <2", features = ["fs", "process"] }
+
+# This crate builds alone and does not join a workspace in a parent directory.
+[workspace]
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"

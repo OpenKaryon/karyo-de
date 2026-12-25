@@ -1,0 +1,119 @@
+{"license": "GPL-3.0-or-later", "accounts": "root:x:0:0:root:/root:/bin/bash\nmain:x:1000:1000:Main User,,,:/home/main:/bin/bash\nwork:x:1001:1001:Work,Room 1,,:/home/work:/bin/bash\nother:x:2000:2000::/home/other:/bin/bash\n"}
+{"case": "an account without configuration owns itself", "uid": "1000", "prompt": "main\tHome", "json": "{\"owner\": \"main\", \"workspace\": \"main\", \"label\": \"Home\", \"home\": \"/home/main\"}"}
+{"case": "a child has its owner and its own full name", "uid": "1001", "ownership": "main work\n", "prompt": "main\tWork", "json": "{\"owner\": \"main\", \"workspace\": \"work\", \"label\": \"Work\", \"home\": \"/home/work\"}"}
+{"case": "an owner stays at home in a family", "uid": "1000", "ownership": "main work\n", "prompt": "main\tHome"}
+{"case": "a child without a full name shows its login name", "uid": "2000", "ownership": "main work other\n", "prompt": "main\tother"}
+{"case": "an account outside every family owns itself", "uid": "2000", "ownership": "main work\n", "prompt": "other\tHome"}
+{"case": "an empty mapping has no families", "uid": "1001", "ownership": "", "prompt": "work\tHome"}
+{"case": "comments, blank lines and indentation", "uid": "1001", "ownership": "# main first\n\n  main\twork  # work other\n#other\n", "prompt": "main\tWork"}
+{"case": "CRLF line ends", "uid": "1001", "ownership": "main work\r\nother\r\n", "prompt": "main\tWork"}
+{"case": "a line separator ends a comment", "uid": "1001", "ownership": "# note\u2028main work", "prompt": "main\tWork"}
+{"case": "U+001C ends a line", "uid": "1001", "ownership": "main\u001cwork", "prompt": "work\tHome"}
+{"case": "U+001F separates names on a line", "uid": "1001", "ownership": "main\u001fwork", "prompt": "main\tWork"}
+{"case": "a no-break space separates names", "uid": "1001", "ownership": "main\u00a0work", "prompt": "main\tWork"}
+{"case": "members without an account do not matter", "uid": "1001", "ownership": "main gone work machine$ a.b-c_9\n", "prompt": "main\tWork"}
+{"case": "a member name of 32 characters", "uid": "1000", "ownership": "main aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", "prompt": "main\tHome"}
+{"case": "a member name of 33 characters", "uid": "1000", "ownership": "main aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"}
+{"case": "an owner without an account", "uid": "1001", "ownership": "gone work\n"}
+{"case": "an owner that is a system account", "uid": "1001", "ownership": "root work\n"}
+{"case": "an account twice in its family", "uid": "1000", "ownership": "main main\n"}
+{"case": "an account in two families", "uid": "1000", "ownership": "main work\nother work\n"}
+{"case": "a nested family", "uid": "1000", "ownership": "main work\nwork other\n"}
+{"case": "an unsafe name in another family", "uid": "1000", "ownership": "main work\nother ../x\n"}
+{"case": "a member name outside ASCII", "uid": "1000", "ownership": "main \u0440\u0430\u0431\n"}
+{"case": "a byte order mark in the mapping", "uid": "1000", "ownership": "\ufeffmain work\n"}
+{"case": "a NUL in a comment of the mapping", "uid": "1000", "ownership": "main work\n# \u0000\n"}
+{"case": "a user ID without an account", "uid": "1500"}
+{"case": "root", "uid": "0"}
+{"case": "the highest user ID", "uid": "4294967295"}
+{"case": "the last system user ID", "uid": "999", "accounts": "sys:x:999:1::/s:/bin/sh\n"}
+{"case": "the last ordinary user ID", "uid": "65533", "accounts": "last:x:65533:1::/l:/bin/sh\n", "prompt": "last\tHome"}
+{"case": "the user ID after the last ordinary one", "uid": "65534", "accounts": "nobody:x:65534:1::/n:/bin/sh\n"}
+{"case": "a shared user ID", "uid": "1001", "accounts": "work:x:1001:1::/w:/bin/sh\nalias:x:1001:1::/a:/bin/sh\n"}
+{"case": "an owner with a shared user ID", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nalias:x:1000:1::/a:/bin/sh\nwork:x:1001:1::/w:/bin/sh\n"}
+{"case": "a user ID that unrelated accounts share", "uid": "1001", "accounts": "main:x:1000:1::/m:/bin/sh\nalias:x:1000:1::/a:/bin/sh\nwork:x:1001:1::/w:/bin/sh\n", "prompt": "work\tHome"}
+{"case": "two records of the login name", "uid": "1001", "accounts": "work:x:1001:1::/w:/bin/sh\nwork:x:1002:1::/w:/bin/sh\n"}
+{"case": "an incomplete second record of the login name", "uid": "1001", "accounts": "work:x:1001:1::/w:/bin/sh\nwork:x\n"}
+{"case": "unusual records of other names", "uid": "1001", "accounts": "\n+::::::\n+@staff\nother:x:none:::\nwork:x:1001:1::/w:/bin/sh\n", "prompt": "work\tHome"}
+{"case": "a last record without a line feed", "uid": "1001", "accounts": "work:x:1001:1::/w:/bin/sh", "prompt": "work\tHome"}
+{"case": "a carriage return is part of the shell", "uid": "1001", "accounts": "work:x:1001:1::/w:/bin/sh\r\n", "prompt": "work\tHome"}
+{"case": "a NUL in another record", "uid": "1001", "accounts": "work:x:1001:1::/w:/bin/sh\nx\u0000\n"}
+{"case": "leading zeros in a user ID", "uid": "1001", "accounts": "work:x:0001001:1::/w:/bin/sh\n", "prompt": "work\tHome"}
+{"case": "leading zeros do not hide a shared user ID", "uid": "1001", "accounts": "work:x:1001:1::/w:/bin/sh\nalias:x:01001:1::/a:/bin/sh\n"}
+{"case": "a signed user ID", "uid": "1001", "accounts": "work:x:+1001:1::/w:/bin/sh\n"}
+{"case": "decimal digits of another script", "uid": "1001", "accounts": "work:x:\u0661\u0660\u0660\u0661:\u0661::/w:/bin/sh\n", "prompt": "work\tHome"}
+{"case": "a superscript digit in a user ID", "uid": "1001", "accounts": "work:x:100\u00b9:1::/w:/bin/sh\n"}
+{"case": "the lowest group ID", "uid": "1001", "accounts": "work:x:1001:0::/w:/bin/sh\n", "prompt": "work\tHome"}
+{"case": "the highest group ID", "uid": "1001", "accounts": "work:x:1001:4294967295::/w:/bin/sh\n", "prompt": "work\tHome"}
+{"case": "a group ID beyond 32 bits", "uid": "1001", "accounts": "work:x:1001:4294967296::/w:/bin/sh\n"}
+{"case": "no group ID", "uid": "1001", "accounts": "work:x:1001:::/w:/bin/sh\n"}
+{"case": "a negative group ID", "uid": "1001", "accounts": "work:x:1001:-1::/w:/bin/sh\n"}
+{"case": "a relative home directory", "uid": "1001", "accounts": "work:x:1001:1::w:/bin/sh\n"}
+{"case": "no home directory", "uid": "1001", "accounts": "work:x:1001:1:::/bin/sh\n"}
+{"case": "no shell", "uid": "1001", "accounts": "work:x:1001:1::/w:\n"}
+{"case": "a relative shell", "uid": "1001", "accounts": "work:x:1001:1::/w:sh\n"}
+{"case": "the nologin shell", "uid": "1001", "accounts": "work:x:1001:1::/w:/usr/sbin/nologin\n"}
+{"case": "the false shell with redundant path parts", "uid": "1001", "accounts": "work:x:1001:1::/w:/bin//false/./\n"}
+{"case": "a shell path that leaves false again", "uid": "1001", "accounts": "work:x:1001:1::/w:/bin/false/..\n", "prompt": "work\tHome"}
+{"case": "a shell that only resembles nologin", "uid": "1001", "accounts": "work:x:1001:1::/w:/bin/nologin2\n", "prompt": "work\tHome"}
+{"case": "a record with eight fields", "uid": "1001", "accounts": "work:x:1001:1::/w:/bin/sh:\n"}
+{"case": "a login name outside ASCII", "uid": "1001", "accounts": "w\u00f6rk:x:1001:1::/w:/bin/sh\n"}
+{"case": "a login name of 33 characters", "uid": "1001", "accounts": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:x:1001:1::/w:/bin/sh\n"}
+{"case": "every kind of escape in a home directory", "uid": "1001", "accounts": "work:x:1001:1::/w \"1\"\\\t\r\u007f\u00e9\ud83e\uddea/:/bin/sh\n", "prompt": "work\tHome", "json": "{\"owner\": \"work\", \"workspace\": \"work\", \"label\": \"Home\", \"home\": \"/w \\\"1\\\"\\\\\\t\\r\\u007f\\u00e9\\ud83e\\uddea/\"}"}
+{"case": "space around a full name", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:  Lab  ,Room:/w:/bin/sh\n", "prompt": "main\tLab"}
+{"case": "control characters that count as space around a full name", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:\tLab\r\u001f\u2028:/w:/bin/sh\n", "prompt": "main\tLab"}
+{"case": "a full name of space only", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1: \u00a0\u3000 ,Room:/w:/bin/sh\n", "prompt": "main\twork"}
+{"case": "marks, symbols and wide characters", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:e\u0301 \u6f22 \ud83e\uddea \u20bf:/w:/bin/sh\n", "prompt": "main\te\u0301 \u6f22 \ud83e\uddea \u20bf"}
+{"case": "a full name of 80 characters", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:/w:/bin/sh\n", "prompt": "main\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"case": "a full name of 81 characters", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:/w:/bin/sh\n"}
+{"case": "a tab in a full name", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:La\tb:/w:/bin/sh\n"}
+{"case": "a C1 control character in a full name", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:La\u0085b:/w:/bin/sh\n"}
+{"case": "a line separator in a full name", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:La\u2028b:/w:/bin/sh\n"}
+{"case": "a soft hyphen in a full name", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:La\u00adb:/w:/bin/sh\n"}
+{"case": "a zero width space in a full name", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:La\u200bb:/w:/bin/sh\n"}
+{"case": "a joined emoji sequence as a full name", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:\ud83d\udc69\u200d\ud83d\udcbb:/w:/bin/sh\n"}
+{"case": "a bidirectional override in a full name", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:\u202eLab:/w:/bin/sh\n"}
+{"case": "a private use character in a full name", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:\ue000:/w:/bin/sh\n"}
+{"case": "a noncharacter in a full name", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:\uffff:/w:/bin/sh\n"}
+{"case": "an unassigned code point in a full name", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:\u0378:/w:/bin/sh\n"}
+{"case": "an owner's own full name is not shown", "uid": "1000", "accounts": "main:x:1000:1:La\tb:/m:/bin/sh\n", "prompt": "main\tHome"}
+{"case": "a child does not depend on its owner's full name", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1:La\tb:/m:/bin/sh\nwork:x:1001:1:Lab:/w:/bin/sh\n", "prompt": "main\tLab"}
+{"case": "a display name replaces the full name", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"Lab\"}\n", "prompt": "main\tLab"}
+{"case": "a display name does not repair the full name", "uid": "1001", "ownership": "main work\n", "accounts": "main:x:1000:1::/m:/bin/sh\nwork:x:1001:1:La\tb:/w:/bin/sh\n", "names": "{\"work\": \"Lab\"}"}
+{"case": "a display name replaces the owner's label", "uid": "1000", "ownership": "main work\n", "names": "{\"main\": \"Desk\"}", "prompt": "main\tDesk"}
+{"case": "a display name without a mapping", "uid": "1001", "names": "{\"work\": \"Lab\"}", "prompt": "work\tLab"}
+{"case": "a display name of another workspace", "uid": "1001", "ownership": "main work\n", "names": "{\"other\": \"Desk\"}", "prompt": "main\tWork"}
+{"case": "a display name in plain UTF-8", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"\u041b\u0430\u0431 \ud83e\uddea\"}", "prompt": "main\t\u041b\u0430\u0431 \ud83e\uddea", "json": "{\"owner\": \"main\", \"workspace\": \"work\", \"label\": \"\\u041b\\u0430\\u0431 \\ud83e\\uddea\", \"home\": \"/home/work\"}"}
+{"case": "escapes in a name and its label", "uid": "1001", "ownership": "main work\n", "names": "{\"\\u0077ork\": \"\\u041b\\u0430\\u0431 \\uD83E\\udDEA \\/\"}", "prompt": "main\t\u041b\u0430\u0431 \ud83e\uddea /"}
+{"case": "a no-break space inside a display name", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"La\u00a0b\"}", "prompt": "main\tLa\u00a0b"}
+{"case": "the last display name counts", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"One\", \"work\": \"Two\"}", "prompt": "main\tTwo"}
+{"case": "a replaced display name may have any value", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": 5, \"work\": [NaN, -Infinity, 1e999, {\"a\": \"\\ud800\"}], \"work\": \"Lab\"}", "prompt": "main\tLab"}
+{"case": "a replacing display name has to be text", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"Lab\", \"work\": null}"}
+{"case": "a list as a display name", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": [\"Lab\"]}"}
+{"case": "an empty display name", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"\"}"}
+{"case": "space before a display name", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \" Lab\"}"}
+{"case": "a no-break space after a display name", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"Lab\u00a0\"}"}
+{"case": "a colon in a display name", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"a:b\"}"}
+{"case": "a comma in a display name", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"a,b\"}"}
+{"case": "an escaped control character in another display name", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"Lab\", \"other\": \"a\\tb\"}"}
+{"case": "an unsafe login name with a display name", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"Lab\", \"a b\": \"x\"}"}
+{"case": "an empty login name with a display name", "uid": "1001", "ownership": "main work\n", "names": "{\"\": \"x\", \"work\": \"Lab\"}"}
+{"case": "half of a surrogate pair as a display name", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"\\ud83e\"}"}
+{"case": "a reversed surrogate pair as a display name", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"\\uddea\\ud83e\"}"}
+{"case": "no display names", "uid": "1001", "ownership": "main work\n", "names": " \t\r\n{ }\n", "prompt": "main\tWork"}
+{"case": "an empty file of display names", "uid": "1001", "ownership": "main work\n", "names": ""}
+{"case": "a list of display names", "uid": "1001", "ownership": "main work\n", "names": "[]"}
+{"case": "null instead of display names", "uid": "1001", "ownership": "main work\n", "names": "null"}
+{"case": "a byte order mark before display names", "uid": "1001", "ownership": "main work\n", "names": "\ufeff{}"}
+{"case": "a form feed after display names", "uid": "1001", "ownership": "main work\n", "names": "{}\f"}
+{"case": "two objects of display names", "uid": "1001", "ownership": "main work\n", "names": "{}{}"}
+{"case": "a comment after display names", "uid": "1001", "ownership": "main work\n", "names": "{} // note"}
+{"case": "a comma after the last display name", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"Lab\",}"}
+{"case": "no comma between display names", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"Lab\" \"other\": \"x\"}"}
+{"case": "single quotes around display names", "uid": "1001", "ownership": "main work\n", "names": "{'work': 'Lab'}"}
+{"case": "a plain control character in a string", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": 5, \"work\": \"La\tb\", \"work\": \"Lab\"}"}
+{"case": "an unknown escape in a string", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": \"\\x4c\", \"work\": \"Lab\"}"}
+{"case": "a leading zero in a replaced number", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": 01, \"work\": \"Lab\"}"}
+{"case": "a missing fraction in a replaced number", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": 1., \"work\": \"Lab\"}"}
+{"case": "a misspelled constant in a replaced value", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": nan, \"work\": \"Lab\"}"}
+{"case": "a trailing comma in a replaced list", "uid": "1001", "ownership": "main work\n", "names": "{\"work\": [1,], \"work\": \"Lab\"}"}
