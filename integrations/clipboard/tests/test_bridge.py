@@ -4,7 +4,10 @@ import os
 import importlib.machinery
 import importlib.util
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch, Mock
 sys.dont_write_bytecode = True
@@ -12,6 +15,14 @@ path = Path(os.environ.get('KARYO_XCLIPBOARD_TEST_MODULES', str(Path(__file__).r
 loader = importlib.machinery.SourceFileLoader('clipboard_bridge', str(path))
 bridge = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
 loader.exec_module(bridge)
+# Stands in for the native owner. The window that it reports is the size of its input.
+OWNER = '''#!/bin/sh
+case "$*" in
+    image/png) echo "READY $(wc -c) 100" ;;
+    --primary-timestamp) echo 100 ;;
+    *) exit 2 ;;
+esac
+'''
 
 class BridgeTests(unittest.TestCase):
 
@@ -102,5 +113,35 @@ class BridgeTests(unittest.TestCase):
             owner.assert_called_with(files)
             bridge.offer_wayland(files)
             self.assertEqual(serve.call_args.args[0], ['wl-copy', '--type', 'text/uri-list'])
+
+    @unittest.skipIf(sys.platform == 'win32', 'The native owner is a Linux program')
+    def test_publication_and_primary_time_use_only_the_installed_owner(self):
+        self.assertEqual(bridge.OWNER, str(path.parents[1] / 'karyo-xclipboard-owner'))
+        image = (bridge.PNG_TYPE, bridge.PNG_SIGNATURE + b'image')
+        selection = Mock()
+        selection.owner_id.return_value = len(image[1])
+        with tempfile.TemporaryDirectory() as temporary:
+            owner = Path(temporary, 'owner')
+            owner.write_text(OWNER)
+            owner.chmod(0o755)
+            with patch.multiple(bridge, OWNER=str(owner), _owners=[], _owner_window=0, _owner_timestamp=0):
+                self.assertTrue(bridge.offer_x11(image))
+                bridge._owners[0].wait(timeout=5)
+                self.assertTrue(bridge.should_offer_x11(image, bridge.fingerprint(image), selection))
+                with patch.object(bridge, 'log') as log:
+                    self.assertFalse(bridge.offer_x11((bridge.TEXT_TYPE, b'refused by the owner')))
+                log.assert_called_once()
+
+    @unittest.skipIf(sys.platform == 'win32', 'The native owner is a Linux program')
+    def test_bridge_does_not_start_without_its_owner(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            program = Path(temporary, 'karyo_xclipboard/bridge.py')
+            program.parent.mkdir()
+            shutil.copyfile(path, program)
+            # Neither display exists, so that no failure can reach a real clipboard.
+            result = subprocess.run([sys.executable, str(program)], capture_output=True, text=True, timeout=10,
+                                    env={**os.environ, 'DISPLAY': 'none', 'WAYLAND_DISPLAY': 'none'})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(str(program.parents[1] / 'karyo-xclipboard-owner'), result.stderr)
 if __name__ == '__main__':
     unittest.main()

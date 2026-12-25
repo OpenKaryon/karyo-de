@@ -28,6 +28,8 @@ PNG_LIMIT = 32 << 20
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
 URI_TYPE = 'text/uri-list'
 GNOME_TYPE = 'x-special/gnome-copied-files'
+# The native owner is installed beside this package, and nothing replaces it.
+OWNER = str(Path(__file__).parents[1] / 'karyo-xclipboard-owner')
 _owners = []
 _owner_window = 0
 _owner_timestamp = 0
@@ -140,8 +142,7 @@ def start_x11_owner(selection):
     mime, data = selection
     process = None
     try:
-        helper = str(Path(__file__).with_name('owner.py'))
-        process = subprocess.Popen([sys.executable, helper, mime], stdin=subprocess.PIPE,
+        process = subprocess.Popen([OWNER, mime], stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         process.stdin.write(data)
         process.stdin.close()
@@ -197,8 +198,7 @@ def should_offer_x11(value, last, selection):
     # Re-copying the same image is still a new Copy. Refresh its timestamp
     # when a newer PRIMARY selection would otherwise win in vmusr. A native
     # Xwayland echo with an older PRIMARY stays deduplicated, avoiding loops.
-    helper = str(Path(__file__).with_name('owner.py'))
-    stamp = run([sys.executable, helper, '--primary-timestamp'], limit=32)
+    stamp = run([OWNER, '--primary-timestamp'], limit=32)
     try:
         return stamp is not None and int(stamp) >= _owner_timestamp
     except ValueError:
@@ -272,6 +272,9 @@ def main():
         signal.signal(number, lambda *unused: sys.exit(0))
     if 'DISPLAY' not in os.environ or 'WAYLAND_DISPLAY' not in os.environ:
         log('needs both DISPLAY and WAYLAND_DISPLAY')
+        return 1
+    if not os.access(OWNER, os.X_OK):
+        log(f'cannot run the native X11 owner {OWNER}')
         return 1
     try:
         selection = X11Selection()

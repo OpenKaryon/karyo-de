@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Real X11 clipboard protocol checks in an isolated Xvfb server."""
+"""Real X11 clipboard protocol checks of the native owner in an isolated Xvfb server.
+
+KARYO_XCLIPBOARD_TEST_MODULES names an installed directory with the owner and the
+Python package. CTest sets it. A source tree has no built owner, so without the
+variable these tests are skipped. With it, a missing owner is an error.
+"""
 import os
 from pathlib import Path
 import select
@@ -12,12 +17,15 @@ import tempfile
 import time
 import unittest
 
-ROOT = Path(os.environ.get('KARYO_XCLIPBOARD_TEST_MODULES', str(Path(__file__).resolve().parents[1])))
-OWNER = ROOT / 'karyo_xclipboard/owner.py'
+MODULES = os.environ.get('KARYO_XCLIPBOARD_TEST_MODULES')
+ROOT = Path(MODULES or Path(__file__).resolve().parents[1])
+OWNER = str(ROOT / 'karyo-xclipboard-owner')
+PRIMARY = str(Path(__file__).with_name('primary_fixture.py'))
 PNG = 'image/png'
 
 
-@unittest.skipUnless(sys.platform != 'win32' and os.getuid()!=0 and shutil.which('Xvfb') and shutil.which('xclip'), 'Needs Linux Xvfb and xclip')
+@unittest.skipUnless(sys.platform != 'win32' and os.getuid()!=0 and shutil.which('Xvfb') and shutil.which('xclip'), 'Needs an ordinary Linux account, Xvfb and xclip')
+@unittest.skipUnless(MODULES, 'Needs the built native owner in KARYO_XCLIPBOARD_TEST_MODULES')
 class ClipboardOwnerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -49,8 +57,18 @@ class ClipboardOwnerTests(unittest.TestCase):
             owner.wait(timeout=5)
             owner.stdout.close()
 
+    def take_primary(self):
+        """Another client that owns PRIMARY, and the X server time when it took it."""
+        client = subprocess.Popen([sys.executable, PRIMARY], env=self.env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.owners.append(client)
+        self.assertTrue(select.select([client.stdout], [], [], 5)[0], 'PRIMARY readiness timeout')
+        stamp = int(client.stdout.readline())
+        time.sleep(.01)  # The native owner starts so fast that a copy could get the same time.
+        return client, stamp
+
     def publish(self, mime, data):
-        owner = subprocess.Popen([sys.executable, str(OWNER), mime], env=self.env, stdin=subprocess.PIPE,
+        owner = subprocess.Popen([OWNER, mime], env=self.env, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.owners.append(owner)
         owner.stdin.write(data)
@@ -65,6 +83,9 @@ class ClipboardOwnerTests(unittest.TestCase):
     def timestamp(self):
         # xclip prints format-32 properties as decimal text.
         return int(self.query('TIMESTAMP').strip())
+
+    def test_the_native_owner_is_the_only_installed_one(self):
+        self.assertEqual([path.name for path in ROOT.rglob('*owner*')], ['karyo-xclipboard-owner'])
 
     def test_png_has_timestamp_and_survives_many_paste_requests(self):
         data = b'\x89PNG\r\n\x1a\n' + bytes(range(256)) * 8000
@@ -124,16 +145,9 @@ class ClipboardOwnerTests(unittest.TestCase):
         self.assertGreater(self.timestamp(), 0)
 
     def test_primary_timestamp_reader_uses_integer_metadata(self):
-        script = ('import runpy,sys; module=runpy.run_path(sys.argv[1]); '
-                  'owner=module["ClipboardOwner"]("text/plain;charset=utf-8",b"old selection","PRIMARY"); '
-                  'print(owner.timestamp,flush=True); owner.run()')
-        primary = subprocess.Popen([sys.executable, '-c', script, str(OWNER)], env=self.env,
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-        self.owners.append(primary)
-        self.assertTrue(select.select([primary.stdout], [], [], 5)[0])
-        stamp = int(primary.stdout.readline())
+        _, stamp = self.take_primary()
         self.publish(PNG, b'\x89PNG\r\n\x1a\nnew')
-        value = subprocess.check_output([sys.executable, str(OWNER), '--primary-timestamp'], env=self.env, timeout=3)
+        value = subprocess.check_output([OWNER, '--primary-timestamp'], env=self.env, timeout=3)
         self.assertEqual(int(value), stamp)
         self.assertGreater(self.timestamp(), stamp)
 
@@ -225,25 +239,16 @@ class ClipboardOwnerTests(unittest.TestCase):
             def copy_png(data):
                 subprocess.run(['wl-copy', '--type', PNG], env=env, input=data, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL, check=True, timeout=3)
-            def set_primary():
-                script = ('import runpy,sys; module=runpy.run_path(sys.argv[1]); '
-                          'owner=module["ClipboardOwner"]("text/plain;charset=utf-8",b"selection","PRIMARY"); '
-                          'print(owner.timestamp,flush=True); owner.run()')
-                worker = subprocess.Popen([sys.executable, '-c', script, str(OWNER)], env=env,
-                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                self.owners.append(worker)
-                self.assertTrue(select.select([worker.stdout], [], [], 5)[0])
-                return worker, int(worker.stdout.readline())
             try:
                 socket = eventually(lambda: next((p for p in runtime.glob('wayland-*') if stat.S_ISSOCK(p.stat().st_mode)), None), 'Headless Wayland did not start')
                 env['WAYLAND_DISPLAY'] = socket.name
-                bridge_process = subprocess.Popen([sys.executable, str(OWNER.with_name('bridge.py'))],
+                bridge_process = subprocess.Popen([sys.executable, str(ROOT / 'karyo_xclipboard/bridge.py')],
                     env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
                 time.sleep(.2)
                 data = b'\x89PNG\r\n\x1a\ntransport fixture'
                 for _ in range(3):
                     old_primary = primary
-                    primary, stamp = set_primary()
+                    primary, stamp = self.take_primary()
                     if old_primary: old_primary.wait(timeout=3)
                     copy_png(data)
                     eventually(lambda: self.query(PNG) == data, 'Guest PNG was not bridged')

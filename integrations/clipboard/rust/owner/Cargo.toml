@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "karyo-xclipboard-owner"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+description = "X11 CLIPBOARD owner of the Karyo X11/Wayland clipboard transport"
+publish = false
+
+# Debian 13 and Ubuntu 26.04 provide both as librust-rustix-dev and librust-x11rb-dev.
+[dependencies]
+# Debian has 0.38 and Ubuntu has 1. Their poll differs, see src/wait.rs.
+rustix = { version = ">=0.38, <2", features = ["event", "stdio", "time"] }
+x11rb = "0.13.0"
+
+# This crate builds alone and does not join a workspace in a parent directory.
+[workspace]
