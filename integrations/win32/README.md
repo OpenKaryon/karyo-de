@@ -21,12 +21,41 @@ ordinary user process, not a new security sandbox. Diagnostic logs exclude the
 application argument list and have private modes. Existing private prototype
 profiles are not automatically read, copied or modified by this new component.
 
-The CMake component win32-runtime builds independently without Qt development
-libraries. GUI uses optional native PyQt6 dialogs and the session's Qt style.
-MIME associations are Karyo-specific data defaults, leaving explicit user and
-other-desktop preferences in place. Runtime packages need Python, PyQt6, Wine,
-Xwayland, icoutils and native MIME/desktop cache tools. 32-bit engine preparation
-belongs to the selected native distribution, not an implicit host APT change.
+The CMake component win32-runtime builds independently. It needs a C++17 compiler
+and the Qt 6.4 or later Widgets development files, and its package depends on the
+architecture. MIME associations are Karyo-specific data defaults, leaving explicit
+user and other-desktop preferences in place. Runtime packages need Python, the
+native Qt 6 Widgets libraries with the qt6-wayland platform plugin, Wine, Xwayland,
+icoutils and native MIME/desktop cache tools. 32-bit engine preparation belongs to the selected native
+distribution, not an implicit host APT change.
+
+### Native dialogs
+
+The file picker and the error window belong to libexec/karyo/karyo-win32-dialog, a
+small C++ program with the session's Qt style. The Python launcher keeps the
+command line, launch policy and Wine. The installed entrypoint names the helper by
+its full path; there is no PATH lookup, shell or other GUI to fall back to. Without
+the helper, the command line still works and a request for a window is an error.
+The launcher starts it only for an ordinary user after the capability reset.
+
+    karyo-win32-dialog choose DIRECTORY
+    karyo-win32-dialog error < message
+
+choose writes one absolute path and a NUL byte, so that a path can contain
+newlines. A cancelled choice writes nothing. Both exit with 0, and the launcher
+rejects any other output. error shows a UTF-8 message of at most 64 KiB as plain
+text. The launcher shortens a longer one and always prints the full message to
+standard error. A failed error window does not change the launcher's exit status.
+
+The CTest win32-native-dialogs runs tests/qt-dialogs.py on the build products.
+The driver preloads the test-only library from tests/dialog-probe.cpp, which
+operates the real widgets inside the unmodified helper. The test needs an ordinary
+user and is skipped for root. In the QA image, where tests/installed.Dockerfile
+compiles the same library, the installed package is checked with:
+
+    python3 -I integrations/win32/tests/qt-dialogs.py --installed
+
+QT_QPA_PLATFORM is offscreen unless the environment selects another platform.
 
 Source policy tests and installed real-engine/GUI acceptance have separate
 records. The implementation adapts the prototype launcher at donor26bad17;

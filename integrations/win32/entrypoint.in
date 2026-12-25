@@ -4,4 +4,4 @@ import sys
 sys.dont_write_bytecode=True
 sys.path.insert(0,'@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/win32')
 from karyo_win32.launcher import main
-raise SystemExit(main())
+raise SystemExit(main(dialog='@CMAKE_INSTALL_FULL_LIBEXECDIR@/karyo/karyo-win32-dialog'))

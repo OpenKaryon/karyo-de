@@ -15,5 +15,8 @@ RUN python3 -c 'from PIL import Image; Image.new("RGBA",(32,32),(255,128,0,255))
     && x86_64-w64-mingw32-windres probe.rc probe-resource.o \
     && x86_64-w64-mingw32-gcc -std=c11 -Wall -Wextra -Werror -municode runtime-probe.c probe-resource.o -lgdi32 -o runtime-probe.exe \
     && wixl -a x64 -o runtime-probe.msi runtime-probe.wxs
+# Test-only library that operates the installed dialog helper, see qt-dialogs.py.
+COPY dialog-probe.cpp ./
+RUN c++ -std=c++17 -Wall -Wextra -fPIC -shared dialog-probe.cpp $(pkg-config --cflags --libs Qt6Widgets) -o karyo-win32-dialog-probe.so
 RUN python3 -c 'import subprocess,pathlib; p=subprocess.run(["/usr/bin/karyo-win32","--gui","/usr/share/karyo-qa/runtime-probe.exe"],capture_output=True); assert p.returncode==1 and b"root" in p.stderr and not pathlib.Path("/root/.local/share/karyo/windows").exists()'
 USER 1001:1001

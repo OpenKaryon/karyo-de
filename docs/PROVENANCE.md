@@ -530,7 +530,9 @@ GPL-3.0-or-later policy/storage/registration/frontend modules. Per-account stora
 ordinary credential validation, capability reset, bounded owner-checked records
 and Karyo-scoped MIME defaults replace the obsolete two-slot environment model.
 No personal prefix, registered application or binary is imported. Native Wine,
-PyQt6 and icoutils are separately packaged dependencies with upstream licenses.
+Qt 6 and icoutils are separately packaged dependencies with upstream licenses.
+The dialog helper and its test probe are original GPL-3.0-or-later C++ code. The
+helper replaces the launcher's earlier PyQt6 windows and links to the native Qt 6.
 Source policy and real native engine/package acceptance have distinct gates.
 
 

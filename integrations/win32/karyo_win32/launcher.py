@@ -3,12 +3,12 @@
 import argparse,json,os,subprocess,sys
 from datetime import datetime,timezone
 from pathlib import Path
-from .policy import LaunchError,VERSION,drop_privileges,executable,launch_context,user_home,validate_application,wine_environment
+from .policy import LaunchError,VERSION,drop_privileges,executable,launch_context,require_ordinary_user,user_home,validate_application,wine_environment
 from .storage import registered_application,secure_directory,write_json
 from .desktop import register_application
 from .prefix_import import analyze as analyze_prefix, import_prefix
 
-_qt_application=None
+MESSAGE_LIMIT=64*1024 # The dialog helper refuses a longer message.
 
 def launch(context, arguments, environment, home, register=True):
     wine = executable('wine')
@@ -59,36 +59,40 @@ def launch(context, arguments, environment, home, register=True):
     if returncode:
         raise LaunchError(f'Приложение Windows завершилось с кодом {returncode}.\nЖурнал: {log_path}', returncode)
     return returncode
-def qt_application():
-    global _qt_application
-    if _qt_application is None:
-        from PyQt6.QtGui import QIcon
-        from PyQt6.QtWidgets import QApplication,QStyle
-        _qt_application = QApplication.instance() or QApplication([sys.argv[0]])
-        _qt_application.setApplicationName('Приложения Windows — Karyo')
-        _qt_application.setDesktopFileName('karyo-win32')
-        _qt_application.setWindowIcon(QIcon.fromTheme(
-            'application-x-ms-dos-executable',
-            _qt_application.style().standardIcon(QStyle.StandardPixmap.SP_ComputerIcon)))
-    return _qt_application
-def choose_application(home):
-    qt_application()
-    from PyQt6.QtWidgets import QFileDialog
-    filename, _ = QFileDialog.getOpenFileName(
-        None, 'Запустить приложение Windows', str(home),
-        'Приложения и установщики Windows (*.exe *.EXE *.msi *.MSI)',
-    )
-    return filename
-def show_error(message, graphical):
+def run_dialog(dialog, arguments, **options):
+    # The caller can report an error from before the usual privilege reset.
+    require_ordinary_user()
+    drop_privileges()
+    if not dialog:
+        raise LaunchError('Не задан путь к компоненту окон karyo-win32-dialog.')
+    return subprocess.run([dialog, *arguments], check=False, **options)
+def choose_application(home, dialog):
+    result = run_dialog(dialog, ['choose', str(home)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    if result.returncode:
+        raise LaunchError(f'Окно выбора приложения завершилось с кодом {result.returncode}.')
+    if not result.stdout:
+        return ''
+    # One absolute path with a NUL terminator; the path itself can contain newlines.
+    filename, terminator, rest = result.stdout.partition(b'\0')
+    if not terminator or rest or not filename.startswith(b'/'):
+        raise LaunchError('Окно выбора приложения вернуло некорректный путь.')
+    return os.fsdecode(filename)
+def dialog_message(message):
+    data = message.encode('utf-8', 'replace')
+    if len(data) > MESSAGE_LIMIT:
+        ending = '…'.encode('utf-8')
+        data = data[:MESSAGE_LIMIT-len(ending)].decode('utf-8', 'ignore').encode('utf-8') + ending
+    return data
+def show_error(message, graphical, dialog=None):
     print(f'karyo-win32: {message}', file=sys.stderr)
     if graphical and os.getuid() != 0 and os.geteuid() != 0:
         try:
-            qt_application()
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.critical(None, 'Не удалось запустить приложение Windows', message)
-        except (ImportError, RuntimeError) as error:
+            result = run_dialog(dialog, ['error'], input=dialog_message(message), stdout=subprocess.DEVNULL)
+            if result.returncode:
+                raise LaunchError(f'окно завершилось с кодом {result.returncode}.')
+        except (LaunchError, OSError) as error:
             print(f'Не удалось показать сообщение: {error}', file=sys.stderr)
-def main(argv=None):
+def main(argv=None, dialog=None):
     parser = argparse.ArgumentParser(description='Запуск Windows EXE и MSI через Wine от текущего пользователя.')
     parser.add_argument('--version', action='version', version=VERSION)
     parser.add_argument('--gui', action='store_true', help='Выбор файла и сообщения об ошибках в окнах Qt.')
@@ -128,7 +132,7 @@ def main(argv=None):
             if args.inspect:
                 raise LaunchError('Укажите файл приложения для --inspect.')
             args.gui = True
-            args.file = choose_application(home)
+            args.file = choose_application(home, dialog)
             if not args.file:
                 return 0
         path, kind = validate_application(args.file)
@@ -137,8 +141,8 @@ def main(argv=None):
             print(json.dumps(context, ensure_ascii=False, indent=2))
             return 0
         return launch(context, args.arguments, os.environ, home, not args.no_register)
-    except (LaunchError, OSError, ImportError) as error:
-        show_error(str(error), args.gui)
+    except (LaunchError, OSError) as error:
+        show_error(str(error), args.gui, dialog)
         return error.returncode if isinstance(error, LaunchError) else 1
     except KeyboardInterrupt:
         return 130

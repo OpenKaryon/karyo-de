@@ -10,9 +10,11 @@ class LaunchError(RuntimeError):
     def __init__(self, message, returncode=1):
         super().__init__(message)
         self.returncode = min(255, 128 - returncode) if returncode < 0 else min(255, returncode or 1)
-def user_home():
+def require_ordinary_user():
     if os.getuid()==0 or os.getuid()!=os.geteuid() or os.getgid()!=os.getegid():
         raise LaunchError('Приложения Windows нельзя запускать от root. Войдите обычным пользователем.')
+def user_home():
+    require_ordinary_user()
     return Path(pwd.getpwuid(os.getuid()).pw_dir).resolve(strict=True)
 def application_id(path, requested=None):
     if requested is not None:
