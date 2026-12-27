@@ -106,6 +106,12 @@ public:
     }
     QVariant headerData(int section, Qt::Orientation orientation, int role) const override
     {
+        if (orientation == Qt::Horizontal && section == NameColumn && role == Qt::DecorationRole && sourceModel()) {
+            // QFileSystemModel creates a transparent spacer on every request.
+            // Share its image key across views so repaints reuse the same cached pixmap.
+            static const QVariant spacer = sourceModel()->headerData(NameColumn, orientation, role);
+            return spacer;
+        }
         if (orientation == Qt::Horizontal && role == Qt::DisplayRole) {
             switch (section) {
             case NameColumn: return FolderView::tr("Name");

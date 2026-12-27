@@ -15,6 +15,8 @@
 #include <QDBusPendingCallWatcher>
 #include <QDir>
 #include <QFile>
+#include <QFileSystemModel>
+#include <QImage>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QProcess>
@@ -24,6 +26,7 @@
 #include <QStackedWidget>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QTreeView>
 #include <QUrl>
 #include <QtTest>
 
@@ -106,6 +109,22 @@ private Q_SLOTS:
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QCOMPARE(windows().size(), 0);
     }
+    void nameHeaderReusesSpacerAcrossViews()
+    {
+        FolderView first, second;
+        const auto *a = first.findChild<QTreeView *>();
+        const auto *b = second.findChild<QTreeView *>();
+        QVERIFY(a && b);
+        const auto spacer = [](const QAbstractItemModel *model) {
+            return model->headerData(0, Qt::Horizontal, Qt::DecorationRole).value<QImage>();
+        };
+        const QImage original = spacer(a->model());
+        QVERIFY(!original.isNull());
+        QCOMPARE(original, spacer(first.model()));
+        QCOMPARE(spacer(a->model()).cacheKey(), original.cacheKey());
+        QCOMPARE(spacer(b->model()).cacheKey(), original.cacheKey());
+    }
+
     void revealReusesBackgroundTabAndSelectsEncodedName()
     {
         QTemporaryDir root;
