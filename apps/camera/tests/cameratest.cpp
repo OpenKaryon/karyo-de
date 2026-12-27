@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "camerawindow.h"
+#include <karyo/ui/style.h>
+#include <karyo/ui/theme.h>
 #include <QApplication>
 #include <QLabel>
 #include <QtTest>
@@ -13,6 +15,33 @@ private Q_SLOTS:
         QVERIFY2(QMediaDevices::videoInputs().isEmpty(), "Run only in the disposable no-camera fixture");
         // Closing one test window must not post a quit that closes the next one.
         QApplication::setQuitOnLastWindowClosed(false);
+        Karyo::Ui::applyStyle();
+    }
+
+    void previewTextFollowsTheme()
+    {
+        using namespace Karyo::Ui;
+        CameraWindow window;
+        window.show();
+        for (auto scheme : {ColorScheme::Light, ColorScheme::Dark, ColorScheme::Light}) {
+            Theme::setScheme(scheme);
+            QCoreApplication::processEvents();
+            const auto *label = window.m_placeholder;
+            QVERIFY(label->isVisible());
+            QCOMPARE(label->palette().color(label->foregroundRole()), Theme::current().text);
+            // Check the composited preview too, including the parent background.
+            const auto area = QRect(label->mapTo(&window, QPoint()), label->size());
+            const QImage preview = window.grab(area).toImage();
+            QVERIFY(!preview.isNull());
+            const auto background = preview.pixel(4, 4);
+            QCOMPARE(background, Theme::current().pane.rgba());
+            int contrast = 0;
+            for (int y = 0; y < preview.height(); ++y) {
+                for (int x = 0; x < preview.width(); ++x)
+                    contrast = qMax(contrast, qAbs(qGray(preview.pixel(x, y)) - qGray(background)));
+            }
+            QVERIFY2(contrast > 120, "Missing or low-contrast preview message");
+        }
     }
 
     void unavailableDevicesRemainUsable()

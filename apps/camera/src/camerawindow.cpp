@@ -44,13 +44,13 @@ CameraWindow::CameraWindow()
 
     m_preview = new QStackedWidget;
     m_preview->setMinimumSize(320, 240);
-    m_preview->setStyleSheet(QStringLiteral("QStackedWidget { background: #161616; border-radius: 12px; }"));
     m_placeholder = new QLabel(tr("Looking for a camera…"));
     m_placeholder->setAlignment(Qt::AlignCenter);
     m_placeholder->setWordWrap(true);
     m_placeholder->setTextFormat(Qt::PlainText);
-    m_placeholder->setStyleSheet(QStringLiteral("color: #eee; padding: 16px;"));
+    m_placeholder->setContentsMargins(16, 16, 16, 16);
     m_video = new QVideoWidget;
+    m_video->setStyleSheet(QStringLiteral("background: #161616; border-radius: 12px;"));
     m_video->setAspectRatioMode(Qt::KeepAspectRatio);
     m_preview->addWidget(m_placeholder);
     m_preview->addWidget(m_video);
