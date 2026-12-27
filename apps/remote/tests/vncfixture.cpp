@@ -5,8 +5,17 @@
 #include <rfb/rfb.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <sys/resource.h>
 
 TestVncServer::TestVncServer() : m_frame(320, 200, QImage::Format_RGB32) {
+    // Some SDKs inherit a billion-descriptor limit. Bound the test server's
+    // descriptor range so it can accept the first connection before timeout.
+    struct rlimit files {};
+    if (::getrlimit(RLIMIT_NOFILE, &files) == 0 && files.rlim_cur > 65536) {
+        files.rlim_cur = 65536;
+        if (::setrlimit(RLIMIT_NOFILE, &files) != 0)
+            qFatal("Cannot bound the test server descriptor limit");
+    }
     QTcpServer reserve;
     if (reserve.listen(QHostAddress::LocalHost)) port = reserve.serverPort();
     m_frame.fill(color);
