@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from karyo_profiles.credentials import LocalAccounts
 from karyo_profiles.storage import ConfigStore
 from test_rust_context import program, reference
+from fixture_capabilities import CAP_SETUID, has_capability
 
 COMMAND = program("KARYO_RUST_CONTEXT")
 UNAVAILABLE = b"Workspace presentation is unavailable\n"
@@ -70,6 +71,8 @@ class CommandTest(unittest.TestCase):
 
     @unittest.skipUnless(os.geteuid() == 0, "changes the real user ID")
     def test_the_real_user_id_selects_the_account(self):
+        if not has_capability(CAP_SETUID):
+            self.skipTest("the fixture requires CAP_SETUID")
         accounts = [entry for entry in pwd.getpwall() if 1000 <= entry.pw_uid < 65534]
         if not accounts:
             self.skipTest("this system has no ordinary account")

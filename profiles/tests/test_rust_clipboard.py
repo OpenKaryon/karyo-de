@@ -7,6 +7,7 @@ as the broker and have to agree with it. All inputs are synthetic.
 KARYO_CLIPBOARD_FIXTURE names the built parity_fixture example. Without it these
 tests are skipped. Once it is set, a missing or broken program is a failure.
 """
+from contextlib import ExitStack
 from dataclasses import astuple
 import hashlib
 import json
@@ -21,6 +22,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
+from fixture_capabilities import change_owner
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from clipboard_fixture import CACHE_FAMILIES, PNG, TEXT, ZERO, Model
@@ -296,6 +298,9 @@ class FileParityTest(ParityCase):
         path.chmod(0o644)
 
     def test_unsafe_files_are_refused_identically(self):
+        def foreign(path):
+            change_owner(path, 1001, 1001)
+
         def linked(path):
             path.rename(path.with_name('moved'))
             path.symlink_to(path.with_name('moved'))
@@ -313,28 +318,30 @@ class FileParityTest(ParityCase):
         refused = {
             'writable accounts': lambda root: (root / accounts).chmod(0o666),
             'group-writable accounts': lambda root: (root / accounts).chmod(0o664),
-            'foreign accounts': lambda root: os.chown(root / accounts, 1001, 1001),
+            'foreign accounts': lambda root: foreign(root / accounts),
             'missing accounts': lambda root: (root / accounts).unlink(),
             'linked accounts': lambda root: linked(root / accounts),
             'account pipe': lambda root: fifo(root / accounts),
             'writable ownership': lambda root: (root / current).chmod(0o666),
-            'foreign ownership': lambda root: os.chown(root / current, 1001, 1001),
+            'foreign ownership': lambda root: foreign(root / current),
             'linked ownership': lambda root: linked(root / current),
             'ownership pipe': lambda root: fifo(root / current),
             'invalid ownership': lambda root: self.write(root / current, 'home home\n'),
             'large ownership': lambda root: self.write(root / current, 'home work\n#' + '#' * 65536),
             'empty ownership': lambda root: self.write(root / current, ''),
             'writable directory': lambda root: (root / 'current').chmod(0o777),
-            'foreign directory': lambda root: os.chown(root / 'current', 1001, 1001),
+            'foreign directory': lambda root: foreign(root / 'current'),
             'linked directory': lambda root: linked(root / 'current'),
             'unsafe legacy file': lambda root: ((root / current).unlink(), (root / legacy).chmod(0o666)),
             'no ownership': lambda root: ((root / current).unlink(), (root / legacy).unlink())}
         members = [MetadataParityTest.fields(name) for name in HOME]
         for name, change in {**shared, **refused}.items():
-            with self.subTest(change=name), tempfile.TemporaryDirectory(dir='/root') as temporary:
+            with self.subTest(change=name), tempfile.TemporaryDirectory(dir='/root') as temporary, ExitStack() as cleanup:
                 root = Path(temporary)
                 self.build(root)
                 change(root)
+                if name == 'foreign directory':
+                    cleanup.callback(os.chown, root / 'current', os.geteuid(), os.getegid())
                 paths = [root / accounts, root / 'current', root / 'legacy']
                 expected = members if name in shared else None
                 store = ConfigStore(*paths[1:])

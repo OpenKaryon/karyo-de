@@ -16,6 +16,7 @@ from karyo_profiles.management import WorkspaceNames
 from karyo_profiles.model import Ownership
 from karyo_profiles.storage import ConfigStore
 from test_rust_context import FIXTURE, fixture, reference
+from fixture_capabilities import change_owner
 
 ACCOUNTS = """main:x:1000:1000::/home/main:/bin/bash
 work:x:1001:1001:Work:/home/work:/bin/bash
@@ -34,7 +35,7 @@ def replace(create):
 UNTRUSTED = {
     "group-writable": lambda path: path.chmod(0o775),
     "world-writable": lambda path: path.chmod(0o757),
-    "foreign": lambda path: os.chown(path, 1, -1),
+    "foreign": lambda path: change_owner(path, 1, -1),
     "link": replace(lambda path: path.symlink_to("moved")),
     "dangling link": replace(lambda path: path.symlink_to("missing")),
     "FIFO": replace(os.mkfifo),
@@ -110,6 +111,8 @@ class FilesTest(unittest.TestCase):
             with self.subTest(path=path.name, state=description):
                 self.assertEqual(self.prompt(), "main\tLab")
                 change(path)
+                if description == "foreign":
+                    self.addCleanup(os.chown, path, os.geteuid(), -1)
                 self.assertEqual(self.prompt(), "")
 
     def test_unusable_ownership(self):
