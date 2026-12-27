@@ -9,6 +9,10 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QtTest>
+#ifdef Q_OS_LINUX
+#include <fcntl.h>
+#include <sys/stat.h>
+#endif
 
 class DesktopEntryTest : public QObject
 {
@@ -272,7 +276,16 @@ private Q_SLOTS:
         const auto handler = DesktopEntry::defaultFor("application/x-karyo-late-fixture");
         QVERIFY(handler);
         QCOMPARE(handler->id, selected->id);
+#ifdef Q_OS_LINUX
+        const auto directory = QFile::encodeName(m_data.filePath("applications"));
+        struct stat before {};
+        QCOMPARE(::stat(directory.constData(), &before), 0);
+#endif
         QVERIFY(entry.remove());
+#ifdef Q_OS_LINUX
+        const timespec times[] = {before.st_atim, before.st_mtim};
+        QCOMPARE(::utimensat(AT_FDCWD, directory.constData(), times, 0), 0);
+#endif
         QVERIFY(!DesktopEntry::forAppId("late-windows-fixture.exe"));
         QVERIFY(!DesktopEntry::defaultFor("application/x-karyo-late-fixture"));
     }

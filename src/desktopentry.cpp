@@ -16,7 +16,9 @@
 #include <QUrl>
 #include <utility>
 #ifdef Q_OS_LINUX
+#include <sys/inotify.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -301,15 +303,59 @@ bool matchesPlainAppId(const DesktopEntry &entry, const QString &appId)
     return !cmd.isEmpty() && QFileInfo(cmd.first()).fileName().toLower() == app;
 }
 
+#ifdef Q_OS_LINUX
+// Directory timestamps can repeat within one clock tick. Both lookup caches
+// need to see the same changes, even before the next event loop iteration.
+class CatalogChanges {
+public:
+    ~CatalogChanges() { if (fd >= 0) ::close(fd); }
+
+    quint64 generation(const QByteArray &identity, const QList<QByteArray> &paths)
+    {
+        if (identity != watched) {
+            watched = identity;
+            if (fd >= 0)
+                ::close(fd);
+            fd = ::inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+            if (fd >= 0) {
+                for (const auto &path : paths)
+                    ::inotify_add_watch(fd, path.constData(), IN_CREATE | IN_DELETE | IN_MOVED_FROM
+                                        | IN_MOVED_TO | IN_CLOSE_WRITE | IN_DELETE_SELF | IN_MOVE_SELF);
+            }
+            ++serial;
+        }
+        // A single read bounds work during bulk installation. Pending events
+        // will invalidate the next lookup too. Timestamps remain the fallback.
+        alignas(inotify_event) char events[4096];
+        if (fd >= 0 && ::read(fd, events, sizeof(events)) > 0)
+            ++serial;
+        return serial;
+    }
+
+private:
+    int fd = -1;
+    quint64 serial = 0;
+    QByteArray watched;
+};
+#endif
+
 QByteArray applicationCatalogStamp()
 {
     QByteArray result;
+#ifdef Q_OS_LINUX
+    static CatalogChanges changes;
+    QByteArray identity;
+    QList<QByteArray> paths;
+#endif
     for (const QString &dir : QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation)) {
         const QByteArray path = QFile::encodeName(dir);
         result += path + '\0';
 #ifdef Q_OS_LINUX
         struct stat info {};
         if (::stat(path.constData(), &info) == 0) {
+            paths.append(path);
+            identity += path + '\0' + QByteArray::number(quint64(info.st_dev)) + ':'
+                + QByteArray::number(quint64(info.st_ino)) + '\0';
             result += QByteArray::number(quint64(info.st_dev)) + ':';
             result += QByteArray::number(quint64(info.st_ino)) + ':';
             result += QByteArray::number(qint64(info.st_mtim.tv_sec)) + ':';
@@ -320,6 +366,9 @@ QByteArray applicationCatalogStamp()
 #endif
         result += '\0';
     }
+#ifdef Q_OS_LINUX
+    result += QByteArray::number(changes.generation(identity, paths));
+#endif
     return result;
 }
 
