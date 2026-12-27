@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <karyo/ui/paint.h>
 #include <karyo/ui/theme.h>
+#include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QPainter>
 #include <QSettings>
@@ -57,8 +59,17 @@ private slots:
         QCOMPARE(Theme::configuredScheme(), ColorScheme::Dark);
         Theme::followConfiguration();
         QCOMPARE(Theme::current().accent, QColor(0x7a, 0x8a, 0x5e));
+#ifdef Q_OS_LINUX
+        const auto timestamp = QFileInfo(settings.fileName()).lastModified();
+#endif
         settings.setValue(QStringLiteral("Appearance/theme"), QStringLiteral("light"));
         settings.sync();
+#ifdef Q_OS_LINUX
+        QFile updated(settings.fileName());
+        QVERIFY(updated.open(QIODevice::ReadWrite));
+        QVERIFY(updated.setFileTime(timestamp, QFileDevice::FileModificationTime));
+        updated.close();
+#endif
         QTRY_COMPARE(Theme::current().scheme, ColorScheme::Light);
     }
 

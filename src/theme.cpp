@@ -3,12 +3,16 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QHash>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
+#ifdef Q_OS_LINUX
+#include <sys/stat.h>
+#endif
 
 namespace Karyo::Ui {
 
@@ -310,27 +314,35 @@ void Theme::followConfiguration()
         Q_EMIT ThemeNotifier::instance()->changed();
     };
 
-    // QSettings replaces files on save, which drops a file watch: the folder
-    // is watched, and each file's time tells which one changed.
+    // QSettings replaces files on save. Two replacements can share the same
+    // timestamp, so track the file identity as well as the modification time.
     reload();
     auto *watcher = new QFileSystemWatcher({dir}, notifier);
-    auto *stamps = new QHash<QString, QDateTime>;
-    auto scan = [dir, stamps, notifier, reload](bool announce) {
+    using Stamps = QHash<QString, QPair<QDateTime, quint64>>;
+    auto scan = [dir, stamps = Stamps{}, notifier, reload](bool announce) mutable {
         const QFileInfoList files = QDir(dir).entryInfoList({QStringLiteral("*.conf")}, QDir::Files);
+        Stamps current;
         for (const QFileInfo &file : files) {
-            const QDateTime stamp = file.lastModified();
-            if (stamps->value(file.baseName()) == stamp)
+            quint64 inode = 0;
+#ifdef Q_OS_LINUX
+            struct stat info {};
+            if (::stat(QFile::encodeName(file.filePath()).constData(), &info) == 0)
+                inode = info.st_ino;
+#endif
+            const auto stamp = qMakePair(file.lastModified(), inode);
+            current.insert(file.baseName(), stamp);
+            if (stamps.value(file.baseName()) == stamp)
                 continue;
-            stamps->insert(file.baseName(), stamp);
             if (!announce)
                 continue;
             if (file.baseName() == QLatin1String("desktop"))
                 reload();
             Q_EMIT notifier->configurationChanged(file.baseName());
         }
+        stamps.swap(current);
     };
     scan(false);
-    QObject::connect(watcher, &QFileSystemWatcher::directoryChanged, notifier, [scan] { scan(true); });
+    QObject::connect(watcher, &QFileSystemWatcher::directoryChanged, notifier, [scan]() mutable { scan(true); });
 
     auto *minute = new QTimer(notifier);
     QObject::connect(minute, &QTimer::timeout, notifier, reload);
