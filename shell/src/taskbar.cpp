@@ -390,9 +390,14 @@ void Taskbar::setAppPinned(const QString &id, bool pinned)
 DockButton *Taskbar::createButton(Slot &slot)
 {
     const AppStyle style = slot.entry ? AppStyle::forEntry(*slot.entry)
-                                      : AppStyle::fallback(slot.appId);
+        : AppStyle::fallback(slot.viewerHint.isEmpty() ? slot.appId : slot.viewerHint);
     auto *button = new DockButton(style, this);
-    button->setHint(slot.entry ? slot.entry->name : slot.appId);
+    if (slot.viewer != Toplevel::Viewer::Unknown) {
+        button->setGuestIndicator(true);
+        button->setHint(slot.viewerHint);
+    } else {
+        button->setHint(slot.entry ? slot.entry->name : slot.appId);
+    }
     button->setContextMenuPolicy(Qt::CustomContextMenu);
     button->installEventFilter(this);
     connect(button, &QAbstractButton::clicked, this, [this, button] {
@@ -440,6 +445,8 @@ void Taskbar::syncWindows()
     for (Toplevel *toplevel : m_toplevels->toplevels()) {
         Slot *owner = nullptr;
         for (Slot &slot : m_slots) {
+            if (slot.viewer != toplevel->viewer())
+                continue;
             const bool matches = slot.entry ? slot.entry->matchesAppId(toplevel->appId())
                                             : slot.appId == toplevel->appId();
             if (matches) {
@@ -448,7 +455,10 @@ void Taskbar::syncWindows()
             }
         }
         if (!owner) {
-            const auto entry = DesktopEntry::forAppId(toplevel->appId());
+            // Guest surfaces never acquire the launch, pin or file-drop
+            // actions of a matching application installed on the host.
+            const auto entry = toplevel->viewer() == Toplevel::Viewer::Unknown
+                ? DesktopEntry::forAppId(toplevel->appId()) : std::nullopt;
             if (entry) {
                 for (Slot &slot : m_slots) {
                     if (slot.entry && slot.entry->id == entry->id) {
@@ -462,6 +472,16 @@ void Taskbar::syncWindows()
                 Slot slot;
                 slot.entry = entry;
                 slot.appId = toplevel->appId();
+                slot.viewer = toplevel->viewer();
+                if (slot.viewer != Toplevel::Viewer::Unknown) {
+                    const QString os = slot.viewer == Toplevel::Viewer::Linux
+                        ? QStringLiteral("Linux") : QStringLiteral("Windows");
+                    const auto suffix = QStringLiteral(" · ") + os;
+                    auto label = toplevel->title().simplified();
+                    if (label.endsWith(suffix))
+                        label.chop(suffix.size());
+                    slot.viewerHint = (label.isEmpty() ? tr("Guest") : label.left(60)) + suffix;
+                }
                 m_slots.append(slot);
                 owner = &m_slots.last();
                 owner->button = createButton(*owner);
@@ -502,6 +522,8 @@ void Taskbar::syncAttention()
 {
     const auto badges = m_badges->badges();
     for (auto &slot : m_slots) {
+        if (slot.viewer != Toplevel::Viewer::Unknown)
+            continue;
         bool attention = false;
         int count = 0;
         for (auto it = badges.constBegin(); it != badges.constEnd(); ++it) {

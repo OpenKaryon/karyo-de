@@ -222,6 +222,14 @@ void DockButton::setBadge(int count, bool attention)
     update();
 }
 
+void DockButton::setGuestIndicator(bool enabled)
+{
+    if (m_guest == enabled)
+        return;
+    m_guest = enabled;
+    update();
+}
+
 void DockButton::paintEvent(QPaintEvent *)
 {
     const Ui::Theme &t = Ui::Theme::current();
@@ -237,6 +245,19 @@ void DockButton::paintEvent(QPaintEvent *)
         painter.drawRoundedRect(target, 7, 7);
     }
     m_style.paint(painter, QRectF(6, 5, 28, 28), devicePixelRatioF());
+    if (m_guest) {
+        // A monitor in the lower left leaves the unread and drop areas free.
+        painter.save();
+        painter.setBrush(QColor(0x24, 0x54, 0x75));
+        painter.setPen(QPen(t.win, 1.4));
+        painter.drawRoundedRect(QRectF(1, 21, 15, 13), 4, 4);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(Qt::white, 1.2, Qt::SolidLine, Qt::RoundCap));
+        painter.drawRoundedRect(QRectF(4.5, 24.5, 8, 5), 1, 1);
+        painter.drawLine(QPointF(8.5, 29.5), QPointF(8.5, 31.5));
+        painter.drawLine(QPointF(6.5, 31.5), QPointF(10.5, 31.5));
+        painter.restore();
+    }
     if (m_fileDropState != FileDropState::None) {
         // Keep feedback below the unread badge and above the running indicator.
         const QRectF badge(width() - 15, height() - 18, 12, 12);

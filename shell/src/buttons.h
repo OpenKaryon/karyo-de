@@ -71,6 +71,7 @@ public:
     void setFileDropState(FileDropState state);
     FileDropState fileDropState() const { return m_fileDropState; }
     void setBadge(int count, bool attention = false);
+    void setGuestIndicator(bool enabled);
     int badgeCount() const { return m_badgeCount; }
     QString badgeText() const { return m_badgeCount > 0 ? QString::number(m_badgeCount) : QString(); }
     bool needsAttention() const { return m_attention; }
@@ -92,6 +93,7 @@ private:
     AppStyle m_style;
     State m_state = State::Idle;
     bool m_attention = false;
+    bool m_guest = false;
     int m_badgeCount = 0;
 };
 

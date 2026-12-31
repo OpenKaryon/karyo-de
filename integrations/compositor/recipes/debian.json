@@ -70,13 +70,17 @@
     {
       "path": "../patches/debian/temporary-desktops.patch",
       "sha256": "19c2bb75a936e666d177e3ef24711700698a1f63b14dc82c35cfa314d285f68b"
+    },
+    {
+      "path": "../patches/debian/window-origin.patch",
+      "sha256": "acbbe36b828604ea922210ab50535105106673402afbbfb3a8bce14a7c586696"
     }
   ],
   "build": {
-    "revision": "karyo13",
+    "revision": "karyo14",
     "distribution": "trixie",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
-    "message": "Own temporary window desktops through captured client surfaces and preserve occupied groups.",
+    "message": "Report the installed guest viewer for a native foreign toplevel.",
     "binaries": [
       "labwc"
     ],

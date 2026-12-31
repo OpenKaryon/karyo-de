@@ -39,6 +39,22 @@ class LauncherBadgesTest : public QObject
 {
     Q_OBJECT
 private Q_SLOTS:
+    void guestIndicatorPreservesBadges()
+    {
+        DockButton button(AppStyle::fallback("Viewer"));
+        button.setState(DockButton::State::Running);
+        button.setBadge(99);
+        const auto plain = renderButton(button);
+        const auto unread = cornerRedPixels(button);
+        button.setGuestIndicator(true);
+        const auto guest = renderButton(button);
+        QVERIFY(plain.copy(0, 20, 17, 15) != guest.copy(0, 20, 17, 15));
+        QCOMPARE(cornerRedPixels(button), unread);
+        QCOMPARE(plain.copy(0, 35, 40, 5), guest.copy(0, 35, 40, 5));
+        button.setGuestIndicator(false);
+        QCOMPARE(renderButton(button), plain);
+    }
+
     void nativeCountUpdatesAndSenderLifetime()
     {
         LauncherBadges badges;

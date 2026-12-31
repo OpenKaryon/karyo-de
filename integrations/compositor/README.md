@@ -1,6 +1,36 @@
 # Optional native compositor protocols
 
-Karyo's keyboard indicator and screenshot window picker use two private Wayland
+## Guest viewer badges
+
+Debian revision karyo14 adds the optional `karyo_window_origin_v1` global.
+The panel queries a foreign toplevel handle it already owns. The compositor
+looks up that handle on the same connection and checks the native surface
+owner against an installed viewer at `/usr/libexec/karyo-guest-linux` or
+`/usr/libexec/karyo-guest-windows`. These optional executables must be
+root-owned regular files without group or world write access. They are
+installed independently. The panel groups these viewers separately from
+local launchers and does not apply the launcher's file actions to them.
+
+The monitor glyph identifies a host viewer process only. It cannot certify
+the guest OS, the program inside the guest or the contents of a frame.
+Never use it to authorize transfers, unlock data or grant network access.
+The title is display text. A stale handle, an unreadable process, an
+XWayland window or a compositor without the protocol gets no indicator.
+Existing clients continue to use standard toplevel events.
+
+For the native test, build `karyo-window-origin-probe` explicitly. Use a
+fresh disposable root without real viewers. Install independent copies
+of the probe at both paths above as root with mode 0755. Start the
+original probe as the observer in an ordinary headless Wayland session,
+then run each of the three copies with `--window`. All three present the
+same app ID and title. Expect one unmarked surface and one of each kind.
+Repeat on stock labwc, passing `--legacy` to the observer. Expect three
+unmarked surfaces. Also run `ctest -R launcher-unread-indicator` to check
+the position of the monitor glyph relative to the other indicators.
+
+## Base versions
+
+Karyo's keyboard indicator and screenshot window picker use private Wayland
 extensions. Stock labwc does not provide them. This integration rebuilds each
 distribution's native source with reviewed patches rather than shipping an old
 Debian compositor/library stack on Ubuntu.

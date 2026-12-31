@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="karyo_window_origin_v1">
+  <copyright>Copyright 2026 OpenKaryon Developers. SPDX-License-Identifier: MIT</copyright>
+  <interface name="karyo_window_origin_v1" version="1">
+    <description summary="host viewer associated with a foreign toplevel">
+      Query the compositor for a handle already held on this connection.
+      The reply describes a local viewer executable. It conveys no
+      permissions, application identity, PIDs or guest-supplied strings.
+    </description>
+    <enum name="kind">
+      <entry name="unknown" value="0"/>
+      <entry name="linux_guest" value="1"/>
+      <entry name="windows_guest" value="2"/>
+    </enum>
+    <request name="destroy" type="destructor"/>
+    <request name="query">
+      <arg name="handle" type="uint" summary="local zwlr_foreign_toplevel_handle_v1 object ID"/>
+      <arg name="cookie" type="uint"/>
+    </request>
+    <event name="result">
+      <arg name="cookie" type="uint"/>
+      <arg name="origin" type="uint" enum="kind"/>
+    </event>
+  </interface>
+</protocol>

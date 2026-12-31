@@ -1,0 +1,192 @@
+Description: Identify guest viewers by their native Wayland surface and installed executable
+Origin: other, desktop integration
+Forwarded: not-needed (desktop-specific protocol)
+
+--- a/include/view.h
++++ b/include/view.h
+@@ -341,6 +341,7 @@
+  * wlr_surface, or NULL if the surface has no associated view.
+  */
+ void window_snapshot_control_init(struct server *server);
++void window_origin_control_init(struct server *server);
+ 
+ struct view *view_from_wlr_surface(struct wlr_surface *surface);
+ 
+--- a/src/server.c
++++ b/src/server.c
+@@ -216,6 +216,7 @@
+ 		"openkaryon_keyboard_layout_v1",
+ 		"karyo_temporary_desktop_manager_v1",
+ 		"openkaryon_window_snapshot_v1",
++		"karyo_window_origin_v1",
+ 		"zwlr_export_dmabuf_manager_v1",
+ 		"zwlr_screencopy_manager_v1",
+ 		"zwlr_data_control_manager_v1",
+@@ -632,6 +633,7 @@
+ 	seat_init(server);
+ 	keyboard_layout_control_init(server);
+ 	window_snapshot_control_init(server);
++	window_origin_control_init(server);
+ 	xdg_shell_init(server);
+ 	kde_server_decoration_init(server);
+ 	xdg_server_decoration_init(server);
+--- a/protocols/meson.build
++++ b/protocols/meson.build
+@@ -15,6 +15,7 @@
+ 
+ server_protocols = [
+ 	'karyo-temporary-desktop-v1.xml',
++	'karyo-window-origin-v1.xml',
+ 	'openkaryon-window-snapshot-v1.xml',
+ 	'openkaryon-keyboard-layout-v1.xml',
+ 	wl_protocol_dir / 'stable/xdg-shell/xdg-shell.xml',
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -29,6 +29,7 @@
+   'tearing.c',
+   'theme.c',
+   'view.c',
++  'window-origin.c',
+   'view-impl-common.c',
+   'window-rules.c',
+   'workspaces.c',
+--- /dev/null
++++ b/src/window-origin.c
+@@ -0,0 +1,109 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#define _POSIX_C_SOURCE 200809L
++#include <stdio.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <wlr/types/wlr_compositor.h>
++#include <wlr/types/wlr_foreign_toplevel_management_v1.h>
++#include "foreign-toplevel-internal.h"
++#include "karyo-window-origin-v1-protocol.h"
++#include "labwc.h"
++#include "view.h"
++
++static bool
++installed_viewer(const struct stat *exe, const char *path)
++{
++	struct stat installed;
++	return !lstat(path, &installed) && S_ISREG(installed.st_mode)
++		&& installed.st_uid == 0 && !(installed.st_mode & 0022)
++		&& installed.st_dev == exe->st_dev && installed.st_ino == exe->st_ino;
++}
++
++static uint32_t
++viewer_kind(struct view *view)
++{
++	if (view->type != LAB_XDG_SHELL_VIEW || !view->surface) {
++		return 0;
++	}
++	struct wl_client *peer = wl_resource_get_client(view->surface->resource);
++	pid_t pid;
++	uid_t uid;
++	gid_t gid;
++	wl_client_get_credentials(peer, &pid, &uid, &gid);
++	if (pid <= 0 || uid != getuid()) {
++		return 0;
++	}
++	char path[64];
++	struct stat exe;
++	snprintf(path, sizeof(path), "/proc/%ld/exe", (long)pid);
++	if (stat(path, &exe)) {
++		return 0;
++	}
++	if (installed_viewer(&exe, "/usr/libexec/karyo-guest-linux")) {
++		return KARYO_WINDOW_ORIGIN_V1_KIND_LINUX_GUEST;
++	}
++	if (installed_viewer(&exe, "/usr/libexec/karyo-guest-windows")) {
++		return KARYO_WINDOW_ORIGIN_V1_KIND_WINDOWS_GUEST;
++	}
++	return 0;
++}
++
++static void
++origin_query(struct wl_client *client, struct wl_resource *resource,
++	uint32_t handle, uint32_t cookie)
++{
++	struct server *server = wl_resource_get_user_data(resource);
++	struct wl_resource *wanted = wl_client_get_object(client, handle);
++	struct view *view;
++	if (wanted) {
++		wl_list_for_each(view, &server->views, link) {
++			if (!view->foreign_toplevel) {
++				continue;
++			}
++			struct wlr_foreign_toplevel_handle_v1 *top =
++				view->foreign_toplevel->wlr_toplevel.handle;
++			if (!top) {
++				continue;
++			}
++			struct wl_resource *item;
++			wl_resource_for_each(item, &top->resources) {
++				if (item == wanted) {
++					karyo_window_origin_v1_send_result(resource, cookie,
++						viewer_kind(view));
++					return;
++				}
++			}
++		}
++	}
++	karyo_window_origin_v1_send_result(resource, cookie, 0);
++}
++
++static void
++origin_destroy(struct wl_client *client, struct wl_resource *resource)
++{
++	wl_resource_destroy(resource);
++}
++
++static const struct karyo_window_origin_v1_interface origin_impl = {
++	.destroy = origin_destroy,
++	.query = origin_query,
++};
++
++static void
++origin_bind(struct wl_client *client, void *data, uint32_t version, uint32_t id)
++{
++	struct wl_resource *resource = wl_resource_create(client,
++		&karyo_window_origin_v1_interface, version, id);
++	if (!resource) {
++		wl_client_post_no_memory(client);
++		return;
++	}
++	wl_resource_set_implementation(resource, &origin_impl, data, NULL);
++}
++
++void
++window_origin_control_init(struct server *server)
++{
++	wl_global_create(server->wl_display, &karyo_window_origin_v1_interface,
++		1, server, origin_bind);
++}
+--- /dev/null
++++ b/protocols/karyo-window-origin-v1.xml
+@@ -0,0 +1,25 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="karyo_window_origin_v1">
++  <copyright>Copyright 2026 OpenKaryon Developers. SPDX-License-Identifier: MIT</copyright>
++  <interface name="karyo_window_origin_v1" version="1">
++    <description summary="host viewer associated with a foreign toplevel">
++      Query the compositor for a handle already held on this connection.
++      The reply describes a local viewer executable. It conveys no
++      permissions, application identity, PIDs or guest-supplied strings.
++    </description>
++    <enum name="kind">
++      <entry name="unknown" value="0"/>
++      <entry name="linux_guest" value="1"/>
++      <entry name="windows_guest" value="2"/>
++    </enum>
++    <request name="destroy" type="destructor"/>
++    <request name="query">
++      <arg name="handle" type="uint" summary="local zwlr_foreign_toplevel_handle_v1 object ID"/>
++      <arg name="cookie" type="uint"/>
++    </request>
++    <event name="result">
++      <arg name="cookie" type="uint"/>
++      <arg name="origin" type="uint" enum="kind"/>
++    </event>
++  </interface>
++</protocol>

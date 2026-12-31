@@ -178,6 +178,8 @@ if(BUILD_TESTING)
     set_tests_properties(desktop-live-shortcuts PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_executable(karyo-launcher-badges-test tests/launcherbadgestest.cpp)
+    add_executable(karyo-window-origin-probe EXCLUDE_FROM_ALL tests/windoworiginprobe.cpp)
+    target_link_libraries(karyo-window-origin-probe PRIVATE karyo-toplevels Qt6::Gui)
     target_link_libraries(karyo-launcher-badges-test PRIVATE karyo-shell-core Qt6::Test)
     add_test(NAME launcher-unread-indicator COMMAND dbus-run-session -- $<TARGET_FILE:karyo-launcher-badges-test>)
     set_tests_properties(launcher-unread-indicator PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

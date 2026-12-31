@@ -5,9 +5,12 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <memory>
 #include <QtWaylandClient/QWaylandClientExtension>
 
 #include "qwayland-wlr-foreign-toplevel-management-unstable-v1.h"
+
+class WindowOrigins;
 
 class Toplevel : public QObject, public QtWayland::zwlr_foreign_toplevel_handle_v1
 {
@@ -18,6 +21,8 @@ public:
 
     QString title() const { return m_title; }
     QString appId() const { return m_appId; }
+    enum class Viewer { Unknown, Linux, Windows };
+    Viewer viewer() const { return m_viewer; }
     bool isActive() const { return m_active; }
     bool isMinimized() const { return m_minimized; }
     // Order in which windows were last activated; higher is more recent.
@@ -39,6 +44,9 @@ protected:
     void zwlr_foreign_toplevel_handle_v1_closed() override;
 
 private:
+    friend class WindowOrigins;
+    Viewer m_viewer = Viewer::Unknown;
+    bool m_queryPending = false;
     QString m_title;
     QString m_appId;
     bool m_active = false;
@@ -74,4 +82,5 @@ protected:
 
 private:
     QList<Toplevel *> m_toplevels;
+    std::unique_ptr<WindowOrigins> m_origins;
 };

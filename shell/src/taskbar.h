@@ -4,6 +4,7 @@
 #pragma once
 
 #include <karyo/ui/desktopentry.h>
+#include "toplevels.h"
 
 #include <QList>
 #include <QPointer>
@@ -66,6 +67,8 @@ private:
     {
         std::optional<DesktopEntry> entry;
         QString appId;  // set for running apps without a desktop entry
+        Toplevel::Viewer viewer = Toplevel::Viewer::Unknown;
+        QString viewerHint;
         bool pinned = false;
         QList<QPointer<Toplevel>> windows;
         DockButton *button = nullptr;
