@@ -6,12 +6,14 @@ seed the private bus and wait for readiness before starting any desktop clients.
 This module neither starts a unit nor changes the host resolver.
 """
 from dataclasses import dataclass
+import errno
 import ipaddress
 import json
 import os
 from pathlib import Path
 import re
 import stat
+import struct
 
 from .credentials import LocalAccounts, database_lines
 from .networks import NetworkCommand, NetworkError, NetworkSpec
@@ -154,6 +156,65 @@ def resolver_service_uid():
     if sum(len(r) == 7 and r[2].isdecimal() and int(r[2]) == uid for r in rows) != 1:
         raise NetworkError("The resolver service UID is ambiguous")
     return uid
+
+
+def _apt_uid():
+    rows = list(database_lines("/etc/passwd"))
+    matches = [r for r in rows if r[0] == "_apt"]
+    if len(matches) != 1:
+        return None
+    row = matches[0]
+    if (len(row) != 7 or not row[2].isascii() or not row[2].isdecimal()
+            or not 0 < int(row[2]) < 1000 or Path(row[6]).name not in {"false", "nologin"}):
+        return None
+    uid = int(row[2])
+    if sum(len(r) == 7 and r[2].isdecimal() and int(r[2]) == uid for r in rows) == 1:
+        return uid
+    return None
+
+
+def allow_apt_lookup(plan):
+    """Let the Debian fetch worker traverse the workspace resolver directory."""
+    if plan.transport:
+        return
+    uid = _apt_uid()
+    if uid is None:
+        return
+    # Linux posix_acl_xattr_header and entries (tag, permissions, ID).
+    # Preserve 0750, including the group mask. No default ACL or list access.
+    undefined = 0xffffffff
+    acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *entry) for entry in (
+        (0x01, 7, undefined),  # owner
+        (0x02, 1, uid),        # named user, search only
+        (0x04, 5, undefined),  # group
+        (0x10, 5, undefined),  # mask
+        (0x20, 0, undefined),  # other
+    ))
+    path = plan.runtime_paths[0]
+    parent = trusted_directory(Path(path).parent)
+    try:
+        fd = os.open(Path(path).name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     dir_fd=parent)
+    finally:
+        os.close(parent)
+    try:
+        info = os.fstat(fd)
+        if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (plan.service_uid, plan.gid, 0o750):
+            raise NetworkError("Unexpected resolver directory ownership")
+        key = "system.posix_acl_access"
+        try:
+            existing = os.getxattr(fd, key)
+        except OSError as exc:
+            if exc.errno == errno.EOPNOTSUPP:
+                return  # Keep the original restrictions on systems without ACLs.
+            if exc.errno != errno.ENODATA:
+                raise
+            os.setxattr(fd, key, acl, os.XATTR_CREATE)
+        else:
+            if existing != acl:
+                raise NetworkError("Unexpected resolver directory ACL")
+    finally:
+        os.close(fd)
 
 
 @dataclass(frozen=True)

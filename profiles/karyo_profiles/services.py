@@ -407,7 +407,7 @@ class ResolverServices:
         OwnedUnit.verify_many(self.bus, self.resolver, unit)
 
     def start(self, *, before=None, after=None):
-        from .dns import seed_private_dns
+        from .dns import allow_apt_lookup, seed_private_dns
         self.files.network.verify()
         if getattr(self.files.plan, "service_view", None) in ("chain-applications", "chain-inner", "chain-outer"):
             self.files.network.check_admission()
@@ -445,6 +445,7 @@ class ResolverServices:
             if value != {"type": "u", "data": [self.resolver.identity.pid]}:
                 raise ServiceRetained(self.resolver)
             break
+        allow_apt_lookup(plan)
         seed_private_dns(self.files)
         self.bus.verify()
         self.resolver.verify()

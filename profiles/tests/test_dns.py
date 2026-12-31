@@ -12,6 +12,8 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from fixture_capabilities import change_owner
+from karyo_profiles.dns import _apt_uid, allow_apt_lookup
 from karyo_profiles.dns import DNSSeed, ResolverFiles, ResolverPlan, discover_dns, seed_private_dns, supported_resolver_layout, _domain
 from karyo_profiles.networks import NetworkError, NetworkSpec
 from karyo_profiles.storage import ConfigStore
@@ -20,6 +22,79 @@ from karyo_profiles.underlay import PhysicalUnderlay
 PHYSICAL = PhysicalUnderlay("eth0", 2, "192.0.2.2", 24, "192.0.2.1", 100)
 SEED = DNSSeed(PHYSICAL, ("192.0.2.1",), ("localdomain",))
 SPEC = NetworkSpec(1001, "a" * 32)
+
+
+class AptLookupTest(unittest.TestCase):
+    def test_only_unique_local_service_users(self):
+        apt = "_apt:x:42:65534::/nonexistent:/usr/sbin/nologin".split(":")
+        with patch("karyo_profiles.dns.database_lines") as rows:
+            rows.return_value = [apt]
+            self.assertEqual(_apt_uid(), 42)
+            for records in ([], [apt, apt], [apt, ["alias", *apt[1:]]],
+                            [apt[:6] + ["/bin/bash"]], [["_apt"]],
+                            [apt[:2] + ["1000"] + apt[3:]]):
+                rows.return_value = records
+                self.assertIsNone(_apt_uid())
+
+    def test_transport_and_missing_service_do_not_touch_runtime(self):
+        with patch("karyo_profiles.dns._apt_uid", return_value=None) as uid:
+            allow_apt_lookup(SimpleNamespace(transport="outer"))
+            allow_apt_lookup(SimpleNamespace(transport="inner"))
+            uid.assert_not_called()
+            allow_apt_lookup(SimpleNamespace(transport=""))
+
+    @unittest.skipUnless(os.geteuid() == 0, "exercise the fetch worker with dropped credentials")
+    def test_real_fetch_user_and_unrelated_uid(self):
+        uid = _apt_uid()
+        if uid is None:
+            self.skipTest("no local fetch worker")
+        with tempfile.TemporaryDirectory(dir="/run") as tmp:
+            os.chmod(tmp, 0o755)
+            directory = Path(tmp) / "resolve"
+            directory.mkdir()
+            directory.chmod(0o750)
+            change_owner(directory, 998 if uid != 998 else 997, 1000)
+            stub = directory / "stub-resolv.conf"
+            stub.write_text("nameserver 127.0.0.53\n")
+            stub.chmod(0o644)
+            plan = SimpleNamespace(transport="", runtime_paths=[str(directory)],
+                                   gid=1000, service_uid=directory.stat().st_uid)
+
+            def allowed(user, operation, path):
+                result = subprocess.run(["/usr/bin/test", operation, path], user=user,
+                                        group=65534, extra_groups=())
+                self.assertIn(result.returncode, (0, 1))
+                return result.returncode == 0
+
+            self.assertFalse(allowed(uid, "-r", stub))
+            allow_apt_lookup(plan)
+            self.assertTrue(allowed(uid, "-r", stub))
+            self.assertFalse(allowed(uid, "-r", directory))
+            self.assertFalse(allowed(uid, "-w", directory))
+            self.assertFalse(allowed(65534, "-r", stub))
+
+    @patch("karyo_profiles.dns._apt_uid", return_value=42)
+    def test_search_only_and_no_unrelated_directory(self, _uid):
+        with tempfile.TemporaryDirectory() as tmp, patch(
+                "karyo_profiles.dns.trusted_directory", side_effect=lambda p: os.open(p, os.O_DIRECTORY)):
+            d = Path(tmp) / "resolve"
+            d.mkdir()
+            plan = SimpleNamespace(transport="", runtime_paths=[str(d)],
+                                   gid=os.getegid(), service_uid=os.geteuid())
+            d.chmod(0o755)
+            with self.assertRaises(NetworkError):
+                allow_apt_lookup(plan)
+            d.chmod(0o750)
+            allow_apt_lookup(plan)
+            allow_apt_lookup(plan)
+            self.assertEqual(d.stat().st_mode & 0o777, 0o750)
+            self.assertEqual(os.getxattr(d, "system.posix_acl_access")[12:20],
+                             bytes.fromhex("020001002a000000"))
+            link = Path(tmp) / "link"
+            link.symlink_to(d)
+            plan.runtime_paths = [str(link)]
+            with self.assertRaises(OSError):
+                allow_apt_lookup(plan)
 
 
 class Bus:
