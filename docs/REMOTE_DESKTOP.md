@@ -13,6 +13,20 @@ encodings and TLS negotiation are delegated to LibVNCClient. Transport
 protection depends on the server's selected VNC authentication mode; a classic
 VNC password by itself does not encrypt screen traffic.
 
+## Local display experiment
+
+On Linux, `karyo-remote --local-display NAME` attaches to an existing RFB
+server at `$XDG_RUNTIME_DIR/karyo-remote-NAME/display`. The name accepts
+one to 32 ASCII letters, digits, underscores or hyphens. Both directories
+must belong to the viewer account and have mode 0700. The viewer checks
+the connected peer UID. A failure ends this attempt without a TCP lookup.
+Processes running as the same user remain in the same trust boundary.
+The caller manages server lifetime and controls the private directory.
+
+This mode starts with clipboard sharing disabled and accepts no credentials.
+Window mode, the temporary desktop and cancellation use the regular RFB
+session. Closing a viewer does not independently prove a server stopped.
+
 ## Presentation and local control
 
 The same native window and RFB connection can move between an ordinary window
@@ -22,7 +36,7 @@ retiring the temporary desktop. Returning never closes other windows or remote
 applications. See [temporary desktop lifetimes](TEMPORARY_DESKTOPS.md).
 
 In fullscreen, move the pointer to the top edge to reveal local controls.
-**Return to window** and **Ctrl+Alt+Shift+F12** restore the ordinary window.
+**Return to window** and **Ctrl+Shift+F12** restore the ordinary window.
 The local desktop-switching shortcuts remain available; the viewer does not
 request keyboard-shortcut inhibition. The Keys menu can explicitly send remote
 system key combinations. A dropped connection keeps local controls available

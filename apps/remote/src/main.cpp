@@ -18,5 +18,12 @@ int main(int argc, char **argv) {
         app.installTranslator(&translator);
     RemoteWindow window;
     window.show();
+    const auto args = app.arguments();
+    if (args.value(1) == QStringLiteral("--local-display")) {
+        if (args.size() != 3 || args.at(2).isEmpty()) return 2;
+        RemoteOptions options;
+        options.host = options.localDisplay = args.at(2);
+        if (!window.connectTo(options)) return 2;
+    }
     return app.exec();
 }

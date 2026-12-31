@@ -82,8 +82,8 @@
       <translation>Вернуть в окно</translation>
     </message>
     <message>
-      <source>Return to window (Ctrl+Alt+Shift+F12)</source>
-      <translation>Вернуть в окно (Ctrl+Alt+Shift+F12)</translation>
+      <source>Return to window (Ctrl+Shift+F12)</source>
+      <translation>Вернуть в окно (Ctrl+Shift+F12)</translation>
     </message>
     <message>
       <source>Connect to a computer</source>

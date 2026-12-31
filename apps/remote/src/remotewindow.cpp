@@ -78,7 +78,7 @@ RemoteWindow::RemoteWindow() {
     m_overlayTitle->setMaximumWidth(200);
     overlay->addWidget(m_overlayTitle, 1);
     auto *restore = button(QStringLiteral("minimize-2"), tr("Return to window"), QStringLiteral("remote-return-window"));
-    restore->setToolTip(tr("Return to window (Ctrl+Alt+Shift+F12)"));
+    restore->setToolTip(tr("Return to window (Ctrl+Shift+F12)"));
     auto *overlayKeys = button(QStringLiteral("keyboard"), tr("Keys"));
     auto *end = button(QStringLiteral("unplug"), tr("Disconnect"));
     m_overlayReconnect = button(QStringLiteral("refresh-cw"), tr("Reconnect"), QStringLiteral("remote-overlay-reconnect"));
@@ -106,7 +106,7 @@ RemoteWindow::RemoteWindow() {
     connect(settings, &QAbstractButton::clicked, this, [this] {
         if (!m_session.active()) m_pages->setCurrentWidget(m_form);
     });
-    auto *escape = new QShortcut(QKeySequence(Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_F12), this);
+    auto *escape = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F12), this);
     connect(escape, &QShortcut::activated, this, &RemoteWindow::returnToWindow);
     connect(&m_session, &RemoteSession::frameChanged, m_canvas, &RemoteCanvas::setFrame);
     connect(&m_session, &RemoteSession::stateChanged, this, [this] {

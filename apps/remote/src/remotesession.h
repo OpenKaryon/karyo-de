@@ -14,6 +14,7 @@ struct RemoteOptions {
     QString password;
     bool viewOnly = false;
     bool shareClipboard = false;
+    QString localDisplay;
 };
 
 // One RFB connection, independent of the window's display mode and desktop.
@@ -40,6 +41,7 @@ Q_SIGNALS:
     void clipboardReceived(const QString &text);
     void stopped();
 private:
+    void launchWorker(const RemoteOptions &, const QString &, quint64);
     friend class RfbWorker;
     void setState(State state, const QString &message);
     void publishFrame(RfbWorker *worker, quint64 epoch);

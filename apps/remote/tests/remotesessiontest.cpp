@@ -4,6 +4,10 @@
 #include <QDataStream>
 #include <QElapsedTimer>
 #include <QSignalSpy>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTest>
@@ -32,6 +36,7 @@ public:
     bool sendFrame(const QColor &color) {
         QImage image(side, side, QImage::Format_RGB32);
         image.fill(color);
+        reinterpret_cast<QRgb *>(image.scanLine(8))[8] &= 0x00ffffffu;
         QByteArray update;
         QDataStream out(&update, QIODevice::WriteOnly);
         out << quint8(0) << quint8(0) << quint16(1) << quint16(0) << quint16(0)
@@ -160,12 +165,14 @@ private Q_SLOTS:
         QTRY_COMPARE(frames.size(), 1);
         const auto delivered = qvariant_cast<QImage>(frames.first().at(0));
         QCOMPARE(delivered.pixelColor(8, 8), last);
+        QCOMPARE(qAlpha(reinterpret_cast<const QRgb *>(delivered.constScanLine(8))[8]), 255);
 
         // Later updates are still announced and never alter a delivered image.
         QVERIFY(peer.sendFrame(first));
         QTRY_COMPARE(frames.size(), 2);
         QCOMPARE(qvariant_cast<QImage>(frames.last().at(0)).pixelColor(8, 8), first);
         QCOMPARE(delivered.pixelColor(8, 8), last);
+        QCOMPARE(qAlpha(reinterpret_cast<const QRgb *>(delivered.constScanLine(8))[8]), 255);
         session.stop();
         QTRY_VERIFY(!session.active());
     }
@@ -228,6 +235,30 @@ private Q_SLOTS:
         QVERIFY(session.start(value));
         QTRY_VERIFY(!session.active());
         QCOMPARE(session.state(), RemoteSession::State::Idle);
+    }
+    void localDisplayIsExplicitAndCancellable() {
+        QTemporaryDir directory(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)
+                                + QStringLiteral("/karyo-remote-XXXXXX"));
+        QVERIFY(directory.isValid());
+        QLocalServer server;
+        QVERIFY(server.listen(directory.path() + QStringLiteral("/display")));
+        RemoteSession session;
+        RemoteOptions options;
+        options.host = QStringLiteral("local");
+        options.localDisplay = QStringLiteral("../escape");
+        QVERIFY(!session.start(options));
+        options.localDisplay = directory.path().right(6);
+        options.shareClipboard = true;
+        QVERIFY(!session.start(options));
+        options.shareClipboard = false;
+        QVERIFY(session.start(options));
+        QTRY_VERIFY_WITH_TIMEOUT(server.hasPendingConnections(), 3000);
+        auto *socket = server.nextPendingConnection();
+        QVERIFY(socket);
+        session.stop();
+        QTRY_VERIFY_WITH_TIMEOUT(!session.active(), 2000);
+        QCOMPARE(session.state(), RemoteSession::State::Idle);
+        delete socket;
     }
     void cancelDuringHandshake() {
         QTcpServer server;

@@ -9,6 +9,11 @@
 #include <QVector>
 #include <rfb/rfbclient.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <QFile>
+#include <QRegularExpression>
+#include <QStandardPaths>
 #include <unistd.h>
 #include <fcntl.h>
 #include <cstdarg>
@@ -33,6 +38,35 @@ void clientError(const char *format, ...) {
     if (!value.isEmpty()) *currentError = value;
 }
 void clientLog(const char *, ...) {}
+
+bool privateDirectory(const QByteArray &path) {
+    struct stat value{};
+    return ::lstat(path.constData(), &value) == 0 && S_ISDIR(value.st_mode)
+        && value.st_uid == ::getuid() && (value.st_mode & 0777) == 0700;
+}
+
+bool connectLocal(rfbClient *client, const QString &name) {
+    const auto runtime = QFile::encodeName(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation));
+    const auto directory = runtime + "/karyo-remote-" + name.toLatin1();
+    const auto path = directory + "/display";
+    sockaddr_un addr{};
+    if (!runtime.startsWith('/') || !privateDirectory(runtime) || !privateDirectory(directory)
+        || size_t(path.size()) >= sizeof(addr.sun_path)) return false;
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, path.constData(), path.size());
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0) return false;
+    ucred peer{};
+    socklen_t len = sizeof(peer);
+    if (::connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0
+        || ::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0
+        || len != sizeof(peer) || peer.uid != ::getuid()) {
+        ::close(fd);
+        return false;
+    }
+    client->sock = fd;
+    return true;
+}
 }
 
 class RfbWorker final : public QThread {
@@ -118,6 +152,11 @@ private:
         // after the lock is released.
         QImage latest = worker->frame.copy();
         if (latest.isNull()) return;
+        // The RFB padding byte can be zero. Qt RGB32 requires opaque pixels,
+        // including when a scaled window is composited on a translucent surface.
+        auto *pixels = reinterpret_cast<QRgb *>(latest.bits());
+        for (qsizetype i = 0, count = latest.sizeInBytes() / sizeof(QRgb); i < count; ++i)
+            pixels[i] |= 0xff000000u;
         QMutexLocker lock(&worker->frameMutex);
         worker->pendingFrame.swap(latest);
         if (worker->framePending) return;
@@ -202,7 +241,9 @@ private:
         client->GotXCutText = legacyClipboard;
         client->GotXCutTextUTF8 = clipboard;
         bool initialized = false;
-        if (!cancelled.load() && ConnectToRFBServer(client, address.toLatin1().constData(), options.port)) {
+        if (!cancelled.load() && (options.localDisplay.isEmpty()
+                ? ConnectToRFBServer(client, address.toLatin1().constData(), options.port)
+                : connectLocal(client, options.localDisplay))) {
             const int descriptorFlags = ::fcntl(client->sock, F_GETFD);
             const bool privateSocket = descriptorFlags >= 0
                 && ::fcntl(client->sock, F_SETFD, descriptorFlags | FD_CLOEXEC) == 0;
@@ -275,6 +316,14 @@ void RemoteSession::setState(State state, const QString &message) {
 bool RemoteSession::start(const RemoteOptions &options) {
     if (active() || options.host.trimmed().isEmpty() || options.host.size() > 253 || !options.port) return false;
     for (QChar c : options.host) if (!c.isPrint() || c.isSpace() || QStringLiteral("/@?#").contains(c)) return false;
+    if (!options.localDisplay.isEmpty()) {
+        static const QRegularExpression name(QStringLiteral("\\A[A-Za-z0-9_-]{1,32}\\z"));
+        if (!name.match(options.localDisplay).hasMatch() || options.shareClipboard
+            || !options.username.isEmpty() || !options.password.isEmpty()) return false;
+        m_shareClipboard = false;
+        launchWorker(options, QString(), ++m_epoch);
+        return true;
+    }
     const auto epoch = ++m_epoch;
     m_shareClipboard = options.shareClipboard;
     m_lookup = QHostInfo::lookupHost(options.host, this, [this, epoch, options](const QHostInfo &host) {
@@ -288,24 +337,27 @@ bool RemoteSession::start(const RemoteOptions &options) {
         auto address = host.addresses().first();
         for (const auto &candidate : host.addresses())
             if (candidate.protocol() == QAbstractSocket::IPv4Protocol) { address = candidate; break; }
-        auto *worker = new RfbWorker(this, epoch, options, address.toString());
-        m_worker = worker;
-        connect(worker, &QThread::finished, this, [this, worker, epoch] {
-            if (epoch == m_epoch && m_worker == worker) {
-                const bool requested = m_state == State::Stopping;
-                m_worker = nullptr;
-                setState(requested ? State::Idle : State::Error, requested ? tr("Disconnected")
-                    : tr("Connection ended: %1").arg(worker->error.isEmpty()
-                        ? tr("Check the address, password and remote server, then reconnect.") : worker->error));
-                Q_EMIT stopped();
-            }
-            worker->deleteLater();
-        });
-        setState(State::Connecting, tr("Connecting…"));
-        worker->start();
+        launchWorker(options, address.toString(), epoch);
     });
     setState(State::Resolving, tr("Looking up the remote computer…"));
     return true;
+}
+void RemoteSession::launchWorker(const RemoteOptions &options, const QString &address, quint64 epoch) {
+    auto *worker = new RfbWorker(this, epoch, options, address);
+    m_worker = worker;
+    connect(worker, &QThread::finished, this, [this, worker, epoch] {
+        if (epoch == m_epoch && m_worker == worker) {
+            const bool requested = m_state == State::Stopping;
+            m_worker = nullptr;
+            setState(requested ? State::Idle : State::Error, requested ? tr("Disconnected")
+                : tr("Connection ended: %1").arg(worker->error.isEmpty()
+                    ? tr("Check the address, password and remote server, then reconnect.") : worker->error));
+            Q_EMIT stopped();
+        }
+        worker->deleteLater();
+    });
+    setState(State::Connecting, tr("Connecting…"));
+    worker->start();
 }
 void RemoteSession::stop() {
     if (m_lookup >= 0) {
