@@ -24,6 +24,7 @@
 #include <QLockFile>
 #include <QStandardPaths>
 #include <QTranslator>
+#include <wayland-client.h>
 
 #include <cstdio>
 #include <memory>
@@ -83,11 +84,8 @@ void deliver(const QImage &image, bool edit)
     QObject::connect(notice, &ScreenshotNotice::finished, qApp, quitWhenIdle);
 }
 
-} // namespace
-
-int main(int argc, char **argv)
+int run(QApplication &app)
 {
-    QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("karyo-snip"));
     QApplication::setOrganizationName(QStringLiteral("openkaryon"));
     // Public Wayland identity; Karyo supplies client-side decorations.
@@ -155,4 +153,25 @@ int main(int argc, char **argv)
         std::fprintf(stderr, "karyo-snip: %s is not a picture\n", qPrintable(mode));
     window.show();
     return QApplication::exec();
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QApplication app(argc, argv);
+    const int result = run(app);
+
+    // Qt 6.8 can stop its default Wayland reader with a read still prepared,
+    // leaving the frame thread stuck in wl_display_read_events at shutdown.
+    // Finish a read while both threads are alive. Use a private queue so this
+    // cannot dispatch more window or clipboard callbacks after the last editor.
+    auto *native = app.nativeInterface<QNativeInterface::QWaylandApplication>();
+    if (auto *display = native ? native->display() : nullptr) {
+        if (auto *queue = wl_display_create_queue(display)) {
+            wl_display_roundtrip_queue(display, queue);
+            wl_event_queue_destroy(queue);
+        }
+    }
+    return result;
 }
