@@ -13,12 +13,15 @@
 #include <QFrame>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QProcess>
 #include <QScreen>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QTcpServer>
 #include <QWindow>
@@ -53,6 +56,56 @@ private:
         return value;
     }
 private Q_SLOTS:
+    void startLocalDisplayOnTemporaryDesktop() {
+        DesktopSpaces spaces(nullptr, qEnvironmentVariable("KARYO_TEST_DESKTOPS_HELPER"));
+        QTRY_VERIFY(spaces.available() && spaces.entries().size() == 1);
+        const auto origin = spaces.entries().first().id;
+        // Keep the socket name short even for long build paths.
+        QTemporaryDir runtime(QStringLiteral("/tmp/karyo-display-XXXXXX"));
+        QTemporaryDir endpoint(runtime.path() + QStringLiteral("/karyo-remote-XXXXXX"));
+        QVERIFY(runtime.isValid() && endpoint.isValid());
+        QLocalServer server;
+        QVERIFY(server.listen(endpoint.filePath(QStringLiteral("display"))));
+        auto env = QProcessEnvironment::systemEnvironment();
+        const auto display = env.value(QStringLiteral("WAYLAND_DISPLAY"));
+        if (!display.startsWith('/'))
+            env.insert(QStringLiteral("WAYLAND_DISPLAY"),
+                       env.value(QStringLiteral("XDG_RUNTIME_DIR")) + '/' + display);
+        env.insert(QStringLiteral("XDG_RUNTIME_DIR"), runtime.path());
+        QProcess viewer;
+        viewer.setProcessEnvironment(env);
+        const QStringList args{QStringLiteral("--local-display"), endpoint.path().right(6)};
+        viewer.start(REMOTE_VIEWER, args + QStringList{QStringLiteral("--unexpected")});
+        QVERIFY(viewer.waitForFinished(5000));
+        QCOMPARE(viewer.exitCode(), 2);
+        QVERIFY(!server.hasPendingConnections());
+        viewer.start(REMOTE_VIEWER, args + QStringList{QStringLiteral("--separate-desktop")});
+        QTRY_VERIFY(server.hasPendingConnections());
+        auto *socket = server.nextPendingConnection();
+        QVERIFY(socket);
+        // The user can return even while waiting for the first RFB response.
+        auto current = [&]() -> QString {
+            for (const auto &entry : spaces.entries())
+                if (entry.active && entry.temporary) return entry.id;
+            return {};
+        };
+        QTRY_VERIFY(!current().isEmpty());
+        QCOMPARE(spaces.entries().size(), 2);
+        const auto id = current();
+        QMenu menu;
+        TemporaryDesktopMenu::append(&menu, {{id, QStringLiteral("Local display")}});
+        auto *action = menu.findChild<QAction *>(QStringLiteral("temporary-return-") + id);
+        QVERIFY(action);
+        QTRY_VERIFY(action->isEnabled());
+        action->trigger();
+        QTRY_COMPARE(spaces.entries().size(), 1);
+        QCOMPARE(spaces.entries().first().id, origin);
+        QCOMPARE(socket->state(), QLocalSocket::ConnectedState);
+        QVERIFY(!server.hasPendingConnections());
+        viewer.terminate();
+        QVERIFY(viewer.waitForFinished(5000));
+    }
+
     void nativeConnectedPresentation() {
         Karyo::Ui::applyStyle();
         TestVncServer server;

@@ -27,6 +27,11 @@ This mode starts with clipboard sharing disabled and accepts no credentials.
 Window mode, the temporary desktop and cancellation use the regular RFB
 session. Closing a viewer does not independently prove a server stopped.
 
+Use `karyo-remote --local-display NAME --separate-desktop` to request a
+temporary desktop as soon as the viewer is mapped. The normal window
+remains usable on compositors without temporary desktops. The panel can
+return the viewer to a window even during the first RFB handshake.
+
 ## Presentation and local control
 
 The same native window and RFB connection can move between an ordinary window
@@ -67,6 +72,9 @@ reconnect and cancellation. `remote-vnc-native-window` starts an isolated
 headless compositor and tests actual pointer input, unchanged window identity,
 one connection through window/desktop transitions, local desktop shortcuts,
 the reveal bar, return after server loss, and temporary-desktop cleanup.
+It also runs the viewer executable against a private local socket. The
+test returns the window through the panel while the server is waiting
+and checks that the original socket remains connected.
 
 These source-native checks passed on Debian 13 and Ubuntu 26.04, including
 ordinary UID 1000 execution. They do not establish installed-image or VPN

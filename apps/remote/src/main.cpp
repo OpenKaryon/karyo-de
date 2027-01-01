@@ -20,10 +20,11 @@ int main(int argc, char **argv) {
     window.show();
     const auto args = app.arguments();
     if (args.value(1) == QStringLiteral("--local-display")) {
-        if (args.size() != 3 || args.at(2).isEmpty()) return 2;
+        const bool separate = args.size() == 4 && args.at(3) == QStringLiteral("--separate-desktop");
+        if ((!separate && args.size() != 3) || args.at(2).isEmpty()) return 2;
         RemoteOptions options;
         options.host = options.localDisplay = args.at(2);
-        if (!window.connectTo(options)) return 2;
+        if (!window.connectTo(options, separate)) return 2;
     }
     return app.exec();
 }

@@ -50,8 +50,9 @@ if(BUILD_TESTING)
         target_include_directories(karyo-remote-pointer-probe PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
         target_link_libraries(karyo-remote-pointer-probe PRIVATE PkgConfig::REMOTE_POINTER)
         add_executable(karyo-remote-window-test tests/remotewindowtest.cpp)
-        add_dependencies(karyo-remote-window-test karyo-remote-pointer-probe)
+        add_dependencies(karyo-remote-window-test karyo-remote-pointer-probe karyo-remote)
         target_compile_definitions(karyo-remote-window-test PRIVATE
+            REMOTE_VIEWER="$<TARGET_FILE:karyo-remote>"
             REMOTE_POINTER_PROBE="$<TARGET_FILE:karyo-remote-pointer-probe>")
         target_link_libraries(karyo-remote-window-test PRIVATE
             karyo-remote-ui karyo-desktop-spaces karyo-vnc-fixture Qt6::Test)
