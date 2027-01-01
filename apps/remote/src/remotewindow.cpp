@@ -107,6 +107,7 @@ RemoteWindow::RemoteWindow() {
         if (!m_session.active()) m_pages->setCurrentWidget(m_form);
     });
     auto *escape = new QShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F12), this);
+    escape->setEnabled(false);
     connect(escape, &QShortcut::activated, this, &RemoteWindow::returnToWindow);
     connect(&m_session, &RemoteSession::frameChanged, m_canvas, &RemoteCanvas::setFrame);
     connect(&m_session, &RemoteSession::stateChanged, this, [this] {
@@ -135,7 +136,8 @@ RemoteWindow::RemoteWindow() {
         if (m_session.sendClipboard(text)) m_clipboardText = text;
     });
     connect(&m_desktop, &TemporaryDesktop::availableChanged, this, [this] { refresh(); attemptDesktop(); });
-    connect(&m_desktop, &TemporaryDesktop::enteredDesktop, this, [this] {
+    connect(&m_desktop, &TemporaryDesktop::enteredDesktop, this, [this, escape] {
+        escape->setEnabled(true);
         titleBar()->hide();
         m_regularControls->hide();
         m_bodyLayout->setContentsMargins(0, 0, 0, 0);
@@ -145,7 +147,8 @@ RemoteWindow::RemoteWindow() {
         refresh();
         Q_EMIT presentationChanged();
     });
-    connect(&m_desktop, &TemporaryDesktop::returnedToWindow, this, [this] {
+    connect(&m_desktop, &TemporaryDesktop::returnedToWindow, this, [this, escape] {
+        escape->setEnabled(false);
         m_requestedDesktop = false;
         m_canvas->setRevealEdge(false);
         m_controls->hide();
@@ -266,8 +269,8 @@ bool RemoteWindow::showOnDesktop() {
     return started;
 }
 bool RemoteWindow::returnToWindow() {
-    m_canvas->releaseInput();
     if (!m_desktop.entered()) return false;
+    m_canvas->releaseInput();
     const bool started = m_desktop.leave();
     refresh();
     return started;

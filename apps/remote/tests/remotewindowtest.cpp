@@ -18,6 +18,7 @@
 #include <QMenu>
 #include <QMouseEvent>
 #include <QProcess>
+#include <QShortcut>
 #include <QScreen>
 #include <QSignalSpy>
 #include <QSpinBox>
@@ -56,6 +57,15 @@ private:
         return value;
     }
 private Q_SLOTS:
+    void windowedShortcutIsAvailableToGuest() {
+        RemoteWindow window;
+        auto *escape = window.findChild<QShortcut *>();
+        QVERIFY(escape);
+        QCOMPARE(escape->key(), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F12));
+        QVERIFY(!escape->isEnabled());
+        QVERIFY(!window.returnToWindow());
+    }
+
     void startLocalDisplayOnTemporaryDesktop() {
         DesktopSpaces spaces(nullptr, qEnvironmentVariable("KARYO_TEST_DESKTOPS_HELPER"));
         QTRY_VERIFY(spaces.available() && spaces.entries().size() == 1);
@@ -176,6 +186,7 @@ private Q_SLOTS:
         QVERIFY(window.showOnDesktop());
         QTRY_VERIFY_WITH_TIMEOUT(window.isFullScreen() && window.desktopController()->entered(), 5000);
         QTRY_COMPARE(spaces.entries().size(), 2);
+        QVERIFY(window.findChild<QShortcut *>()->isEnabled());
         QTRY_VERIFY(spaces.entries().last().temporary);
         QCOMPARE(window.windowHandle(), nativeWindow);
         QCOMPARE(server.connections.load(), 1);
@@ -210,6 +221,7 @@ private Q_SLOTS:
         QCOMPARE(window.windowHandle(), nativeWindow);
         QCOMPARE(server.connections.load(), 1);
         QCOMPARE(window.session()->state(), RemoteSession::State::Connected);
+        QVERIFY(!window.findChild<QShortcut *>()->isEnabled());
         QTRY_VERIFY(capture(QStringLiteral("vnc-returned-same-connection"), server.color));
 
         // The local escape remains available after the remote server drops
